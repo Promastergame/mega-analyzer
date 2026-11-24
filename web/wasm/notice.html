@@ -5,3 +5,11 @@
   <label class="browser-notice-choice"><input type="checkbox" id="browserNoticeRemember"><span id="browserNoticeRememberText">Don't show again</span></label>
   <button type="button" id="browserNoticeAccept" class="browser-notice-accept" autofocus>Got it</button>
 </dialog>
+<aside id="browserHistoryNotice" class="browser-history-notice" role="status" hidden>
+  <span id="browserHistoryText"></span>
+  <button type="button" id="browserHistoryClose" aria-label="Close">×</button>
+</aside>
+<style>
+.browser-history-notice{position:fixed;bottom:20px;right:20px;z-index:10000;max-width:min(440px,calc(100vw - 40px));padding:14px 42px 14px 16px;background:var(--panel,#fff);color:var(--txt,#222);border:1px solid var(--line,#ddd);border-radius:8px;box-shadow:0 4px 16px #0003;font:14px/1.5 system-ui}
+.browser-history-notice[hidden]{display:none}.browser-history-notice button{position:absolute;right:10px;top:10px;border:0;background:transparent;color:inherit;font-size:22px;cursor:pointer}
+</style>

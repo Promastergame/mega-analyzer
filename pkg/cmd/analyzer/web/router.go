@@ -15,6 +15,8 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("/static/", s.staticHandler())
 
 	mux.HandleFunc("/", s.serveApp)
+	mux.HandleFunc("/.netlify/functions/site-inspect", s.handleSiteCheck)
+	mux.HandleFunc("/.netlify/functions/site-browser", s.handleSiteCheck)
 	mux.HandleFunc("/api/live/status", s.handleLiveStatus)
 	mux.HandleFunc("/api/live/screen", s.handleLiveScreen)
 	mux.HandleFunc("/api/live/video", s.deps.LiveVideo)

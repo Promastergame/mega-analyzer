@@ -340,6 +340,65 @@ func verifyPKCS7SignatureBlock(block, sfBytes []byte) (string, error) {
 
 func (p *pkcs7Parsed) CertsDER() []byte { return p.CertDERs[0] }
 
+// PKCS7CertificatesDER returns the DER certificates carried in the
+// certificates [0] field of a v1 signature block. Unlike the verifier it does
+// not require SHA-256 digests or RSA signatures, so legacy SHA-1 and DSA/EC
+// blocks stay inspectable for audit purposes.
+func PKCS7CertificatesDER(block []byte) ([][]byte, error) {
+	ci, _, err := derRead(block)
+	if err != nil {
+		return nil, err
+	}
+	if ci.Tag != 0x30 {
+		return nil, fmt.Errorf("pkcs7: not a DER SEQUENCE block")
+	}
+	ciKids, err := derChildren(ci.Content)
+	if err != nil || len(ciKids) != 2 {
+		return nil, fmt.Errorf("pkcs7: bad ContentInfo")
+	}
+	if ciKids[0].Tag != 0x06 || !bytes.Equal(ciKids[0].Content, oidSignedDataBody) {
+		return nil, fmt.Errorf("pkcs7: not SignedData")
+	}
+	if ciKids[1].Tag != 0xA0 {
+		return nil, fmt.Errorf("pkcs7: SignedData not [0]-wrapped")
+	}
+	sd, _, err := derRead(ciKids[1].Content)
+	if err != nil || sd.Tag != 0x30 {
+		return nil, fmt.Errorf("pkcs7: bad SignedData")
+	}
+	sdKids, err := derChildren(sd.Content)
+	if err != nil || len(sdKids) < 4 {
+		return nil, fmt.Errorf("pkcs7: bad SignedData fields")
+	}
+	// certificates [0] is OPTIONAL; crls [1] and signerInfos follow it, so the
+	// first [0]-tagged field after encapContentInfo is the certificate set.
+	var certField *derNode
+	for i := 3; i < len(sdKids); i++ {
+		if sdKids[i].Tag == 0xA0 {
+			certField = &sdKids[i]
+			break
+		}
+	}
+	if certField == nil {
+		return nil, fmt.Errorf("pkcs7: missing certificates [0]")
+	}
+	certKids, err := derChildren(certField.Content)
+	if err != nil {
+		return nil, fmt.Errorf("pkcs7: bad certificates: %w", err)
+	}
+	var out [][]byte
+	for _, c := range certKids {
+		// Other CertificateChoices alternatives are not X.509 and are skipped.
+		if c.Tag == 0x30 {
+			out = append(out, c.Full)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("pkcs7: no X.509 certificates")
+	}
+	return out, nil
+}
+
 // pkcs7CertFingerprints extracts SHA-256 fingerprints of every certificate
 // embedded in a v1 signature block. Unknown layouts yield an error, never
 // an empty silent success.

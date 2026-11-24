@@ -237,7 +237,8 @@ func sanitizerFor(signature string) (sanitizerModel, bool) {
 }
 
 func methodMatches(prefix, signature string) bool {
-	return signature == prefix || strings.HasPrefix(signature, prefix+"(")
+	tail, ok := strings.CutPrefix(signature, prefix)
+	return ok && (tail == "" || tail[0] == '(')
 }
 
 func isIntentPut(signature string) bool {

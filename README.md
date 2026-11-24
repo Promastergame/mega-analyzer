@@ -45,7 +45,7 @@ on-device analysis require is described in the [build guide](docs/BUILD.md).
 
 mega-analyzer is distributed under the dual [BSD](LICENSE) OR [GPLv2](COPYING) license.
 
-<img src=".github/assets/report.png" alt="Mega-Analyzer HTML report" width="860">
+<img src=".github/assets/screenshots/report-overview.png" alt="Mega-Analyzer HTML report" width="860">
 
 ---
 

@@ -9,28 +9,66 @@ LTO and stripped symbols. Install the target once with
 `rustup target add wasm32-unknown-unknown`. Prebuilt exports must include
 `gnn.wasm` and `gnn_weights.json` next to the Go artifact.
 
+Builds run in a temporary directory first. After success, the builder replaces
+only generated `static/` and `netlify/functions/` trees (`ide/` when explicitly
+supplied) and writes generated root files. Existing output needs a
+`build-info.json` marker before nonempty generated trees can be replaced. Git
+history and unrelated output files are preserved; failed compilation keeps the
+previous release. Output paths through symlinks or junctions are rejected.
+
 The output folder is a standalone static Netlify project. Publish this folder
 through the separate `Promastergame/mega-analyzer-site` repository. Its
-`netlify.toml` uses `publish = "."`; no build command, functions or upstream
-analysis server are needed. Do not publish the main project's private Git
+`netlify.toml` uses `publish = "."`; file analysis needs no upstream
+analysis server. Do not publish the main project's private Git
 history or unrelated working-tree files.
+
+The `/site-check` page is a separate cloud-backed URL inspection tool. The
+builder exports `web/site-check/functions` and its pinned npm dependencies.
+Netlify bundles two functions: `site-inspect` (RDAP, DNS, TLS, network records,
+HTTP/HTML redirects and current page resources) and `site-browser` (headless Chromium screenshot and automatic
+JavaScript/navigation/resource activity). Neither opens the target URL in the
+user's browser. No API keys are needed. File analysis still stays local.
+
+Every cloud HTTP request validates public addresses and pins the DNS answer
+to its socket, including redirects and browser subresources. Chromium has an
+unusable socket proxy; intercepted GET requests are fulfilled by this client.
+Private/reserved IPs, non-HTTP schemes, credentials, other ports, downloads,
+form submissions, popups and WebSockets are blocked. Reports show attempted
+destinations, unavailable sources and limits. Screenshots may differ because
+cookies, POST requests and blocked resources are not available.
+
+HTTP inspection reads at most 2 MiB per page and follows 20 hops within
+30 seconds. Cloud browsing observes 6 seconds after initial loading, with
+100 requests and 32 MiB total transfer. It is not an exhaustive execution of
+all possible timers or user interactions. The domain registration date does
+not prove the website launch date. RDAP may redact data.
+The Netlify functions apply per-IP/domain limits (12 and 3 requests/minute).
+
+The embedded `analyzer --web` server relays the same two endpoints to the
+HTTPS service explicitly configured with `SITE_CHECK_BACKEND_URL`. Without
+that setting it returns `503 remote_backend_required` and the UI explains
+that an external service is required. It never inspects targets locally.
+Both endpoints retain the server's Host, Origin and session-token guards.
 
 The browser bridge routes the existing UI's API calls to local workers.
 Each analysis has a fresh worker pool with independent Go runtimes and
 in-memory filesystems. Inputs never leave the browser. Stop and the selected
 timeout terminate the entire pool, including workers starting up. Timeout
 accepts integer seconds from 0 to 3600 (default 300); 0 disables it.
-Supported file sizes are at most 32 MiB, with 256 MiB of
-virtual file content and 20,000 virtual filesystem entries per worker.
+Supported file sizes are at most 512 MiB per input, with 1 GiB of
+virtual file content/allocated capacity and 20,000 named filesystem entries per worker.
 Runtime memory also depends on the input and analysis settings.
 
-The engine is served as `static/analyzer.wasm.gz` with `Content-Encoding:
+The engine is served as `static/<fingerprint>-analyzer.wasm.gz` with `Content-Encoding:
 gzip` and the WASM MIME type. Browsers decompress it before streaming
 compilation. The bridge caches the compiled `WebAssembly.Module` for the tab
 and clones it into fresh workers, so another job does not download or compile
 the engine again. Keep the raw `analyzer.wasm` for integration tests and source
 hash verification. `build-info.json` records the gzip size as well as the raw
 SHA, selected source fingerprint, compiler, revision and optimization flags.
+Its `browser_assets` map resolves all fingerprinted workers, runtime, modules
+and model weights. These assets use immutable caching; publish them together
+with the matching index page and headers.
 
 The pipeline uses feature-only method analysis where the result's CFG and
 presentation fields would be discarded. XOR candidate keys are screened with
@@ -56,13 +94,15 @@ helper replies in the coordinator's single Go event loop. Native file
 concurrency retains its configured value. Helpers initialize only the
 detectors they actually execute.
 
-The trained GNN uses `static/gnn.wasm.gz` and `static/gnn_weights.json`.
+The trained GNN uses fingerprinted `gnn.wasm.gz` and `gnn_weights.json.gz` assets.
 The coordinator instantiates Rust WASM and passes packed graph tensors from
 Go to Rust memory. It reuses the desktop classification stage, confidence
 gates and library attribution; no random dummy weights or server are used.
 The model and module are reused within the tab, while each scan gets fresh
-Rust memory. Browser scans do not write training datasets. `-skip-gnn` is
-honored. Build provenance records both module and weight hashes.
+Rust memory. Browser scans do not write training datasets. Build provenance
+records both module and weight hashes. The browser mode adapter keeps its
+existing option allowlist; the audit report linked below uses GNN enabled
+for browser measurements.
 
 Browser progress emits `progress` events so the UI updates one live row
 instead of appending every percentage. All raw lines remain in `scan.log`.
@@ -72,7 +112,37 @@ The browser filesystem grows append buffers geometrically rather than copying
 the entire report on each template write. Logical content and allocated file
 capacity stay within the filesystem quota; spare buffers compact under pressure.
 Truncation/regrowth and holes are zero-filled, and result transfers contain
-exactly the logical file bytes.
+exactly the logical file bytes. Unlinked/replaced files retain their quota
+charge until their last open descriptor closes, including overwritten rename
+destinations. Final output buffers transfer without a copy only when uniquely
+owned, closed and exactly sized; spare/shared/open buffers copy only logical bytes.
+
+Browser history retains at most 10 completed runs and 256 MiB of result data,
+replay logs and cached exports, evicting the oldest completed runs first.
+The latest completed run is always kept, even when it alone exceeds the
+budget; a dismissible notice warns about this exception and about cleanups.
+Active analysis is not evicted. This budget does not bound total tab memory,
+Go runtimes, active inputs or memory held by an ongoing browser download.
+Eviction removes workspace entries, export caches and all owned Blob URLs,
+and cancels an export still being prepared. User-created parent folders remain.
+
+ZIP CRC and packaging run in a separate export Worker. It reads slices of at
+most 1 MiB and constructs a store-only archive from the original immutable
+Blobs. Archives are generated on demand and cached within the history budget.
+Hidden decode metadata, UTF-8 filenames and the existing ZIP layout are preserved.
+
+For CLI reports, `-json-compact` is an explicit optional way to omit heavy
+presentation payloads from JSON. The CLI default and findings format are
+unchanged; the browser `full` mode already selects compact JSON.
+`-cpu-profile` now covers input preparation, analysis and report generation;
+`-mem-profile` writes the final heap after reports (also on an error exit).
+Heap snapshots describe live/sample allocations at that point, not peak RSS.
+Stage timings include individual `post_processing/<phase>` durations, including
+typed findings and the evidence graph on cancellation paths.
+
+The [2026-11-19 performance and memory report](performance-memory-2026-11-19.md)
+records paired CLI/browser measurements, export responsiveness, regression
+checks and the limits of the result-equivalence comparison.
 
 Workers and timeout can be set with a slider or an exact numeric input.
 `ma-browser-workers` and `ma-browser-timeout` in localStorage remember them.
@@ -149,6 +219,9 @@ Verification:
 node scripts/test_web_wasm.cjs
 node scripts/test_gnn_wasm.cjs dist/web
 node scripts/test_web_memfs.cjs
+node scripts/test_web_history.cjs
+node scripts/test_web_zip.cjs
+node scripts/test_web_notice.cjs
 go test ./pkg/internal/piracy ./pkg/internal/pipeline
 go test ./pkg/cmd/analyzer/web ./pkg/cmd/analyzer
 node scripts/test-scan-ui.cjs

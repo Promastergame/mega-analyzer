@@ -12,6 +12,7 @@ import (
 
 	"mega-analyzer/pkg/buildinfo"
 	"mega-analyzer/pkg/cmd/analyzer/web"
+	"mega-analyzer/pkg/internal/apkloader"
 	"mega-analyzer/pkg/internal/config"
 	"mega-analyzer/pkg/internal/pipeline"
 )
@@ -33,6 +34,48 @@ func init() {
 }
 
 func main() {
+	// Key creation runs in a dedicated worker. The encrypted identity returns
+	// directly to the browser UI; no project files, flags, logs, or storage.
+	keyGenerationBusy := false
+	createSigningKey := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if keyGenerationBusy || len(args) != 1 || args[0].Type() != js.TypeString || js.Global().Get("megaSigningKeyDone").Type() != js.TypeFunction {
+			return false
+		}
+		raw := args[0].String()
+		if len(raw) > 8192 {
+			return false
+		}
+		var request struct {
+			Name     string `json:"name"`
+			Password string `json:"password"`
+			Bits     int    `json:"bits"`
+		}
+		if err := json.Unmarshal([]byte(raw), &request); err != nil {
+			return false
+		}
+		keyGenerationBusy = true
+		go func() {
+			var result apkloader.SigningIdentity
+			var err error
+			defer func() {
+				if recover() != nil {
+					err = fmt.Errorf("could not create the signing identity")
+				}
+				message := ""
+				if err != nil {
+					message = err.Error()
+					result = apkloader.SigningIdentity{}
+				}
+				bytes := js.Global().Get("Uint8Array").New(len(result.PKCS12))
+				js.CopyBytesToJS(bytes, result.PKCS12)
+				keyGenerationBusy = false
+				js.Global().Call("megaSigningKeyDone", bytes, result.SHA256, message)
+			}()
+			result, err = apkloader.GenerateSigningIdentity(request.Name, request.Password, request.Bits)
+		}()
+		return true
+	})
+	js.Global().Set("megaCreateSigningKey", createSigningKey)
 	var fileScanner *pipeline.FileScanWorker
 	var fileScannerConfiguration string
 	scanFile := js.FuncOf(func(_ js.Value, args []js.Value) any {

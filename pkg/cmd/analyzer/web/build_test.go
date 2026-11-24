@@ -67,15 +67,35 @@ func TestTransformFlagsRejectExternalToolsAndPathOverrides(t *testing.T) {
 }
 
 func TestAPKResultNames(t *testing.T) {
-	for _, name := range []string{"minecraft.apk", "my-project_2.xapk", "Тетрис.apk", "_CON.apk", strings.Repeat("a", 80) + ".apk"} {
+	for _, name := range []string{"minecraft.apk", "my-project_2.xapk", "Тетрис.apk", "_CON.apk", "QA release 0.apk", "my.app.v2.xapk", strings.Repeat("a", 176) + ".apk"} {
 		if _, err := validateWebModeFlags("build", []string{"-apk-name", name}); err != nil {
 			t.Errorf("rejected valid result name %q: %v", name, err)
 		}
 	}
-	for _, name := range []string{".apk", "../escape.apk", "a/b.apk", "my app.apk", "a\n.apk", "a\x00.apk", "CON.apk", "LPT1.xapk", "name.exe", strings.Repeat("a", 81) + ".apk"} {
+	for _, name := range []string{".apk", "../escape.apk", "a/b.apk", "a\n.apk", "a\x00.apk", "CON.apk", "CON.foo.apk", "LPT1.xapk", "name.exe", " bad.apk", "bad .apk", "bad..apk", "bad?.apk", strings.Repeat("a", 177) + ".apk"} {
 		if _, err := validateWebModeFlags("build", []string{"-apk-name", name}); err == nil {
 			t.Errorf("accepted invalid result name %q", name)
 		}
+	}
+}
+
+func TestReleaseFlagsAcceptOnlyManagedKeyPathAndCompression(t *testing.T) {
+	valid := []string{"-sign-pkcs12", "/credentials/signing.p12", "-compression-level", "9", "-allow-signer-change", "-apk-name", "QA release.apk"}
+	if got, err := validateWebModeFlags("build", valid); err != nil || !reflect.DeepEqual(got, valid) {
+		t.Fatalf("valid release options rejected: %q %v", got, err)
+	}
+	for _, args := range [][]string{
+		{"-sign-pkcs12", "C:/private/key.p12"}, {"-sign-pkcs12", "/credentials/../key.p12"},
+		{"-sign-pkcs12"}, {"-compression-level", "10"}, {"-compression-level", "-1"},
+		{"-compression-level", "4.5"}, {"-compression-level", "secret"}, {"-compression-level"},
+		{"-compression-level", "9", "-compression-level", "0"},
+	} {
+		if _, err := validateWebModeFlags("build", args); err == nil {
+			t.Errorf("unsafe release flags accepted: %q", args)
+		}
+	}
+	if _, err := validateWebModeFlags("decode", valid); err == nil {
+		t.Fatal("decode accepted build release flags")
 	}
 }
 

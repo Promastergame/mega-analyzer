@@ -27,6 +27,7 @@ func (r *APKRebuilder) compileNativeResources(ctx context.Context, linkedPath st
 	}
 	defer f.Close()
 	z := zip.NewWriter(f)
+	r.configureZipCompression(z)
 	defer z.Close()
 	paths := make([]string, 0, len(compiled.Binary))
 	for path := range compiled.Binary {

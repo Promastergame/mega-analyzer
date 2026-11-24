@@ -52,6 +52,7 @@ const card=name=>ids.wsEntries.querySelectorAll('.ws-entry').find(e=>e.textConte
  const late=deferred;deferred=null;late.resolve({ok:true,json:async()=>({entries,has_more:false,next_offset:entries.length})});await tick();assert.ok(card('new.txt'));assert.equal(card('data.json'),undefined);
  ids.workspaceDialog.close();listings.Other.scan={name:'new scan',status:'completed'};await click(ids.workspaceOpen);assert.match(ids.wsStatus.textContent,/new scan.*Completed/);assert.equal(ids.wsUseFolder.disabled,true);
  listeners['mega:scan-created']({detail:{path:'gone'}});await tick();assert.match(ids.wsStatus.textContent,/not found/);
+ listeners['mega:history-pruned']({detail:{removed:[{path:'Other'}]}});await tick();assert.ok(card('data.json'));assert.equal(ids.wsPreview.querySelector('iframe'),null);
  ids.workspaceDialog.close();
  console.log('PASS: current workspace DOM, safe previews, selection, search, folder creation, stale response, saved result reopening.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

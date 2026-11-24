@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	httppprof "net/http/pprof"
@@ -17,11 +18,12 @@ import (
 
 // Profiler manages pprof HTTP server for runtime profiling
 type Profiler struct {
-	server  *http.Server
-	addr    string
-	cpuFile *os.File
-	memFile *os.File
-	enabled bool
+	server    *http.Server
+	addr      string
+	cpuFile   *os.File
+	cpuOutput string
+	memFile   *os.File
+	enabled   bool
 }
 
 // NewProfiler creates a new pprof profiler
@@ -103,35 +105,76 @@ func (p *Profiler) IsEnabled() bool {
 
 // StartCPUProfile starts CPU profiling to a file
 func (p *Profiler) StartCPUProfile(filename string) error {
+	return p.startCPUProfile(filename, false)
+}
+
+func (p *Profiler) startCPUProfile(filename string, staged bool) error {
 	if !p.enabled {
 		return nil
 	}
 
-	f, err := os.Create(filename)
+	var f *os.File
+	var err error
+	if staged {
+		f, err = os.CreateTemp("", "mega-analyzer-cpu-*.pprof")
+	} else {
+		f, err = os.Create(filename)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to create CPU profile file: %w", err)
 	}
 
 	if err := pprof.StartCPUProfile(f); err != nil {
 		f.Close()
+		if staged {
+			os.Remove(f.Name())
+		}
 		return fmt.Errorf("failed to start CPU profiling: %w", err)
 	}
 
 	p.cpuFile = f
+	if staged {
+		p.cpuOutput = filename
+	}
 	fmt.Fprintf(os.Stderr, "CPU profiling started: %s\n", filename)
 	return nil
 }
 
 // StopCPUProfile stops CPU profiling
-func (p *Profiler) StopCPUProfile() {
+func (p *Profiler) StopCPUProfile() error {
 	if p.cpuFile == nil {
-		return
+		return nil
 	}
 
 	pprof.StopCPUProfile()
-	p.cpuFile.Close()
+	f, output := p.cpuFile, p.cpuOutput
 	p.cpuFile = nil
+	p.cpuOutput = ""
+	defer func() {
+		f.Close()
+		if output != "" {
+			os.Remove(f.Name())
+		}
+	}()
+	if output != "" {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		dst, err := os.Create(output)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(dst, f)
+		closeErr := dst.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
 	fmt.Fprintf(os.Stderr, "CPU profiling stopped\n")
+	return nil
 }
 
 // WriteHeapProfile writes heap profile to a file

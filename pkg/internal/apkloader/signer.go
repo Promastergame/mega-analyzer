@@ -20,6 +20,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
 // SignConfig carries user-supplied signing key material.
@@ -29,6 +31,7 @@ import (
 // ANALYZER_KEYSTORE_PASS / ANALYZER_KEY_PASS in the environment.
 type SignConfig struct {
 	KeystorePath string // JKS keystore for apksigner; empty = auto debug keystore or generated debug key
+	PKCS12Path   string // native RSA identity; works without Java, including browser WASM
 	KeyAlias     string // apksigner --ks-key-alias; empty = keystore default
 	StorePass    string // explicit keystore password (else ANALYZER_KEYSTORE_PASS)
 	KeyPass      string // explicit key password (else ANALYZER_KEY_PASS, else store password)
@@ -69,6 +72,8 @@ const (
 	// built-in Go signer. Real PKCS#7, but self-signed: Android installs
 	// it as an unknown publisher, stores reject it.
 	SignMethodDebugPKCS7 SignMethod = "go-pkcs7-debug"
+	// SignMethodPKCS12 uses the supplied identity with the native v1/v2/v3 signer.
+	SignMethodPKCS12 SignMethod = "go-pkcs12"
 )
 
 // SignOutcome describes a completed signing operation.
@@ -130,6 +135,12 @@ func debugKeystoreNextToJar(jarPath string) string {
 // never a quiet fallback. With no key material at all a debug key is
 // generated and the outcome says so explicitly.
 func SignAPKWithConfig(apkPath string, cfg SignConfig) (SignOutcome, error) {
+	if cfg.PKCS12Path != "" {
+		if cfg.KeystorePath != "" || cfg.KeyAlias != "" {
+			return SignOutcome{}, fmt.Errorf("PKCS#12 signing cannot be combined with a JKS keystore or alias")
+		}
+		return signAPKWithPKCS12(apkPath, cfg)
+	}
 	if Standalone() && cfg.KeystorePath != "" {
 		return SignOutcome{}, fmt.Errorf("%s", StandaloneReason("apksigner"))
 	}
@@ -201,6 +212,40 @@ func SignAPKWithConfig(apkPath string, cfg SignConfig) (SignOutcome, error) {
 	}, nil
 }
 
+// signAPKWithPKCS12 never substitutes a debug key after an import error. The
+// password stays in memory and is never included in diagnostics or arguments.
+func signAPKWithPKCS12(apkPath string, cfg SignConfig) (SignOutcome, error) {
+	f, err := os.Open(cfg.PKCS12Path)
+	if err != nil {
+		return SignOutcome{}, fmt.Errorf("could not open the selected PKCS#12 identity")
+	}
+	defer f.Close()
+	data, err := readAllLimit(f, 8<<20)
+	if err != nil {
+		return SignOutcome{}, fmt.Errorf("could not read the selected PKCS#12 identity (maximum 8 MiB)")
+	}
+	key, cert, _, err := pkcs12.DecodeChain(data, cfg.storePassword())
+	if err != nil {
+		return SignOutcome{}, fmt.Errorf("could not unlock PKCS#12 identity: check the password and select a .p12/.pfx file containing one private key and its certificate")
+	}
+	privateKey, ok := key.(*rsa.PrivateKey)
+	if !ok || privateKey == nil || cert == nil {
+		return SignOutcome{}, fmt.Errorf("PKCS#12 identity must contain an RSA private key and certificate")
+	}
+	if privateKey.N.BitLen() < 2048 || privateKey.Validate() != nil {
+		return SignOutcome{}, fmt.Errorf("PKCS#12 identity must contain a valid RSA key of at least 2048 bits")
+	}
+	publicKey, ok := cert.PublicKey.(*rsa.PublicKey)
+	if !ok || !privateKey.PublicKey.Equal(publicKey) {
+		return SignOutcome{}, fmt.Errorf("PKCS#12 private key does not match its signing certificate")
+	}
+	if err := signWithGoFallback(apkPath, privateKey, cert, cfg.MinSDK); err != nil {
+		return SignOutcome{}, err
+	}
+	fp := sha256.Sum256(cert.Raw)
+	return SignOutcome{Method: SignMethodPKCS12, SignerSHA256: hex.EncodeToString(fp[:]), Note: "signed with the selected PKCS#12 identity (v1+v2+v3)"}, nil
+}
+
 func isDebugKeystoreName(path string) bool {
 	return strings.EqualFold(filepath.Base(path), "debug.keystore")
 }
@@ -266,8 +311,8 @@ func SignAPK(apkPath string, keystorePath string) error {
 // already-resolved key: JAR-scheme files first, then the APK Signing Block
 // over the final bytes (v1 covers entry data, so block insertion keeps it
 // valid — the same ordering apksigner uses). Callers must label the result
-// honestly: this is only appropriate for generated debug keys, never as a
-// stand-in for a user-supplied keystore (SignAPKWithConfig enforces that).
+// honestly. It handles either a generated debug key or an explicitly imported
+// PKCS#12 identity; it never substitutes one for an unreadable user key.
 func signWithGoFallback(apkPath string, privateKey *rsa.PrivateKey, cert *x509.Certificate, minSdk uint32) error {
 	manifest, err := func() (string, error) {
 		reader, err := zip.OpenReader(apkPath)

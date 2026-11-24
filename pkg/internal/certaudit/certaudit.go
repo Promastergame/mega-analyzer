@@ -8,12 +8,13 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
-	"encoding/asn1"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
+
+	"mega-analyzer/pkg/internal/apkloader"
 )
 
 // CertInfo holds parsed certificate details.
@@ -102,6 +103,17 @@ func AnalyzeAPK(apkPath string) (*Report, error) {
 	// immediately before the ZIP Central Directory. Parse it for real instead
 	// of guessing from the absence of a v1 signature.
 	rep.V2Signed, rep.V3Signed = detectSigningBlock(data)
+	// v2/v3 signers are not stored in META-INF, so their certificate comes from
+	// the signing block. VerifyV2V3Offline returns it only when the block's
+	// digests and signatures check out.
+	if rep.V2Signed || rep.V3Signed {
+		if v, err := apkloader.VerifyV2V3Offline(apkPath); err == nil {
+			if cert, err := x509.ParseCertificate(v.SignerCertDER); err == nil {
+				rep.Certs = append(rep.Certs, *certToInfo(cert))
+			}
+		}
+	}
+	rep.Certs = dedupeCerts(rep.Certs)
 
 	// Janus (CVE-2017-13156): a DEX payload prepended before a ZIP local file
 	// header is only exploitable when v2/v3 signing (which covers the whole
@@ -128,36 +140,44 @@ func parseCertsFromPKCS7(zf *zip.File) ([]*CertInfo, error) {
 	if int64(len(data)) > maxSignatureBytes {
 		return nil, fmt.Errorf("signature entry exceeds %d bytes", maxSignatureBytes)
 	}
-	return extractCerts(data)
+	ders, err := apkloader.PKCS7CertificatesDER(data)
+	if err != nil {
+		// Not a PKCS#7 container: accept a bare DER certificate as is.
+		if _, rawErr := x509.ParseCertificate(data); rawErr != nil {
+			return nil, err
+		}
+		ders = [][]byte{data}
+	}
+	return certInfosFromDER(ders), nil
 }
 
-// extractCerts tries to parse raw DER certificates from a PKCS#7 blob.
-func extractCerts(data []byte) ([]*CertInfo, error) {
-	var certs []*CertInfo
-	// Walk the ASN.1 structure looking for X.509 certificates.
-	// A simple heuristic: look for the X.509 certificate tag sequence 0x30 0x82
-	for i := 0; i < len(data)-4; i++ {
-		if data[i] == 0x30 && data[i+1] == 0x82 {
-			// Try parsing a certificate starting here with various lengths
-			for length := 256; length <= 8192 && i+length <= len(data); length += 256 {
-				candidate := data[i : i+length]
-				cert, err := x509.ParseCertificate(candidate)
-				if err == nil {
-					certs = append(certs, certToInfo(cert))
-					i += length - 1
-					break
-				}
-			}
+// certInfosFromDER parses each DER certificate; entries that do not parse as
+// X.509 are dropped rather than failing the whole audit.
+func certInfosFromDER(ders [][]byte) []*CertInfo {
+	var out []*CertInfo
+	for _, der := range ders {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			continue
 		}
+		out = append(out, certToInfo(cert))
 	}
-	// Fallback: if no certs found via heuristic, try parsing the whole blob as a single cert
-	if len(certs) == 0 {
-		cert, err := x509.ParseCertificate(data)
-		if err == nil {
-			certs = append(certs, certToInfo(cert))
+	return out
+}
+
+// dedupeCerts keeps the first occurrence of each certificate. The same signer
+// usually appears in the v1 block and in the v2/v3 block.
+func dedupeCerts(certs []CertInfo) []CertInfo {
+	seen := make(map[string]bool, len(certs))
+	out := certs[:0]
+	for _, c := range certs {
+		if seen[c.SHA256] {
+			continue
 		}
+		seen[c.SHA256] = true
+		out = append(out, c)
 	}
-	return certs, nil
+	return out
 }
 
 func certToInfo(cert *x509.Certificate) *CertInfo {
@@ -412,6 +432,3 @@ func verdictFromScore(score int) string {
 	}
 	return "secure"
 }
-
-// For ASN.1 parsing we need to avoid unused import; use it in extractCerts.
-var _ = asn1.RawContent{}

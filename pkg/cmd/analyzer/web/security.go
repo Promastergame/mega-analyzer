@@ -60,7 +60,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			httpError(w, r, http.StatusForbidden, "Unexpected Host header; refusing to serve (DNS-rebinding guard).")
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/.netlify/functions/") {
 			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 				httpError(w, r, http.StatusForbidden, "Cross-site requests to the API are not allowed.")
 				return

@@ -45,7 +45,7 @@ Smali и отвечает на вопросы о результате патча
 
 mega-analyzer распространяется под двойной лицензией [BSD](LICENSE) ИЛИ [GPLv2](COPYING).
 
-<img src=".github/assets/report.png" alt="HTML-отчёт Mega-Analyzer" width="860">
+<img src=".github/assets/screenshots/report-overview.png" alt="HTML-отчёт Mega-Analyzer" width="860">
 
 ---
 

@@ -5,12 +5,21 @@
 class MegaMemoryFS {
   constructor(onOutput, limit = 1024 * 1024 * 1024) {
     this.constants = {O_RDONLY:0,O_WRONLY:1,O_RDWR:2,O_CREAT:64,O_EXCL:128,O_TRUNC:512,O_APPEND:1024,O_DIRECTORY:65536};
-    this.nodes = new Map(); this.fds = new Map(); this.nextFd = 3; this.nextIno = 1;
+    this.nodes = new Map(); this.fds = new Map(); this.orphans = new Set(); this.nextFd = 3; this.nextIno = 1;
     this.cwd = "/workspace"; this.limit = limit; this.used = 0; this.allocated = 0; this.onOutput = onOutput;
     ["/", "/workspace", "/tmp", "/config", "/home"].forEach(p => this.nodes.set(p, this.node(true)));
   }
   error(code) { return Object.assign(new Error(code), {code}); }
-  node(dir) { const data=new Uint8Array(0);return {dir, data, storage:data, mode:(dir?0o040000:0o100000)|0o700, ino:this.nextIno++, time:Date.now()}; }
+  node(dir) { const data=new Uint8Array(0);return {dir, data, storage:data, linked:true, open:0, mode:(dir?0o040000:0o100000)|0o700, ino:this.nextIno++, time:Date.now()}; }
+  *liveNodes() { yield* this.nodes.values(); yield* this.orphans; }
+  release(n) {
+    this.used-=n.data.length;this.allocated-=n.storage.length;
+    n.data=new Uint8Array(0);n.storage=n.data;this.orphans.delete(n);
+  }
+  unlinkNode(n) {
+    n.linked=false;
+    if(n.open)this.orphans.add(n);else this.release(n);
+  }
   resolve(...parts) {
     let p = parts.filter(Boolean).join("/"); if (!p.startsWith("/")) p = this.cwd + "/" + p;
     const out=[]; for(const piece of p.split("/")){if(!piece||piece===".")continue;if(piece==="..")out.pop();else out.push(piece);}
@@ -21,12 +30,12 @@ class MegaMemoryFS {
   descriptor(fd) { const f=this.fds.get(fd);if(!f)throw this.error("EBADF");return f; }
   operation(callback, fn) { try { callback(null,fn()); } catch(e) { callback(e); } }
   stats(n) {
-    return {dev:1,ino:n.ino,mode:n.mode,nlink:1,uid:1000,gid:1000,rdev:0,size:n.dir?0:n.data.length,blksize:4096,blocks:Math.ceil(n.data.length/512),atimeMs:n.time,mtimeMs:n.time,ctimeMs:n.time,
+    return {dev:1,ino:n.ino,mode:n.mode,nlink:n.linked?1:0,uid:1000,gid:1000,rdev:0,size:n.dir?0:n.data.length,blksize:4096,blocks:Math.ceil(n.data.length/512),atimeMs:n.time,mtimeMs:n.time,ctimeMs:n.time,
       isDirectory:()=>n.dir,isFile:()=>!n.dir,isSymbolicLink:()=>false};
   }
   compact(exclude,required) {
     if(this.allocated+required<=this.limit)return;
-    for(const node of this.nodes.values()){
+    for(const node of this.liveNodes()){
       if(node===exclude||node.storage.length===node.data.length)continue;
       this.allocated-=node.storage.length-node.data.length;
       node.data=node.data.slice();node.storage=node.data;
@@ -57,15 +66,27 @@ class MegaMemoryFS {
     p=this.resolve(p);if(this.nodes.has(p)){if(!this.get(p).dir)throw this.error("ENOTDIR");return;}
     this.mkdirSync(this.parent(p));if(this.nodes.size>=20000)throw this.error("ENOSPC");this.nodes.set(p,this.node(true));
   }
-  put(p,bytes) {p=this.resolve(p);this.mkdirSync(this.parent(p));const old=this.nodes.get(p);if(old?.dir)throw this.error("EISDIR");if(!old&&this.nodes.size>=20000)throw this.error("ENOSPC");const used=this.used-(old?.data.length||0)+bytes.length;if(used>this.limit)throw this.error("ENOSPC");this.compact(old,bytes.length-(old?.storage.length||0));const n=this.node(false);n.data=new Uint8Array(bytes);n.storage=n.data;this.allocated+=bytes.length-(old?.storage.length||0);this.nodes.set(p,n);this.used=used;}
+  put(p,bytes) {this.store(p,bytes,false);}
+  putOwnedBuffer(p,buffer) {this.store(p,new Uint8Array(buffer),true);}
+  store(p,bytes,owned) {
+    p=this.resolve(p);this.mkdirSync(this.parent(p));const old=this.nodes.get(p);
+    if(old?.dir)throw this.error("EISDIR");if(!old&&this.nodes.size>=20000)throw this.error("ENOSPC");
+    // Replacing a name does not release the old inode while a descriptor owns it.
+    const reclaim=old&&!old.open?old:null;
+    if(this.used-(reclaim?.data.length||0)+bytes.length>this.limit)throw this.error("ENOSPC");
+    this.compact(reclaim,bytes.length-(reclaim?.storage.length||0));
+    const n=this.node(false);n.data=owned?bytes:new Uint8Array(bytes);n.storage=n.data;
+    if(old)this.unlinkNode(old);
+    this.nodes.set(p,n);this.used+=bytes.length;this.allocated+=bytes.length;
+  }
   open(p,flags,mode,cb) {this.operation(cb,()=>{
     p=this.resolve(p);let n=this.nodes.get(p);
     if(n&&(flags&128)&&(flags&64))throw this.error("EEXIST");
     if(!n){if(!(flags&64))throw this.error("ENOENT");if(!this.get(this.parent(p)).dir)throw this.error("ENOTDIR");if(this.nodes.size>=20000)throw this.error("ENOSPC");n=this.node(false);n.mode=0o100000|mode;this.nodes.set(p,n);}
     if((flags&65536)&&!n.dir)throw this.error("ENOTDIR");if(n.dir&&(flags&3))throw this.error("EISDIR");
-    if(flags&512)this.resize(n,0);const fd=this.nextFd++;this.fds.set(fd,{node:n,path:p,flags,pos:flags&1024?n.data.length:0});return fd;
+    if(flags&512)this.resize(n,0);const fd=this.nextFd++;this.fds.set(fd,{node:n,path:p,flags,pos:flags&1024?n.data.length:0});n.open++;return fd;
   });}
-  close(fd,cb) {this.operation(cb,()=>{this.descriptor(fd);this.fds.delete(fd);});}
+  close(fd,cb) {this.operation(cb,()=>{const n=this.descriptor(fd).node;this.fds.delete(fd);n.open--;if(!n.linked&&!n.open)this.release(n);});}
   stat(p,cb) {this.operation(cb,()=>this.stats(this.get(p)));}
   lstat(p,cb) {this.stat(p,cb);}
   fstat(fd,cb) {this.operation(cb,()=>this.stats(this.descriptor(fd).node));}
@@ -82,9 +103,20 @@ class MegaMemoryFS {
   });}
   mkdir(p,mode,cb) {this.operation(cb,()=>{p=this.resolve(p);if(this.nodes.has(p))throw this.error("EEXIST");if(!this.get(this.parent(p)).dir)throw this.error("ENOTDIR");if(this.nodes.size>=20000)throw this.error("ENOSPC");const n=this.node(true);n.mode=0o040000|mode;this.nodes.set(p,n);});}
   readdir(p,cb) {this.operation(cb,()=>{p=this.resolve(p);if(!this.get(p).dir)throw this.error("ENOTDIR");return [...this.nodes.keys()].filter(k=>k!==p&&this.parent(k)===p).map(k=>k.slice(k.lastIndexOf("/")+1)).sort();});}
-  unlink(p,cb) {this.operation(cb,()=>{p=this.resolve(p);const n=this.get(p);if(n.dir)throw this.error("EISDIR");this.used-=n.data.length;this.allocated-=n.storage.length;this.nodes.delete(p);});}
-  rmdir(p,cb) {this.operation(cb,()=>{p=this.resolve(p);if(!this.get(p).dir)throw this.error("ENOTDIR");if([...this.nodes.keys()].some(k=>k!==p&&this.parent(k)===p))throw this.error("ENOTEMPTY");this.nodes.delete(p);});}
-  rename(from,to,cb) {this.operation(cb,()=>{from=this.resolve(from);to=this.resolve(to);this.get(from);this.get(this.parent(to));if(from===to)return;if(to.startsWith(from+"/"))throw this.error("EINVAL");const old=this.nodes.get(to);if(old&&!old.dir){this.used-=old.data.length;this.allocated-=old.storage.length;}for(const [p,n] of [...this.nodes])if(p===from||p.startsWith(from+"/")){this.nodes.delete(p);this.nodes.set(to+p.slice(from.length),n);}});}
+  unlink(p,cb) {this.operation(cb,()=>{p=this.resolve(p);const n=this.get(p);if(n.dir)throw this.error("EISDIR");this.nodes.delete(p);this.unlinkNode(n);});}
+  rmdir(p,cb) {this.operation(cb,()=>{p=this.resolve(p);const n=this.get(p);if(!n.dir)throw this.error("ENOTDIR");if([...this.nodes.keys()].some(k=>k!==p&&this.parent(k)===p))throw this.error("ENOTEMPTY");this.nodes.delete(p);this.unlinkNode(n);});}
+  rename(from,to,cb) {this.operation(cb,()=>{
+    from=this.resolve(from);to=this.resolve(to);const source=this.get(from);
+    if(!this.get(this.parent(to)).dir)throw this.error("ENOTDIR");
+    if(from===to)return;if(to.startsWith(from+"/"))throw this.error("EINVAL");
+    const old=this.nodes.get(to);
+    if(old){
+      if(old.dir!==source.dir)throw this.error(old.dir?"EISDIR":"ENOTDIR");
+      if(old.dir&&[...this.nodes.keys()].some(p=>p!==to&&p.startsWith(to+"/")))throw this.error("ENOTEMPTY");
+      this.unlinkNode(old);
+    }
+    for(const [p,n] of [...this.nodes])if(p===from||p.startsWith(from+"/")){this.nodes.delete(p);this.nodes.set(to+p.slice(from.length),n);}
+  });}
   chmod(p,mode,cb) {this.operation(cb,()=>{const n=this.get(p);n.mode=(n.dir?0o040000:0o100000)|mode;});}
   fchmod(fd,mode,cb) {this.operation(cb,()=>{const n=this.descriptor(fd).node;n.mode=(n.dir?0o040000:0o100000)|mode;});}
   truncate(p,size,cb) {this.operation(cb,()=>this.resize(this.get(p),size));}
@@ -98,6 +130,19 @@ class MegaMemoryFS {
   symlink(p,link,cb) {cb(this.error("ENOSYS"));}
   readlink(p,cb) {cb(this.error("EINVAL"));}
   snapshot(root) {root=this.resolve(root);return [...this.nodes].filter(([p,n])=>!n.dir&&p.startsWith(root+"/")).map(([p,n])=>({path:p.slice(root.length+1),bytes:n.data.slice()}));}
+  // Terminal export: consume the names before transferring their buffers. Never
+  // detach an open/shared buffer or expose spare capacity beyond logical EOF.
+  takeSnapshot(root) {
+    root=this.resolve(root);const owners=new Map(),files=[];
+    for(const n of this.liveNodes())owners.set(n.storage.buffer,(owners.get(n.storage.buffer)||0)+1);
+    for(const [p,n] of this.nodes){
+      if(n.dir||!p.startsWith(root+"/"))continue;
+      const exact=n.data.byteOffset===0&&n.data.byteLength===n.data.buffer.byteLength;
+      const bytes=exact&&!n.open&&owners.get(n.storage.buffer)===1?n.data:n.data.slice();
+      files.push({path:p.slice(root.length+1),bytes});this.nodes.delete(p);this.unlinkNode(n);
+    }
+    return files;
+  }
   process() {return {argv0:"/analyzer",argv:["/analyzer"],pid:1,ppid:0,getuid:()=>1000,getgid:()=>1000,geteuid:()=>1000,getegid:()=>1000,getgroups:()=>[1000],umask:()=>0o077,cwd:()=>this.cwd,chdir:p=>{p=this.resolve(p);if(!this.get(p).dir)throw this.error("ENOTDIR");this.cwd=p;}};}
 }
 globalThis.MegaMemoryFS=MegaMemoryFS;

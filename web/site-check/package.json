@@ -1,0 +1,17 @@
+{
+  "name": "mega-analyzer-site-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test ../../scripts/test-site-check.mjs ../../scripts/test-site-check-relay.mjs ../../scripts/test-site-check-ui.cjs ../../scripts/test-site-check-dev.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@sparticuz/chromium": "153.0.0",
+    "parse5": "8.0.0",
+    "puppeteer-core": "25.18.1",
+    "tldts": "7.5.5"
+  }
+}

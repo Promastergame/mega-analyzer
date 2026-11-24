@@ -1,5 +1,6 @@
 // ── tool config ──
 var MODES={
+  "site-check":{t:"Check a website",s:"Domain records, the link route and a remote screenshot in one report.",panel:"sitecheck",report:false,fileless:true},
   "minecraft":{t:"Minecraft Mods & Packs",s:"Java mods, texture packs and Bedrock add-ons: metadata, dependencies, nested archives and static risk indicators.",panel:"none",report:true,accept:".jar,.zip,.mcpack,.mcaddon",fmts:["JAR","ZIP","MCPACK","MCADDON"],info:"Reads package content without launching Minecraft. Supports Fabric, Forge, NeoForge, Quilt and Bedrock manifests. A complete report does not guarantee safety."},
   "full":{t:"Full Static Analysis",s:"APK/DEX and JS/Hermes bundles — static findings, readable exports and downloadable files.",panel:"full",report:true,accept:".apk,.dex,.jar,.war,.zip,.aab,.ipa,.xapk,.apks,.apkm,.bundle,.hbc,.jsbundle,.js,.mjs,.cjs",fmts:["APK","DEX","AAB","JAR","IPA","ZIP","XAPK","APKS","JS","Hermes"],ico:"M22 12A10 10 0 1 1 12 2|M12 12L18.5 7.5|c3"},
   "decode":{t:"Decode APK",s:"Decode APK/DEX into Smali and editable resources using the built-in engine.",panel:"decode",report:false,btn:"Decode APK",accept:".apk,.dex,.jar,.zip,.xapk",fmts:["APK","DEX","JAR","XAPK"],info:"Runs without Java, apktool or baksmali. Download the result ZIP, edit the project, then upload it in Build APK. Keep hidden project files for rebuilding. Java view is pseudocode, not compilable source."},
@@ -12,6 +13,7 @@ var MODES={
   "intercept":{t:"MITM Proxy",s:"Intercept and inspect app / game traffic through a local proxy.",panel:"mitm",report:false,fileless:true,longRunning:true,btn:"Start proxy",info:"The proxy listens on the port and forwards to the real server. Point your device/app at this machine on that port, then press Stop when finished — the captured traffic is saved automatically."}
 };
 var TOOL_ICO={
+  "site-check":"<circle cx='12' cy='12' r='9'/><path d='M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18'/>",
   "minecraft":"<path d='M3 7l9-5 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10'/>",
   "full":"<circle cx='12' cy='12' r='3'/><path d='M12 2a10 10 0 1 0 10 10'/><path d='M12 12l6-5'/>",
   "decode":"<path d='M3 7l9-4 9 4-9 4-9-4z'/><path d='M3 7v10l9 4 9-4V7'/><path d='M12 11v10'/>",
@@ -70,11 +72,11 @@ function selOri(b){curOri=b.dataset.ori;document.querySelectorAll("#sbxOriSeg .p
 var TOOL_GROUPS=[
   {name:"Analyze",items:["full","minecraft","machine-code","firmware","sandbox"]},
   {name:"Transform",items:["decode","build","version-diff"]},
-  {name:"Network",items:["web-scan","intercept"]}
+  {name:"Network",items:["site-check","web-scan","intercept"]}
 ];
 if(window.MegaWasm){
   ["machine-code","firmware"].forEach(function(k){MODES[k].report=false;});
-  TOOL_GROUPS=TOOL_GROUPS.map(function(group){return {name:group.name,items:group.items.filter(function(k){return window.MegaWasm.allowed.has(k);})};}).filter(function(group){return group.items.length;});
+  TOOL_GROUPS=TOOL_GROUPS.map(function(group){return {name:group.name,items:group.items.filter(function(k){return k==="site-check"||window.MegaWasm.allowed.has(k);})};}).filter(function(group){return group.items.length;});
 }
 var TOOL_LABELS={minecraft:"Minecraft mods & packs",full:"Static analysis","machine-code":"Binary forensics",firmware:"Firmware & IoT",sandbox:"Dynamic analysis",decode:"Decode APK",build:"Build APK","version-diff":"Version diff","web-scan":"Server scan",intercept:"MITM proxy"};
 // Interface language: nav + chrome only (page bodies stay English).
@@ -98,6 +100,9 @@ var MODE_RU={
   "web-scan":{t:"Сканирование сервера",s:"Активное сканирование уязвимостей URL, который вам разрешено тестировать."},
   intercept:{t:"MITM-прокси",s:"Перехват и просмотр трафика приложения / игры через локальный прокси."}
 };
+TOOL_LABELS["site-check"]="Check a website";
+TOOL_LABELS_RU["site-check"]="Проверить сайт";
+MODE_RU["site-check"]={t:"Проверить сайт",s:"Данные домена, маршрут ссылки и внешний снимок — в одном отчёте."};
 function modeTitle(k){var m=MODES[k];if(!m)return k;return uiLang==="ru"?((MODE_RU[k]||{}).t||m.t):m.t;}
 function modeSub(k){var m=MODES[k];if(!m)return "";return uiLang==="ru"?((MODE_RU[k]||{}).s||m.s):m.s;}
 var MODE_BTN_RU={Decompile:"Декодировать APK",Decode:"Декодировать APK","Decode APK":"Декодировать APK","Build APK":"Собрать APK","Start analysis":"Начать анализ","Scan server":"Сканировать сервер","Start proxy":"Запустить прокси",Analyze:"Анализировать",Stop:"Стоп"};
@@ -121,8 +126,9 @@ function applyLang(){
     var n=b.querySelector(".tool-n");if(n)n.textContent=t;
   });
   document.querySelectorAll("#nav .nav-lbl").forEach(function(el){el.textContent=groupLabel(el.dataset.group||el.textContent);});
-  var na=document.querySelector("#sidebar .new-btn:not(#workspaceOpen) .new-btn-label");if(na)na.textContent=uiLang==="ru"?"Новый анализ":"New Analysis";
+  var na=document.querySelector("#sidebar button.new-btn:not(#workspaceOpen) .new-btn-label");if(na)na.textContent=uiLang==="ru"?"Новый анализ":"New Analysis";
   var wsBtn=document.querySelector("#workspaceOpen .new-btn-label");if(wsBtn)wsBtn.textContent=uiLang==="ru"?"Мой компьютер":"My Computer";
+  var supportLink=document.getElementById("supportLink");if(supportLink){supportLink.title=uiLang==="ru"?"Поддержать проект на DonationAlerts":"Support the project on DonationAlerts";supportLink.setAttribute("aria-label",supportLink.title);}
   var ws=document.querySelector(".workspace-name");if(ws)ws.textContent=uiLang==="ru"?"Рабочая область":"Workspace";
   if(window.MegaWasm){
     if(wsBtn)wsBtn.textContent=uiLang==="ru"?"Файлы вкладки":"Tab files";
@@ -132,6 +138,7 @@ function applyLang(){
   applyPageLang();
   var netMirror=document.getElementById("sbxNetToggle");if(netMirror)uiText("sbxNetToggleState",pageT(netMirror.checked?"on":"off"));
   if(window.WorkspaceI18n&&window.WorkspaceI18n.apply)window.WorkspaceI18n.apply();
+  if(window.SiteCheck)window.SiteCheck.applyLanguage();
   syncWorkspaceUI();
 }
 function cycleLang(){uiLang=uiLang==="ru"?"en":"ru";try{localStorage.setItem("ma-lang",uiLang);}catch(err){}applyLang();}
@@ -379,11 +386,13 @@ function toggleMenu(){setMenuOpen(!document.getElementById("sidebar").classList.
 function closeMenu(){setMenuOpen(false);}
 
 function selTool(k){
-  if(window.MegaWasm&&!window.MegaWasm.allowed.has(k))k="full";
+  if(window.MegaWasm&&k!=="site-check"&&!window.MegaWasm.allowed.has(k))k="full";
+  if(curMode==="site-check"&&k!==curMode&&window.SiteCheck)window.SiteCheck.cancel();
   if(running){stopJob();running=false;}
   invalidateScanView();
   if(curMode==="sandbox"){if(sbxTimerInterval){clearInterval(sbxTimerInterval);sbxTimerInterval=null;}document.body.classList.remove("sbx-running");sbxRunSerial++;jid=null;}
   curMode=k;var m=MODES[k],p=m.panel;
+  document.body.classList.toggle("site-check-mode",k==="site-check");
   mountSandboxWorkbench(k==="sandbox");
   if(k==="sandbox")sbxSetPhase("setup");
   document.querySelectorAll(".tool").forEach(function(t){t.classList.toggle("on",t.dataset.mode===k);if(t.dataset.mode===k)t.setAttribute("aria-current","page");else t.removeAttribute("aria-current");});
@@ -394,6 +403,8 @@ function selTool(k){
   var fm=document.getElementById("fmts");fm.innerHTML="";
   (m.fmts||[]).forEach(function(f){var s=document.createElement("span");s.className="dz-fmt";s.textContent=f;fm.appendChild(s);});
   // panels
+  show("siteCheck",p==="sitecheck");
+  show("runBar",p!=="sitecheck");
   show("dz1wrap",!m.fileless);
   show("dz2wrap",p==="diff");
   show("urlRow",p==="webscan");
@@ -415,7 +426,7 @@ function selTool(k){
     if(p==="build")nameInput.setAttribute("aria-describedby","buildNameHint");
     else nameInput.removeAttribute("aria-describedby");
   }
-  show("outRow",k!=="intercept");
+  show("outRow",k!=="intercept"&&p!=="sitecheck");
   // info
   var mi=document.getElementById("minfo");
   if(m.info){document.getElementById("minfo-t").textContent=modeInfo(k);mi.classList.add("show");}
@@ -925,7 +936,7 @@ function streamEvt(id){
       // Sandbox cleanup persists a report even when Stop ended observation.
       var showResult=sandboxStream||(!scanWasStopped&&!_sbxStopped);
       _sbxStopped=false;
-      if(!m.longRunning&&showResult)loadFinal(id);
+      if(!m.longRunning&&showResult)loadFinal(id,code);
       // envRow belongs to the sandbox tool, so for every other mode this call
       // only has to confirm that it stays hidden.
       if(curMode!=="sandbox")syncEnvRow();
@@ -1927,7 +1938,7 @@ window.addEventListener("scroll",function(ev){if(osMenuOpen&&!document.getElemen
 var curFamily="any";
 
 // route finished jobs: sandbox → ANY.RUN-style dashboard, everything else → findings table
-function loadFinal(id){if(jid!==id)return;liveStop(curMode==="sandbox");if(curMode==="sandbox")loadSandbox(id);else loadRes(id);}
+function loadFinal(id,exitCode){if(jid!==id)return;liveStop(curMode==="sandbox");if(curMode==="sandbox")loadSandbox(id);else loadRes(id,exitCode);}
 
 var SO=["CRITICAL","HIGH","MEDIUM","LOW","INFO"];
 var SC={CRITICAL:"c-crit",HIGH:"c-high",MEDIUM:"c-med",LOW:"c-low",INFO:"c-info"};
@@ -1987,25 +1998,31 @@ function staticResultSummary(data){
   return h+"</div>";
 }
 
-function loadRes(id){
+function loadRes(id,exitCode){
   if(jid!==id)return;
   var generation=scanGeneration,serial=++resultRequest,resultMode=curMode,output=curOut;
   if(resultAbort)resultAbort.abort();resultAbort=new AbortController();
   function current(){return serial===resultRequest&&scanIsCurrent(generation,id,resultMode);}
   var res=document.getElementById("res"),fw=document.getElementById("fw"),dl=document.getElementById("dlbtn"),ob=document.getElementById("openbtn"),chips=document.getElementById("chips");
   res.classList.add("show");
-  loadArtifacts(id);
   var hasReport=!!MODES[curMode].report;
   dl.style.display=hasReport?"":"none";
   ob.style.display=hasReport?"":"none";
   dl.href="/api/report/"+id+"?dl=1";
   ob.href="/api/report/"+id;
-  if(curMode==="build"||curMode==="decode"){
-    chips.innerHTML="";
-    var heading=curMode==="build"?(uiLang==="ru"?"Файлы сборки APK":"APK build files"):(uiLang==="ru"?"Декодированный проект":"Decoded project");
-    fw.innerHTML="<div class='done-card'><div class='dt'>"+heading+"</div><div class='dp'>"+(uiLang==="ru"?"Папка результата: ":"Result folder: ")+e(output)+"</div></div>";
+  if(curMode==="decode"){
+    chips.replaceChildren();
+    fw.replaceChildren();
+    loadDecodeResult(id,exitCode);
     return;
   }
+  if(curMode==="build"){
+    chips.innerHTML="";
+    fw.replaceChildren();
+    loadArtifacts(id,exitCode);
+    return;
+  }
+  loadArtifacts(id);
   fetch("/api/result/"+id,{signal:resultAbort.signal,cache:"no-store"})
     .then(function(r){return r.ok?r.json():null;})
     .then(function(data){
@@ -2814,6 +2831,7 @@ fetch("/api/meta").then(function(r){return r.json();}).then(function(m){
 
 // ── URL routing — each tool gets its own path ──
 var TOOL_SLUG={
+  "site-check":"site-check",
   "minecraft":"minecraft",
   "full":"","decode":"decode","build":"build","machine-code":"machine-code","firmware":"firmware",
   "version-diff":"diff",
@@ -3245,45 +3263,81 @@ setTimeout(moveSeg,40);window.addEventListener("resize",moveSeg);
 
 // Results are files, not just an analysis.json preview. Works for Decode and
 // legacy JS jobs as well as full scans, including nonzero/partial jobs.
-function loadArtifacts(id){
+function loadArtifacts(id,exitCode){
   if(jid!==id)return;
-  var generation=scanGeneration,artifactMode=curMode,page=0,query="",request=0;
+  var generation=scanGeneration,artifactMode=curMode,page=0,query="",request=0,searchTimer=null;
+  var packageFile=null,completion={done:Number.isInteger(exitCode),code:exitCode,loaded:false};
+  var api="/api/artifacts/"+encodeURIComponent(id);
+  var sourceName=sf&&sf.name||"";
+  var customName=(document.getElementById("outname")&&document.getElementById("outname").value.trim())||sourceName.replace(/\.[^/.]+$/,"");
+  var archiveDlName=safeResultBase(customName,"archive")+".zip";
+  function icon(path){return "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='"+path+"'/></svg>";}
+  var downloadIcon=icon("M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4");
+  var packageIcon=icon("m3 7 9-4 9 4v10l-9 4-9-4V7Zm0 0 9 4 9-4m-9 4v10M7.5 5 16 9");
+  var ru=uiLang==="ru";
+  function renderBuild(){
+    if(artifactMode!=="build")return;
+    var ready=completion.done&&completion.code===0&&packageFile;
+    var failed=completion.done&&completion.code!==0;
+    var title=ready?(ru?"Сборка завершена":"Build complete"):failed?(ru?"Сборка не завершена":"Build failed"):
+      completion.loaded?(ru?"Пакет пока недоступен":"Package unavailable"):(ru?"Загружаем результат сборки…":"Loading build result…");
+    var name=packageFile?packageFile.path.split("/").pop():sourceName||"APK / XAPK";
+    var state=ready?"ready":failed?"failed":"pending";
+    var note=ready?(ru?"Готово к скачиванию":"Ready to download"):
+      failed?(ru?"Проверь журнал сборки ниже. Сохранённые файлы могут быть неполными.":"Check the build log below. Saved files may be incomplete."):
+      completion.loaded?(ru?"Готовый APK или XAPK не найден. Проверь журнал сборки.":"No completed APK or XAPK was found. Check the build log."):
+      (ru?"Получаем готовый пакет и список файлов.":"Retrieving the package and result files.");
+    var metadata=packageFile?"<span class='build-result-format'>"+(/\.xapk$/i.test(packageFile.path)?"XAPK":"APK")+"</span><span>"+e(fmtSize(packageFile.size))+"</span>":"";
+    document.getElementById("fw").innerHTML="<section class='build-result' data-state='"+state+"' aria-labelledby='buildPackageName'>"+
+      "<div class='build-result-main'><span class='build-result-icon'>"+packageIcon+"</span>"+
+      "<div class='build-result-heading'><p class='build-result-state'>"+title+"</p><h4 id='buildPackageName'>"+e(name)+"</h4>"+
+      "<div class='build-result-meta'>"+metadata+"<span>"+note+"</span></div></div></div>"+
+      (ready?"<a class='artifact-button artifact-primary build-result-download' href='"+api+"/files/"+packageFile.path.split("/").map(encodeURIComponent).join("/")+"' download='"+e(name)+"' data-download-on-click>"+downloadIcon+"<span>"+(ru?"Скачать ":"Download ")+(/\.xapk$/i.test(packageFile.path)?"XAPK":"APK")+"</span></a>":"")+"</section>";
+  }
+  renderBuild();
   if(artifactAbort)artifactAbort.abort();
   var old=document.getElementById("artifactResults");if(old)old.remove();
-  var wrap=document.createElement("div");wrap.id="artifactResults";wrap.className="done-card";
+  var wrap=document.createElement("section");wrap.id="artifactResults";wrap.className="artifact-browser";
+  wrap.setAttribute("aria-label",ru?"Файлы результата":"Result files");
   document.getElementById("res").appendChild(wrap);
-  var ru=uiLang==="ru";
-  wrap.innerHTML="<div class='dt'>"+(ru?"Файлы результата":"Result files")+"</div>";
+  var header=document.createElement("header"),heading=document.createElement("div"),title=document.createElement("h4"),subtitle=document.createElement("p"),archive=document.createElement("a");
+  header.className="artifact-header";heading.className="artifact-heading";
+  title.textContent=ru?"Файлы результата":"Result files";
+  subtitle.textContent=artifactMode==="build"?(ru?"Пакет приложения и журналы сборки":"App package and build logs"):(ru?"Скачать отдельный файл или весь результат":"Download a file or the complete result");
+  heading.append(title,subtitle);header.appendChild(heading);
+  archive.className="artifact-button artifact-archive";archive.href=api+"/archive.zip";archive.download=archiveDlName;archive.hidden=true;
+  archive.setAttribute("data-download-on-click","");
+  archive.innerHTML=icon("M5 3h14v18H5V3Zm5 0v3h4V3m-4 6h4m-4 3h4m-4 3h4")+"<span>"+(ru?"Скачать всё · ZIP":"Download all · ZIP")+"</span>";
+  header.appendChild(archive);wrap.appendChild(header);
   var search=document.createElement("form"),input=document.createElement("input"),searchBtn=document.createElement("button");
+  search.className="artifact-search";search.setAttribute("role","search");
+  var searchIcon=document.createElement("span");searchIcon.className="artifact-search-icon";searchIcon.innerHTML=icon("m21 21-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z");search.appendChild(searchIcon);
   input.type="search";input.maxLength=256;input.placeholder=ru?"Найти файл или папку…":"Search file or folder…";input.setAttribute("aria-label",input.placeholder);
-  searchBtn.type="submit";searchBtn.textContent=ru?"Найти":"Search";search.appendChild(input);search.appendChild(searchBtn);wrap.appendChild(search);
+  searchBtn.type="submit";searchBtn.className="artifact-button";searchBtn.textContent=ru?"Найти":"Search";search.appendChild(input);search.appendChild(searchBtn);wrap.appendChild(search);
   var info=document.createElement("div"),list=document.createElement("div"),nav=document.createElement("div");
-  list.className="file-list";list.style.maxHeight="360px";list.style.overflow="auto";wrap.appendChild(info);wrap.appendChild(list);wrap.appendChild(nav);
+  info.className="artifact-info";info.setAttribute("role","status");
+  list.className="artifact-file-list";nav.className="artifact-nav";
+  wrap.appendChild(info);wrap.appendChild(list);wrap.appendChild(nav);
   function current(serial){return serial===request&&scanIsCurrent(generation,id,artifactMode)&&document.getElementById("artifactResults")===wrap;}
   function loadPage(offset){
     var serial=++request;
     if(artifactAbort)artifactAbort.abort();artifactAbort=new AbortController();
+    wrap.setAttribute("aria-busy","true");
     info.textContent=ru?"Загрузка файлов результата…":"Loading result files…";nav.replaceChildren();list.replaceChildren();
-    fetch("/api/artifacts/"+encodeURIComponent(id)+"?offset="+offset+"&q="+encodeURIComponent(query),{signal:artifactAbort.signal,cache:"no-store"}).then(function(r){if(!r.ok)throw Error("files");return r.json();}).then(function(data){
+    fetch(api+"?offset="+offset+"&q="+encodeURIComponent(query),{signal:artifactAbort.signal,cache:"no-store"}).then(function(r){if(!r.ok)throw Error("files");return r.json();}).then(function(data){
     if(!current(serial))return;
     page=offset;
     var files=data.files||[],ru=uiLang==="ru";
     var h="";
-    if(data.done&&data.exit_code!==0)h+="<p>"+(ru?"Задание завершилось с ошибкой. Файлы могут быть частичными; проверь логи. Код: ":"Job failed; files may be partial. Check logs. Exit code: ")+e(data.exit_code)+"</p>";
-    var apkFile=files.find(function(f){return f.path.endsWith(".apk")||f.path.endsWith(".xapk");});
-    if(artifactMode==="build"&&data.done&&data.exit_code===0&&apkFile){
-      h+="<p><a class='ws-button ws-primary' href='/api/artifacts/"+encodeURIComponent(id)+"/files/"+encodeURIComponent(apkFile.path)+"' download='"+e(apkFile.path)+"'>"+(ru?"Скачать ":"Download ")+e(apkFile.path)+"</a></p>";
+    if(data.done&&Number.isInteger(data.exit_code)){
+      completion.done=true;completion.code=data.exit_code;
     }
-    var customName=(document.getElementById("outname")&&document.getElementById("outname").value.trim())||
-                   (sf?sf.name.replace(/\.[^/.]+$/,""):"archive");
-    var safeBase=safeResultBase(customName,"archive");
-    var archiveDlName=safeBase+".zip";
-    if(data.done)h+="<p><a href='/api/artifacts/"+encodeURIComponent(id)+"/archive.zip' download='"+e(archiveDlName)+"'>"+(ru?"Скачать все файлы ("+e(archiveDlName)+")":"Download all files as ZIP")+"</a></p><p>"+(ru?"ZIP доступен до ":"ZIP supports up to ")+e(data.archive_limit||200000)+(ru?" файлов. Для больших результатов используй рабочую область.":" files. Use the workspace for larger results.")+"</p>";
-    if(artifactMode==="decode"&&data.done&&data.exit_code===0){
-      var targetExt=(sf&&sf.name&&sf.name.toLowerCase().endsWith(".xapk"))?".xapk":".apk";
-      var rebuildName=safeBase+targetExt;
-      h+="<p><button type='button' class='ws-button ws-primary' id='rebuildDecodedBtn' onclick='rebuildFromDecoded(\""+encodeURIComponent(id)+"\",\""+e(safeBase)+"\")'>"+(ru?"Собрать в "+e(rebuildName):"Build as "+e(rebuildName))+"</button></p>";
-    }
+    var apkFile=files.find(function(f){return /\.(apk|xapk)$/i.test(f.path);});
+    if(!packageFile&&apkFile)packageFile=apkFile;
+    completion.loaded=true;renderBuild();
+    archive.hidden=!data.done;
+    archive.title=(ru?"Все файлы результата. Лимит архива: ":"All result files. Archive limit: ")+String(data.archive_limit||200000)+(ru?" файлов.":" files.");
+    if(data.done&&Number.isInteger(data.exit_code)&&data.exit_code!==0)h+="<p class='artifact-warning'>"+(ru?"Задание завершилось с ошибкой. Файлы могут быть частичными; проверь логи. Код: ":"Job failed; files may be partial. Check logs. Exit code: ")+e(data.exit_code)+"</p>";
     (data.stages||[]).forEach(function(stage){
       h+="<p><b>"+e(stage.stage)+"</b>: "+e(stage.status)+(stage.diagnostics&&stage.diagnostics.length?" — "+e(stage.diagnostics.join("; ")):"")+"</p>";
       var c=stage.export;
@@ -3292,18 +3346,198 @@ function loadArtifacts(id){
     });
     if(!files.length)h+="<p>"+(query?(ru?"Совпадений нет.":"No matching files."):(ru?"Файлы не созданы. Проверь ошибки в логах.":"No files were created. Check the logs for errors."))+"</p>";
     info.innerHTML=h;
-    files.forEach(function(f){var row=document.createElement("div"),a=document.createElement("a");row.className="file-entry";a.href="/api/artifacts/"+encodeURIComponent(id)+"/files/"+f.path.split("/").map(encodeURIComponent).join("/");a.download="";a.textContent=f.path+" · "+fmtSize(f.size);row.appendChild(a);list.appendChild(row);});
-    var caption=document.createElement("span");caption.textContent=(ru?"Файлы ":"Files ")+(files.length?offset+1:0)+"–"+(offset+files.length)+(data.truncated?"+":"");nav.appendChild(caption);
-    function pageButton(label,next){var b=document.createElement("button");b.type="button";b.textContent=label;b.addEventListener("click",function(){loadPage(next);});nav.appendChild(b);}
+    files.forEach(function(f){
+      var a=document.createElement("a"),glyph=document.createElement("span"),name=document.createElement("span"),kind=document.createElement("span"),size=document.createElement("span"),arrow=document.createElement("span");
+      var packageEntry=/\.(apk|xapk)$/i.test(f.path),extension=f.path.split(".").pop().toUpperCase();
+      a.className="artifact-file"+(packageEntry?" artifact-file-package":"");a.href=api+"/files/"+f.path.split("/").map(encodeURIComponent).join("/");a.download=f.path.split("/").pop();a.setAttribute("data-download-on-click","");
+      glyph.className="artifact-file-icon";glyph.innerHTML=packageEntry?packageIcon:icon("M14 2H5v20h14V7l-5-5Zm0 0v6h5M8 12h8m-8 4h6");
+      name.className="artifact-file-name";name.title=name.textContent=f.path;
+      kind.className="artifact-file-kind";kind.textContent=extension.length<=8&&extension!==f.path.toUpperCase()?extension:(ru?"Файл":"File");
+      size.className="artifact-file-size";size.textContent=fmtSize(f.size);
+      arrow.className="artifact-file-download";arrow.innerHTML=downloadIcon;
+      a.append(glyph,name,kind,size,arrow);list.appendChild(a);
+    });
+    var caption=document.createElement("span");caption.className="artifact-range";caption.setAttribute("aria-live","polite");caption.textContent=(ru?"Файлы ":"Files ")+(files.length?offset+1:0)+"–"+(offset+files.length)+(data.truncated?"+":"");nav.appendChild(caption);
+    function pageButton(label,next){var b=document.createElement("button");b.type="button";b.className="artifact-button artifact-page-button";b.textContent=label;b.addEventListener("click",function(){loadPage(next);});nav.appendChild(b);}
     if(offset>0)pageButton(ru?"Назад":"Previous",Math.max(0,offset-2000));
     if(data.truncated)pageButton(ru?"Далее":"Next",data.next_offset);
     var hasHTML=!!(data.reports&&data.reports["REPORT.html"]);
     document.getElementById("dlbtn").style.display=hasHTML?"":"none";
     document.getElementById("openbtn").style.display=hasHTML?"":"none";
-  }).catch(function(){if(current(serial))info.textContent=ru?"Не удалось получить список файлов. Проверь логи и рабочую область.":"Cannot load result files. Check logs and the workspace.";});
+  }).catch(function(){if(current(serial))info.textContent=ru?"Не удалось получить список файлов. Проверь логи и рабочую область.":"Cannot load result files. Check logs and the workspace.";})
+    .finally(function(){if(current(serial))wrap.removeAttribute("aria-busy");});
   }
-  search.addEventListener("submit",function(ev){ev.preventDefault();query=input.value.trim();loadPage(0);});
+  search.addEventListener("submit",function(ev){ev.preventDefault();clearTimeout(searchTimer);query=input.value.trim();loadPage(0);});
+  input.addEventListener("input",function(){clearTimeout(searchTimer);searchTimer=setTimeout(function(){if(current(request)){query=input.value.trim();loadPage(0);}},220);});
   loadPage(0);
+}
+
+function loadDecodeResult(id,exitCode){
+  var previous=document.getElementById("artifactResults");
+  if(previous)previous.remove();
+  if(artifactAbort)artifactAbort.abort();
+
+  var generation=scanGeneration,ru=uiLang==="ru",pageSize=60;
+  var api="/api/artifacts/"+encodeURIComponent(id);
+  var sourceName=sf&&sf.name;
+  var outputName=document.getElementById("outname").value.trim();
+  var baseName=safeResultBase(outputName||(sourceName||"").replace(/\.[^/.]+$/,""),"archive");
+  var targetExt=/\.xapk$/i.test(sourceName||"")?".xapk":".apk";
+  var icon=function(path,cls){
+    return "<svg "+(cls?"class='"+cls+"' ":"")+"width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='"+path+"'/></svg>";
+  };
+  var card=document.createElement("section");
+  card.id="artifactResults";
+  card.className="decode-result";
+  card.setAttribute("aria-labelledby","decodedProjectName");
+  card.innerHTML=
+    "<header class='decode-result-header'>"+
+      "<span class='decode-result-icon'>"+icon("m3 7 9-4 9 4v10l-9 4-9-4V7Zm0 0 9 4 9-4m-9 4v10M7.5 5 16 9")+"</span>"+
+      "<div class='decode-result-heading'><p id='decodedProjectState'></p><h4 id='decodedProjectName'>"+e(sourceName||baseName)+"</h4></div>"+
+    "</header>"+
+    "<p class='decode-result-note' id='decodedProjectNote' hidden></p>"+
+    "<div class='decode-result-actions' hidden>"+
+      (window.openDecodedInIDE
+        ? "<button type='button' class='decode-action decode-action-primary' id='openDecodedIDEBtn'>"+
+          icon("m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14")+"<span class='decode-action-label'>"+(ru?"Открыть в APK Editor":"Open in APK Editor")+"</span></button>"
+        : "")+
+      "<a class='decode-action' href='"+api+"/archive.zip' download='"+e(baseName)+".zip'>"+
+        icon("M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4")+"<span>"+(ru?"Скачать ZIP":"Download ZIP")+"</span></a>"+
+      "<button type='button' class='decode-action' id='rebuildDecodedBtn' title='"+e((ru?"Собрать в ":"Build as ")+baseName+targetExt)+"'>"+
+        icon("m14 6 4 4m-7 8-4 1 1-4L18 5l3 3-10 10ZM5 7h5M5 10h3m6 10h5")+"<span>"+(ru?"Собрать":"Build")+" "+targetExt.slice(1).toUpperCase()+"</span></button>"+
+    "</div>"+
+    "<p class='decode-result-status' id='decodedIDEStatus' role='status'></p>"+
+    "<details class='decode-result-files'><summary class='decode-files-toggle'>"+
+      icon("M3 7h7l2 2h9v10H3V7Z")+"<span>"+(ru?"Файлы проекта":"Project files")+"</span>"+icon("m6 9 6 6 6-6","decode-files-chevron")+
+    "</summary><div class='decode-files-panel'>"+
+      "<form class='decode-files-search' role='search'>"+
+        "<input type='search' maxlength='256' aria-label='"+(ru?"Поиск в файлах проекта":"Search project files")+"' placeholder='"+(ru?"Найти файл или папку…":"Search files or folders…")+"'>"+
+        "<button type='submit' class='decode-action'>"+(ru?"Найти":"Search")+"</button>"+
+      "</form>"+
+      "<p class='decode-files-status' role='status'></p>"+
+      "<div class='decode-files-list'></div>"+
+      "<div class='decode-files-nav' hidden><span aria-live='polite'></span>"+
+        "<button type='button' class='decode-action' data-page='prev'>"+(ru?"Назад":"Previous")+"</button>"+
+        "<button type='button' class='decode-action' data-page='next'>"+(ru?"Далее":"Next")+"</button>"+
+      "</div>"+
+    "</div></details>";
+  document.getElementById("res").appendChild(card);
+
+  var actions=card.querySelector(".decode-result-actions");
+  var state=card.querySelector("#decodedProjectState");
+  var note=card.querySelector("#decodedProjectNote");
+  var ideButton=card.querySelector("#openDecodedIDEBtn");
+  var rebuildButton=card.querySelector("#rebuildDecodedBtn");
+  var actionStatus=card.querySelector("#decodedIDEStatus");
+  var details=card.querySelector("details");
+  var panel=card.querySelector(".decode-files-panel");
+  var search=card.querySelector("form");
+  var input=card.querySelector("input");
+  var fileStatus=card.querySelector(".decode-files-status");
+  var filesList=card.querySelector(".decode-files-list");
+  var nav=card.querySelector(".decode-files-nav");
+  var caption=nav.querySelector("span");
+  var prevButton=nav.querySelector("[data-page='prev']");
+  var nextButton=nav.querySelector("[data-page='next']");
+  var requested=false,busy=false,request=0,page=0,nextPage=0,query="";
+
+  function isCurrent(){
+    return scanIsCurrent(generation,id,"decode")&&document.getElementById("artifactResults")===card;
+  }
+  function setCompletion(code){
+    var done=Number.isInteger(code),success=code===0;
+    card.dataset.state=success?"ready":done?"failed":"unknown";
+    actions.hidden=!done;
+    if(ideButton)ideButton.hidden=!success;
+    rebuildButton.hidden=!success;
+    state.textContent=success?(ru?"Декомпиляция завершена":"Decompilation complete"):
+      done?(ru?"Декомпиляция завершилась с ошибкой":"Decompilation failed"):
+      (ru?"Статус декомпиляции неизвестен":"Decompilation status unknown");
+    note.hidden=success;
+    note.textContent=success?"":
+      done?(ru?"Часть файлов могла сохраниться. Подробности в журнале.":"Some files may still be available. See the analysis log."):
+      (ru?"Открой список файлов, чтобы проверить результат.":"Open the file list to check the result.");
+  }
+  setCompletion(exitCode);
+  if(ideButton)ideButton.addEventListener("click",function(){
+    if(isCurrent())window.openDecodedInIDE(id,baseName,ideButton,actionStatus);
+  });
+  rebuildButton.addEventListener("click",function(){
+    if(!isCurrent()||rebuildButton.disabled)return;
+    rebuildButton.disabled=true;
+    actionStatus.textContent=ru?"Готовим проект для сборки…":"Preparing the project for build…";
+    rebuildFromDecoded(id,baseName,targetExt,isCurrent).catch(function(){
+      if(isCurrent())actionStatus.textContent=ru?"Не удалось подготовить ZIP для сборки.":"Could not prepare the ZIP for build.";
+    }).finally(function(){rebuildButton.disabled=false;});
+  });
+
+  function loadPage(offset){
+    var serial=++request;
+    if(artifactAbort)artifactAbort.abort();
+    artifactAbort=new AbortController();
+    busy=true;
+    panel.setAttribute("aria-busy","true");
+    nav.setAttribute("aria-busy","true");
+    fileStatus.textContent=ru?"Загружаем файлы…":"Loading project files…";
+    prevButton.disabled=nextButton.disabled=true;
+    fetch(api+"?offset="+offset+"&limit="+pageSize+"&q="+encodeURIComponent(query),
+      {signal:artifactAbort.signal,cache:"no-store"})
+      .then(function(response){
+        if(!response.ok)throw Error("files");
+        return response.json();
+      })
+      .then(function(data){
+        if(serial!==request||!isCurrent())return;
+        requested=data.done;
+        if(data.done)setCompletion(data.exit_code);
+        page=offset;
+        nextPage=data.truncated?data.next_offset:0;
+        var files=data.files||[],fragment=document.createDocumentFragment();
+        files.forEach(function(file){
+          var link=document.createElement("a"),path=document.createElement("span"),size=document.createElement("span");
+          link.className="decode-file";
+          link.href=api+"/files/"+file.path.split("/").map(encodeURIComponent).join("/");
+          link.download=file.path.split("/").pop();
+          link.setAttribute("data-download-on-click", "");
+          path.className="decode-file-path";
+          path.title=path.textContent=file.path;
+          size.className="decode-file-size";
+          size.textContent=fmtSize(file.size);
+          link.append(path,size);
+          fragment.appendChild(link);
+        });
+        filesList.replaceChildren(fragment);
+        nav.hidden=!files.length&&offset===0;
+        caption.textContent=files.length?(ru?"Файлы ":"Files ")+(offset+1)+"–"+(offset+files.length)+(data.truncated?"+":""):"";
+        prevButton.disabled=offset===0;
+        nextButton.disabled=!nextPage;
+        fileStatus.textContent=files.length?"":query?(ru?"Совпадений нет.":"No matching files."):(ru?"Файлы пока недоступны.":"No files are available.");
+      })
+      .catch(function(){
+        if(serial!==request||!isCurrent())return;
+        requested=false;
+        prevButton.disabled=page===0;
+        nextButton.disabled=!nextPage;
+        fileStatus.textContent=ru?"Не удалось загрузить файлы. Попробуй снова.":"Could not load files. Try again.";
+      })
+      .finally(function(){
+        if(serial!==request||!isCurrent())return;
+        busy=false;
+        panel.removeAttribute("aria-busy");
+        nav.removeAttribute("aria-busy");
+      });
+  }
+  details.addEventListener("toggle",function(){
+    if(details.open&&!requested&&!busy&&isCurrent())loadPage(0);
+  });
+  search.addEventListener("submit",function(event){
+    event.preventDefault();
+    if(!isCurrent())return;
+    query=input.value.trim();
+    loadPage(0);
+  });
+  prevButton.addEventListener("click",function(){loadPage(Math.max(0,page-pageSize));});
+  nextButton.addEventListener("click",function(){if(nextPage)loadPage(nextPage);});
 }
 
 function syncStaticOutputFlags(){
@@ -3317,11 +3551,14 @@ function syncStaticOutputFlags(){
 document.addEventListener("change",syncStaticOutputFlags);
 syncStaticOutputFlags();
 
-window.rebuildFromDecoded = function(id, baseName) {
-  fetch("/api/artifacts/" + encodeURIComponent(id) + "/archive.zip")
-    .then(function(r){ return r.blob(); })
+function rebuildFromDecoded(id,baseName,ext,isCurrent){
+  return fetch("/api/artifacts/"+encodeURIComponent(id)+"/archive.zip")
+    .then(function(response){
+      if(!response.ok)throw Error("archive");
+      return response.blob();
+    })
     .then(function(blob){
-      var ext = (sf && sf.name && sf.name.toLowerCase().endsWith(".xapk")) ? ".xapk" : ".apk";
+      if(!isCurrent())return;
       selTool("build");
       var file = new File([blob], baseName + ".zip", { type: "application/zip" });
       setf(file, 1);
@@ -3329,8 +3566,8 @@ window.rebuildFromDecoded = function(id, baseName) {
       if (on) on.value = safeResultBase(baseName,"app") + ext;
       var sbtn = document.getElementById("sbtn");
       if (sbtn) {
-        sbtn.scrollIntoView({ behavior: "smooth", block: "center" });
+        sbtn.scrollIntoView({ behavior: preferredScrollBehavior(), block: "center" });
         sbtn.focus();
       }
     });
-};
+}

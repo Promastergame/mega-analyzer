@@ -328,6 +328,14 @@
   window.addEventListener("mega:scan-created", function (e) {
     if (e.detail && e.detail.path) { if (dialog.open) load(e.detail.path); else current = e.detail.path; }
   });
+  window.addEventListener("mega:history-pruned", function (e) {
+    var removed = e.detail && e.detail.removed || [];
+    if (!removed.length) return;
+    if (removed.some(function (item) { return current === item.path || current.indexOf(item.path + "/") === 0; })) {
+      current = "Scans"; entries = []; selected = null;
+    }
+    if (dialog.open) load(current); else { cancelPreview(); emptyPreview(); }
+  });
   function setBtnText(id, text) {
     var b = byId(id); if (!b) return;
     for (var i = 0; i < b.childNodes.length; i++) {

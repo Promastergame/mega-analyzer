@@ -13,13 +13,14 @@ class EventSource {
 }
 const context={document,AbortController,URL,EventSource,FormData:class{append(){}},CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts.detail;}},
  window:{innerWidth:1200,dispatchEvent:e=>created.push(e),matchMedia:()=>({matches:false})},setTimeout:fn=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},
- MODES:{full:{report:true},decode:{report:false}},curMode:'full',sf:{name:'test.js'},sf2:null,jid:null,ptmr:null,curOut:'',running:false,uiLang:'en',
+ MODES:{full:{report:true},decode:{report:false},build:{report:false}},curMode:'full',sf:{name:'test.js'},sf2:null,jid:null,ptmr:null,curOut:'',running:false,uiLang:'en',
  uploadAbort:null,scanGeneration:0,resultRequest:0,resultAbort:null,artifactAbort:null,closeScanStream:null,sbxRunSerial:0,
  SO:['CRITICAL','HIGH','MEDIUM','LOW','INFO'],SC:{},e:String,fmtSize:n=>String(n),log:ids.log||document.createElement('div'),
  bldFlags:()=>[],syncWorkspaceUI(){},syncEnvRow(){},cleanupSbxDashboard(){},liveStop(){},refreshBtn(){},show(){},lp:s=>messages.push(s),ll:s=>messages.push(s),lc:()=>'',
  _sbxStopped:false,loadFinal:()=>finalCalls++,
  fetch:(url,opts)=>new Promise((resolve,reject)=>deferred.push({url,opts,resolve,reject}))};
 vm.createContext(context);
+vm.runInContext(source.match(/^function e\(s\).*$/m)[0],context);
 function section(start,end){vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),context);}
 section('function preferredScrollBehavior()','function uiText(');
 section('var MAX_UPLOAD_BYTES=','// Validates a candidate file');
@@ -28,7 +29,7 @@ section('function run(){','// ── Sandbox Live Detonation Dashboard State');
 section('function bundleResultSummary','// ── live android view');
 section('function collectResultFindings','function bundleResultSummary');
 section('function safeResultBase(', 'function clearFile(');
-section('function loadArtifacts(id){','function syncStaticOutputFlags');
+section('function loadArtifacts(id,exitCode){','function syncStaticOutputFlags');
 const tick=()=>new Promise(r=>setImmediate(r));
 const answer=async(req,data)=>{req.resolve({ok:true,json:async()=>data});await tick();};
 const pending=url=>deferred.findLast(r=>r.url===url);
@@ -45,6 +46,37 @@ const own=id=>{context.invalidateScanView();context.curMode='full';context.jid=i
  assert.equal(context.collectResultFindings({artifact_findings:[{severity:'high',reason:'Untrusted archive write',path:'sample.zip'}]}).length,1);
  const coverage=context.staticResultSummary({run:{status:'incomplete',stop_reason:'coverage_limits_or_errors',limitations:['71 truncated slices']},data_flow_stats:{slices_truncated:71}});
  assert.match(coverage,/coverage_limits_or_errors/);assert.match(coverage,/analysis budget: 71/);assert.match(coverage,/71 truncated slices/);
+ // A completed package remains the main download while its file browser is searched or paged.
+ own('build-ready');context.curMode='build';context.sf={name:'source.zip'};context.loadRes('build-ready',0);
+ assert.doesNotMatch(ids.fw.innerHTML,/build-result-download/,'completion alone must not invent an APK');
+ const packagePath="nested/My 'app<&>.XAPK";
+ await answer(deferred.at(-1),{files:[{path:packagePath,size:5309232},{path:'scan.log',size:120}],done:true,exit_code:0,truncated:true,next_offset:2000});
+ const packageHero=ids.fw.innerHTML;
+ assert.match(packageHero,/Build complete/);assert.match(packageHero,/data-state='ready'/);assert.match(packageHero,/Download XAPK/);
+ assert.ok(packageHero.includes(context.e("My 'app<&>.XAPK")),'the displayed package name must be escaped');
+ assert.ok(packageHero.includes('/files/'+packagePath.split('/').map(encodeURIComponent).join('/')),'nested file URL must encode path segments');
+ assert.doesNotMatch(packageHero,/<&>/,'a package name must not become HTML');
+ const buildFiles=document.getElementById('artifactResults');
+ const nextBuildPage=buildFiles.querySelectorAll('button').find(button=>button.textContent==='Next');
+ assert.ok(nextBuildPage);nextBuildPage.dispatchEvent({type:'click'});
+ await answer(deferred.at(-1),{files:[{path:'logs/other.log',size:15}],done:true,exit_code:0,truncated:false});
+ assert.equal(ids.fw.innerHTML,packageHero,'paging must preserve the package download');
+ const buildSearch=buildFiles.querySelector('input');buildSearch.value='scan.log';buildFiles.querySelector('form').dispatchEvent({type:'submit'});
+ assert.ok(deferred.at(-1).url.includes('q=scan.log'));
+ await answer(deferred.at(-1),{files:[],done:true,exit_code:0,truncated:false});
+ assert.equal(ids.fw.innerHTML,packageHero,'an empty search must preserve the package download');
+ assert.equal(buildFiles.querySelectorAll('a').find(link=>link.className==='artifact-button artifact-archive').hidden,false,'the ZIP remains available after filtering');
+ // Partial files from failed jobs are downloadable, but are never presented as a successful package.
+ own('build-failed');context.curMode='build';context.loadRes('build-failed',1);
+ await answer(deferred.at(-1),{files:[{path:'partial.apk',size:30}],done:true,exit_code:1});
+ assert.match(ids.fw.innerHTML,/Build failed/);assert.match(ids.fw.innerHTML,/data-state='failed'/);assert.doesNotMatch(ids.fw.innerHTML,/build-result-download|Build complete/);
+ assert.match(document.getElementById('artifactResults').querySelector('.artifact-info').innerHTML,/files may be partial/);
+ own('build-empty');context.curMode='build';context.loadRes('build-empty',0);
+ await answer(deferred.at(-1),{files:[{path:'scan.log',size:30}],done:true,exit_code:0});
+ assert.match(ids.fw.innerHTML,/Package unavailable/);assert.doesNotMatch(ids.fw.innerHTML,/build-result-download|Build complete/);
+ own('build-unknown');context.curMode='build';context.loadRes('build-unknown');
+ await answer(deferred.at(-1),{files:[{path:'unknown.apk',size:30}],done:true});
+ assert.doesNotMatch(ids.fw.innerHTML,/build-result-download|Build complete/,'unknown completion must not imply a successful build');
  own('A');context.loadRes('A');const oldResult=pending('/api/result/A'),oldFiles=deferred.findLast(r=>r.url.startsWith('/api/artifacts/A'));
  own('B');context.loadRes('B');
  await answer(pending('/api/result/B'),{findings:[{severity:'HIGH',title:'Result B'}]});const expected=ids.fw.innerHTML;
@@ -80,5 +112,5 @@ const own=id=>{context.invalidateScanView();context.curMode='full';context.jid=i
  stoppedSandbox.emit('state','stopped');stoppedSandbox.emit('done','130');
  assert.equal(context.sbxOutcome,'Stopped');assert.equal(context.sbxFailure,null);assert.equal(finalCalls,2);
  stoppedSandbox.emit('done','130');assert.equal(finalCalls,2);
- console.log('PASS: stale result/artifact/upload/SSE responses, stop and rerun, report visibility, pagination and search.');
+ console.log('PASS: build package download, failure/unknown states, escaped names, stale responses, stop/rerun, report visibility, pagination and search.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

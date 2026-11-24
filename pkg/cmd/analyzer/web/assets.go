@@ -11,7 +11,7 @@ import (
 	"encoding/hex"
 )
 
-//go:embed assets/index.html assets/app.css assets/app.js assets/error.html assets/workspace.css assets/workspace.js assets/workspace-preview.js assets/novnc.js assets/novnc-LICENSE.txt assets/favicon.ico assets/favicon-32.png assets/apple-touch-icon.png
+//go:embed assets/index.html assets/app.css assets/app.js assets/site-check.css assets/site-check.js assets/ide-handoff.js assets/error.html assets/workspace.css assets/workspace.js assets/workspace-preview.js assets/novnc.js assets/novnc-LICENSE.txt assets/favicon.ico assets/favicon-32.png assets/apple-touch-icon.png
 var assetFS embed.FS
 
 type staticAsset struct {
@@ -27,6 +27,9 @@ func init() {
 		"index.html":           "text/html; charset=utf-8",
 		"app.css":              "text/css; charset=utf-8",
 		"app.js":               "text/javascript; charset=utf-8",
+		"site-check.js":        "text/javascript; charset=utf-8",
+		"site-check.css":       "text/css; charset=utf-8",
+		"ide-handoff.js":       "text/javascript; charset=utf-8",
 		"workspace.js":         "text/javascript; charset=utf-8",
 		"workspace-preview.js": "text/javascript; charset=utf-8",
 		"workspace.css":        "text/css; charset=utf-8",

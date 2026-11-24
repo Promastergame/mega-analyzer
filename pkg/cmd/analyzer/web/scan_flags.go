@@ -22,6 +22,7 @@ func validateWebModeFlags(mode string, args []string) ([]string, error) {
 	} else {
 		allowed["-no-sign"] = true
 		allowed["-no-align"] = true
+		allowed["-allow-signer-change"] = true
 	}
 	if len(args) > 16 {
 		return nil, fmt.Errorf("too many %s options", mode)
@@ -55,6 +56,25 @@ func validateWebModeFlags(mode string, args []string) ([]string, error) {
 				continue
 			}
 		}
+		if mode == "build" && key == "-compression-level" && i+1 < len(args) {
+			i++
+			value := args[i]
+			if n, err := strconv.Atoi(value); err == nil && n >= 0 && n <= 9 {
+				out = append(out, key, value)
+				continue
+			}
+			return nil, fmt.Errorf("invalid compression level for %s", mode)
+		}
+		if mode == "build" && key == "-sign-pkcs12" && i+1 < len(args) {
+			i++
+			// The browser adapter stages its credential at this fixed path.
+			// Never accept a caller-controlled host file path here.
+			if args[i] == "/credentials/signing.p12" {
+				out = append(out, key, args[i])
+				continue
+			}
+			return nil, fmt.Errorf("invalid signing identity path for %s", mode)
+		}
 		if mode == "build" && key == "-apk-name" && i+1 < len(args) {
 			i++
 			value := args[i]
@@ -78,15 +98,16 @@ func validAPKResultName(name string) bool {
 		return false
 	}
 	base := name[:len(name)-len(ext)]
-	if base == "" || !utf8.ValidString(base) || len(base) > 160 || utf8.RuneCountInString(base) > 80 {
+	if base == "" || !utf8.ValidString(name) || len(name) > 180 || strings.TrimSpace(base) != base || strings.HasSuffix(base, ".") || base == "." || base == ".." {
 		return false
 	}
 	for _, c := range base {
-		if !unicode.IsLetter(c) && !unicode.IsNumber(c) && c != '_' && c != '-' {
+		if unicode.IsControl(c) || strings.ContainsRune(`<>:"/\|?*`, c) {
 			return false
 		}
 	}
-	switch strings.ToLower(base) {
+	stem, _, _ := strings.Cut(strings.ToLower(base), ".")
+	switch stem {
 	case "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
 		return false
 	}

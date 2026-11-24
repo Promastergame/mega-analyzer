@@ -34,26 +34,29 @@ type Options struct {
 	DecisionAIURL         string // operator configuration, never supplied by an upload
 	DecisionAIMaxFindings int
 	DecisionAIBudget      int
+	SiteCheckBackendURL   string // HTTPS inspection service; defaults to SITE_CHECK_BACKEND_URL
 }
 
 // Server holds what used to be five package-level globals plus a 780-line
 // closure. Two Servers can now run side by side, which is what makes the
 // handler tests parallelisable.
 type Server struct {
-	vmwareOnce     sync.Once
-	vmwareControl  *vmware.Controller
-	vmwareDiscover func() []vmEntry
-	queueOnce      sync.Once
-	queue          *scanQueue
-	workspaceOnce  sync.Once
-	workspaceStore *workspaceStore
-	workspaceErr   error
-	exe            string
-	host           string
-	port           int
-	token          string
-	opts           Options
-	deps           Deps
+	vmwareOnce      sync.Once
+	vmwareControl   *vmware.Controller
+	vmwareDiscover  func() []vmEntry
+	queueOnce       sync.Once
+	queue           *scanQueue
+	workspaceOnce   sync.Once
+	workspaceStore  *workspaceStore
+	workspaceErr    error
+	siteCheckSlots  chan struct{}
+	siteCheckClient *http.Client
+	exe             string
+	host            string
+	port            int
+	token           string
+	opts            Options
+	deps            Deps
 
 	mu  sync.Mutex
 	srv *http.Server
@@ -67,6 +70,16 @@ var (
 
 // New validates options and resolves defaults; it performs no I/O on the network.
 func New(opts Options) (*Server, error) {
+	if opts.SiteCheckBackendURL == "" {
+		opts.SiteCheckBackendURL = os.Getenv("SITE_CHECK_BACKEND_URL")
+	}
+	if opts.SiteCheckBackendURL != "" {
+		base, err := normalizeSiteCheckURL(opts.SiteCheckBackendURL)
+		if err != nil || base.Scheme != "https" || base.RawQuery != "" || base.ForceQuery || strings.Contains(opts.SiteCheckBackendURL, "#") {
+			return nil, fmt.Errorf("SITE_CHECK_BACKEND_URL must be a public HTTPS service URL without credentials, query or fragment")
+		}
+		opts.SiteCheckBackendURL = strings.TrimRight(base.String(), "/")
+	}
 	if opts.DecisionAIURL != "" {
 		base, err := decisionai.NormalizeURL(opts.DecisionAIURL)
 		if err != nil {
@@ -135,6 +148,10 @@ func New(opts Options) (*Server, error) {
 	}
 	opts.Deps.fill()
 	s := &Server{exe: exe, host: host, port: opts.Port, token: opts.Token, opts: opts, deps: opts.Deps}
+	s.siteCheckSlots = make(chan struct{}, 3)
+	s.siteCheckClient = &http.Client{Timeout: 55 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return fmt.Errorf("inspection service redirects are disabled")
+	}}
 	if s.token == "" && (opts.Privileged || !isLoopbackHost(host)) {
 		// Binding off-loopback exposes process spawning and file downloads to
 		// the whole network, so that mode is token-gated by default.

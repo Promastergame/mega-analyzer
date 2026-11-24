@@ -8,8 +8,9 @@ import (
 
 // Tool slugs are served the same SPA so a reload of /sandbox or /mitm is not a 404.
 var toolSlugs = map[string]bool{
-	"/minecraft": true,
-	"/full":      true, "/decode": true, "/build": true, "/machine-code": true, "/firmware": true,
+	"/site-check": true,
+	"/minecraft":  true,
+	"/full":       true, "/decode": true, "/build": true, "/machine-code": true, "/firmware": true,
 	"/diff": true, "/js": true, "/js-patch": true,
 	"/sandbox": true, "/scan": true, "/mitm": true,
 }

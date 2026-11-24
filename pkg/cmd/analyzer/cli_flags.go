@@ -275,10 +275,13 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 	p.fs.IntVar(&opts.SmaliJobs, "smali-jobs", 0, "Native DEX assembly workers; 0 = automatic (up to 4)")
 	p.fs.BoolVar(&opts.SmaliIncremental, "smali-incremental", true, "Incremental smali→dex via .mega-analyzer-build-cache.json")
 	p.fs.StringVar(&opts.CompressionMode, "compression-mode", "balanced", "Rebuild ZIP mode: fast|balanced|best")
+	p.fs.IntVar(&opts.CompressionLevel, "compression-level", -1, "Rebuild ZIP compression level: 0 (store) through 9 (smallest); omitted uses compression-mode")
 	p.fs.IntVar(&opts.SpoolThresholdMB, "spool-threshold-mb", 0, "Spool ZIP entries larger than N MB to temp files (0 = default 128MB)")
 	p.fs.BoolVar(&opts.PreserveSignature, "preserve-signature", false, "Experimental: keep original META-INF/signing blocks, skip re-sign (valid only if signed bytes unchanged)")
 	p.fs.StringVar(&opts.KsPath, "ks", "", "Keystore (JKS) for rebuild signing via apksigner; empty = generated debug key (unknown publisher)")
 	p.fs.StringVar(&opts.KsAlias, "ks-alias", "", "Key alias inside --ks (empty = keystore default)")
+	p.fs.StringVar(&opts.SignPKCS12, "sign-pkcs12", "", "Native RSA PKCS#12 signing identity (.p12/.pfx); password via ANALYZER_KEYSTORE_PASS")
+	p.fs.BoolVar(&opts.AllowSignerChange, "allow-signer-change", false, "Allow a selected signing key to differ from the original (prevents updating an existing install)")
 	// Keystore passwords are NEVER flags: set ANALYZER_KEYSTORE_PASS and (optionally) ANALYZER_KEY_PASS in the environment.
 
 	// ════════���══════════════════════════════════════════════════════════════════

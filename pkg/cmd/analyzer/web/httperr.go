@@ -28,7 +28,7 @@ func httpError(w http.ResponseWriter, r *http.Request, code int, detail string) 
 	if detail == "" {
 		detail = status
 	}
-	wantsJSON := strings.HasPrefix(r.URL.Path, "/api/") ||
+	wantsJSON := strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/.netlify/functions/") ||
 		strings.Contains(r.Header.Get("Accept"), "application/json") ||
 		r.Header.Get("X-Requested-With") == "XMLHttpRequest"
 	if wantsJSON {

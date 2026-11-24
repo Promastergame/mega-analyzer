@@ -243,10 +243,7 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 	// that fired this rule" attribution byte-identical to the serial version.
 	perFile := make([][]rules.RuleEvaluationResult, len(files))
 
-	workers := runtime.NumCPU()
-	if workers > len(files) {
-		workers = len(files)
-	}
+	workers := p.fileScopedWorkerCount(len(files))
 
 	if workers > 1 {
 		var wg sync.WaitGroup
@@ -306,6 +303,15 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 		}
 	}
 	return out
+}
+
+// File-scoped rules share the scan's concurrency budget. Starting NumCPU
+// goroutines here used to ignore -workers and constrained GOMAXPROCS settings.
+func (p *Pipeline) fileScopedWorkerCount(files int) int {
+	if files <= 0 {
+		return 0
+	}
+	return max(1, min(p.effectiveWorkerCount(), runtime.GOMAXPROCS(0), files))
 }
 
 // evaluateOneFileScoped evaluates the file-scoped combo rules against a single

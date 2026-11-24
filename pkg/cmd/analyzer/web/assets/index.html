@@ -8,6 +8,7 @@
 <link rel="icon" href="/static/favicon.ico" sizes="48x48">
 <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/site-check.css">
 <meta name="theme-color" content="#17191d">
 <script>
 // Apply the saved appearance before the first paint. No remote assets.
@@ -34,9 +35,16 @@
       <svg width="14" height="14" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> <span class="new-btn-label">New Analysis</span>
     </button>
     <button class="new-btn" id="workspaceOpen" type="button" title="Мой компьютер" aria-label="Мой компьютер"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></svg> <span class="new-btn-label">Мой компьютер</span></button>
+    <a class="new-btn" id="ideLink" href="/ide/" target="_blank" rel="noopener noreferrer" title="APK Editor IDE" aria-label="APK Editor IDE">
+      <svg viewBox="0 0 40 40" fill="currentColor" aria-hidden="true">
+        <path d="M20 3 36 12 20 21l-7.5-4.2L22 11.5 20 10.3 7.5 17.3 4 15.3V12z"/>
+        <path d="M20 37 4 28l16-9 7.5 4.2L18 28.5l2 1.2 12.5-7L36 24.7V28z" fill-opacity=".68"/>
+      </svg>
+      <span class="new-btn-label">APK Editor IDE</span>
+    </a>
     <nav class="nav" id="nav" aria-label="Tools"></nav>
     <div class="side-foot">
-      <div class="maker"><span class="maker-mark" aria-hidden="true">P</span><span>By Promaster<small class="foot-v" id="appVersion">v1.0.0-beta.2</small></span><a class="maker-src" href="https://mrbeast.art" target="_blank" rel="noopener noreferrer" title="Source code — mrbeast.art" aria-label="Source code: mrbeast.art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></svg></a></div>
+      <div class="maker"><span class="maker-mark" aria-hidden="true">P</span><span>By Promaster<small class="foot-v" id="appVersion">v1.0.0-beta.2</small></span><a class="maker-support" id="supportLink" href="https://www.donationalerts.com/r/promastergame" target="_blank" rel="noopener noreferrer" title="Support the project" aria-label="Support the project on DonationAlerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg></a><a class="maker-src" href="https://mrbeast.art" target="_blank" rel="noopener noreferrer" title="Source code — mrbeast.art" aria-label="Source code: mrbeast.art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></svg></a></div>
     </div>
   </aside>
 
@@ -62,6 +70,30 @@
         <h1 id="toolTitle" tabindex="-1">Full Static Analysis</h1>
         <p id="toolSub">Deep security scan — rules, ML, MobSF modules and reports.</p>
       </div>
+
+      <section class="site-check" id="siteCheck" style="display:none" aria-labelledby="toolTitle">
+        <form class="sc-search" id="scForm">
+          <label for="scURL" data-sc-i18n="urlLabel">Website address</label>
+          <div class="sc-search-row"><span class="sc-input-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18"/></svg></span><input id="scURL" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="example.com or https://…" required aria-describedby="scPrivacy"><button class="sc-primary" id="scSubmit" type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><span data-sc-i18n="check">Inspect website</span></button><button class="sc-button sc-clear" id="scClear" type="button" data-sc-i18n="clear">Clear</button><button class="sc-button" id="scCancel" type="button" hidden data-sc-i18n="cancel">Cancel</button></div>
+          <div class="sc-search-footer"><span id="scPrivacy" data-sc-i18n="privacy">Website inspection runs on an external server</span><kbd>Enter</kbd></div>
+        </form>
+        <div class="sc-message" id="scMessage" role="status" aria-live="polite" hidden><span class="sc-message-dot" aria-hidden="true"></span><span id="scMessageText"></span></div>
+        <div class="sc-intro" id="scIntro"><div class="sc-intro-title"><h2 data-sc-i18n="introTitle">A dossier for any public link</h2><p data-sc-i18n="introText">Find the domain behind it, follow its redirects and see a screenshot before opening the page.</p></div><div class="sc-feature-list"><div><span class="sc-feature-number">01</span><h3 data-sc-i18n="domain">Domain</h3><p data-sc-i18n="domainIntro">Registration, registrar and DNS</p></div><div><span class="sc-feature-number">02</span><h3 data-sc-i18n="route">Link route</h3><p data-sc-i18n="routeIntro">Every observed HTTP and HTML hop</p></div><div><span class="sc-feature-number">03</span><h3 data-sc-i18n="preview">Page preview</h3><p data-sc-i18n="previewIntro">Remote screenshot without local page execution</p></div></div></div>
+        <div id="scResults" hidden>
+          <header class="sc-report-top"><div class="sc-report-identity"><span class="sc-site-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18"/></svg></span><div><h2 class="sc-report-host" id="scHost"></h2><p id="scChecked"></p></div><span class="sc-protocol" id="scProtocol"></span></div><div class="sc-report-actions"><button class="sc-button sc-icon-button" id="scCopy" type="button" data-sc-title="copy" aria-label="Copy address"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></svg></button><button class="sc-button" id="scExportHTML" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h10l6 6v12H4zM14 3v6h6M8 13h8M8 17h5"/></svg><span data-sc-i18n="saveReport">Save report</span></button><button class="sc-button sc-json-button" id="scExport" type="button">JSON</button></div></header>
+          <div class="sc-stats" id="scStats"></div>
+          <div class="sc-tabs" role="tablist" data-sc-aria="sections" aria-label="Report sections"><button type="button" id="scTabOverview" role="tab" aria-selected="true" aria-controls="scOverview" data-sc-tab="Overview" data-sc-i18n="overview">Overview</button><button type="button" id="scTabDNS" role="tab" aria-selected="false" tabindex="-1" aria-controls="scDNS" data-sc-tab="DNS" data-sc-i18n="dns">DNS</button><button type="button" id="scTabSecurity" role="tab" aria-selected="false" tabindex="-1" aria-controls="scSecurity" data-sc-tab="Security" data-sc-i18n="connection">TLS & headers</button><button type="button" id="scTabActivity" role="tab" aria-selected="false" tabindex="-1" aria-controls="scActivity" data-sc-tab="Activity" data-sc-i18n="requests">Requests</button></div>
+          <div id="scOverview" role="tabpanel" aria-labelledby="scTabOverview">
+            <div class="sc-overview-grid"><section class="sc-card sc-route-card"><header class="sc-card-heading"><div><h2 data-sc-i18n="route">Link route</h2><p id="scRouteSubtitle"></p></div><span class="sc-chip" id="scRouteCount"></span></header><div class="sc-route-summary" id="scRouteSummary"></div><ol class="sc-route" id="scRoute"></ol><details class="sc-report-details"><summary data-sc-i18n="checkDetails">Inspection details</summary><div id="scScope"></div><div id="scObservations"></div></details></section>
+              <section class="sc-card sc-preview-card"><header class="sc-card-heading"><div><h2 data-sc-i18n="preview">Page preview</h2><p data-sc-i18n="remoteImage">An image from an external service</p></div><span class="sc-chip" id="scPreviewProvider">Remote</span></header><div class="sc-browser-bar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span id="scPreviewURL"></span></div><div class="sc-screenshot" id="scScreenshot"><div class="sc-preview-placeholder"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 16 5-5 5 5 3-3 5 5"/><circle cx="16" cy="9" r="1"/></svg><p data-sc-i18n="previewEmpty">Capture the page without launching it on this computer</p></div></div><div class="sc-preview-actions"><button class="sc-primary sc-capture" id="scBrowse" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l2-3h4l2 3h4v14H4z"/><circle cx="12" cy="13" r="4"/></svg><span data-sc-i18n="browse">Capture screenshot</span></button><button class="sc-button sc-icon-button" id="scExpand" type="button" hidden data-sc-title="expand" aria-label="Enlarge screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button><button class="sc-button sc-icon-button" id="scDownloadShot" type="button" hidden data-sc-title="downloadShot" aria-label="Download screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></button></div><div class="sc-page-text" id="scPageText"></div></section></div>
+            <section class="sc-card sc-domain-card"><header class="sc-card-heading"><div><h2 data-sc-i18n="domain">Domain</h2><p data-sc-i18n="registryRecords">Public registry records</p></div><span class="sc-chip">WHOIS / RDAP</span></header><div id="scDomain"></div></section>
+          </div>
+          <section class="sc-card sc-tab-panel" id="scDNS" role="tabpanel" aria-labelledby="scTabDNS" hidden></section>
+          <section class="sc-card sc-tab-panel" id="scSecurity" role="tabpanel" aria-labelledby="scTabSecurity" hidden></section>
+          <section class="sc-card sc-tab-panel" id="scActivity" role="tabpanel" aria-labelledby="scTabActivity" hidden></section>
+        </div>
+        <dialog class="sc-image-dialog" id="scImageDialog" aria-labelledby="scImageTitle"><header><h2 id="scImageTitle" data-sc-i18n="preview">Page preview</h2><button class="sc-button sc-icon-button" id="scImageClose" type="button" data-sc-title="close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></header><img id="scImageFull" alt="Website screenshot"></dialog>
+      </section>
 
       <!-- primary drop -->
       <div id="dz1wrap">
@@ -773,7 +805,9 @@
   </div>
   <footer class="ws-footer"><span class="ws-status" id="wsStatus" role="status" aria-live="polite">Загрузка…</span><span class="ws-footer-hint">MD · JSON · TXT · HTML</span></footer>
 </dialog>
+<script src="/static/ide-handoff.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script src="/static/site-check.js" defer></script>
 <script src="/static/workspace-preview.js" defer></script>
 <script src="/static/workspace.js" defer></script>
 </body>

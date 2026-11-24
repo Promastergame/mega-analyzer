@@ -11,9 +11,15 @@ package apkloader
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+// Earlier Mega Analyzer versions emitted one declaration per catch type,
+// repeating the same generated name when the try range shared a handler.
+var legacyCatchLabel = regexp.MustCompile(`^:catch(?:_[0-9]+_[0-9a-f]+|all_[0-9]+)$`)
 
 // SmaliParseNote is a non-fatal observation (e.g. dropped debug directive).
 type SmaliParseNote struct {
@@ -381,6 +387,9 @@ func (p *smaliParser) parseBodyLine(line string, pending *[]string, raw []string
 		return fmt.Errorf("%s:%d: unexpected directive %q", p.path, p.line, line)
 	case strings.HasPrefix(line, ":"):
 		name := strings.Fields(line)[0]
+		if legacyCatchLabel.MatchString(name) && slices.Contains(*pending, name) {
+			return nil
+		}
 		*pending = append(*pending, name)
 		return nil
 	}

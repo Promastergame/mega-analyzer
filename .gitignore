@@ -49,6 +49,9 @@ __pycache__/
 .test-go-cache/
 .test-tmp/
 /.tmp/
+/.needle-work/
+/.rom-work/
+/.tmp-review/
 tmp_il2cpp_out/
 
 # ==============================================================================

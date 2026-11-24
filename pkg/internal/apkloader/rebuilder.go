@@ -41,16 +41,19 @@ type BuildOptions struct {
 	IncludeAlignment          bool
 	CopyOriginal              bool // copy original/META-INF back into the APK
 	CompressionMode           CompressionMode
+	CompressionLevel          *int // nil keeps mode default; 0 stores entries, 1..9 DEFLATE
 	LargeFileSpoolThreshold   int64
 	NoSmaliIncremental        bool // set true to force full smali→dex rebuild (default: incremental on)
 	PreserveOriginalSignature bool // experimental: keep original META-INF/signing blocks, skip re-sign
 	// Signing key material (passwords resolved from these fields or the
 	// ANALYZER_KEYSTORE_PASS / ANALYZER_KEY_PASS environment; never flags
 	// for secrets, never logged). Empty = debug-key flow, honestly labeled.
-	SigningKeystore  string
-	SigningKeyAlias  string
-	SigningStorePass string
-	SigningKeyPass   string
+	SigningKeystore   string
+	SigningPKCS12     string
+	AllowSignerChange bool
+	SigningKeyAlias   string
+	SigningStorePass  string
+	SigningKeyPass    string
 }
 
 // APKRebuilder handles rebuilding APK files from extracted directories
@@ -61,10 +64,13 @@ type APKRebuilder struct {
 	IncludeAlignment          bool
 	CopyOriginal              bool
 	CompressionMode           CompressionMode
+	CompressionLevel          *int
 	LargeFileSpoolThreshold   int64
 	SmaliIncremental          bool
 	PreserveOriginalSignature bool
 	SigningKeystore           string
+	SigningPKCS12             string
+	AllowSignerChange         bool
 	SigningKeyAlias           string
 	SigningStorePass          string
 	SigningKeyPass            string
@@ -112,10 +118,13 @@ func NewAPKRebuilderWithOptions(opts BuildOptions) *APKRebuilder {
 		IncludeAlignment:          opts.IncludeAlignment,
 		CopyOriginal:              opts.CopyOriginal,
 		CompressionMode:           opts.CompressionMode,
+		CompressionLevel:          opts.CompressionLevel,
 		LargeFileSpoolThreshold:   opts.LargeFileSpoolThreshold,
 		SmaliIncremental:          !opts.NoSmaliIncremental,
 		PreserveOriginalSignature: opts.PreserveOriginalSignature,
 		SigningKeystore:           opts.SigningKeystore,
+		SigningPKCS12:             opts.SigningPKCS12,
+		AllowSignerChange:         opts.AllowSignerChange,
 		SigningKeyAlias:           opts.SigningKeyAlias,
 		SigningStorePass:          opts.SigningStorePass,
 		SigningKeyPass:            opts.SigningKeyPass,
@@ -150,6 +159,9 @@ func (r *APKRebuilder) GetMeta() *APKMeta { return r.meta }
 // use the in-process implementations unless external compatibility is enabled.
 // When target is XAPK, it packages the signed inner APK, manifest.json and OBB assets into a standard XAPK archive.
 func (r *APKRebuilder) Rebuild(ctx context.Context, outputPath string) error {
+	if r.CompressionLevel != nil && (*r.CompressionLevel < 0 || *r.CompressionLevel > 9) {
+		return fmt.Errorf("compression level must be between 0 and 9")
+	}
 	r.OutputPath = outputPath
 	r.Warnings = r.Warnings[:0]
 	r.Diagnostics = r.Diagnostics[:0]
@@ -221,7 +233,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 	if smaliCfg.APILevel <= 0 {
 		if detected := DetectTreeAPILevel(r.SourceDir); detected > 0 {
 			smaliCfg.APILevel = detected
-			r.warn("smali api auto-detected: --api %d (matches tree dex version)", detected)
+			r.info("APK_SMALI_API_DETECTED", "smali", "", "Smali API level %d selected to match the project's DEX version", detected)
 		}
 	}
 	if r.UseSmali && smaliDirsPresent(r.SourceDir) && !smaliFilesPresent(r.SourceDir) {
@@ -233,7 +245,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 		case len(changed) == 0 && len(unknown) == 0:
 			// Smali is byte-identical to what was decoded: the original dex
 			// files are already correct. No preflight, no assembler, no Java.
-			r.warn("smali unchanged since decode: reusing original dex files (no assembler needed)")
+			r.info("APK_DEX_REUSED", "smali", "", "Smali is unchanged since decode; reusing the original DEX files")
 		default:
 			preDiags := ValidateSmaliTree(r.SourceDir)
 			r.addDiagnostics(preDiags...)
@@ -242,7 +254,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 			}
 			if dexPaths, warns, err := BuildDEXFromSmaliContextWithWarnings(ctx, r.SourceDir, smaliCfg, SmaliBuildOptions{MaxWorkers: 4, Incremental: r.SmaliIncremental}); err == nil {
 				for _, p := range dexPaths {
-					r.warn("smali assembled: %s", filepath.Base(p))
+					r.info("APK_SMALI_ASSEMBLED", "smali", filepath.Base(p), "Smali assembled into DEX")
 				}
 				for _, wmsg := range warns {
 					r.warn("smali: %s", wmsg)
@@ -277,7 +289,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 		if manifest, err := os.ReadFile(manifestPath); err == nil && !axml.IsBinaryXML(manifest) {
 			if err := r.compileNativeResources(ctx, linkedApk); err == nil {
 				useAapt2 = true // both compilers produce the same linked ZIP contract
-				r.warn("resources compiled natively: no aapt2 or android.jar required")
+				r.info("APK_RESOURCES_COMPILED", "resources", "", "Android resources compiled by the native build engine")
 			} else if !r.UseAapt2 || !aapt2.Available() {
 				return &LoaderError{Op: "native_resources", err: err}
 			} else {
@@ -287,7 +299,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 		}
 	}
 	if r.UseAapt2 && nativeResources && aapt2.Available() {
-		r.warn("aapt2 skipped: resources were decoded natively; binary resources are authoritative")
+		r.info("APK_RESOURCES_REUSED", "resources", "", "Using the project's existing compiled Android resources")
 	}
 	if !useAapt2 && r.UseAapt2 && !nativeResources && aapt2.Available() {
 		_, hasRes := os.Stat(resDir)
@@ -306,7 +318,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 				}
 				if err := aapt2.LinkResources(manifestPath, compiledZip, linkedApk, opts); err == nil {
 					useAapt2 = true
-					r.warn("aapt2 link produced intermediate APK")
+					r.info("APK_RESOURCES_LINKED", "resources", "", "Android resources linked into the intermediate APK")
 				} else {
 					return &LoaderError{Op: "aapt2_link", err: err}
 				}
@@ -378,7 +390,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 
 	// ── Phase 7: package XAPK container (if applicable) ──
 	if isXAPK {
-		r.warn("packaging final XAPK container...")
+		r.info("XAPK_PACKAGING", "package", "", "Packaging the final XAPK container")
 		if err := r.createXAPKArchive(ctx, targetApk, outputPath); err != nil {
 			return &LoaderError{Op: "create_xapk", err: err}
 		}
@@ -394,6 +406,7 @@ func (r *APKRebuilder) rebuildArtifact(ctx context.Context, outputPath string) e
 func (r *APKRebuilder) signAndVerify(targetApk string) error {
 	outcome, err := SignAPKWithConfig(targetApk, SignConfig{
 		KeystorePath: r.SigningKeystore,
+		PKCS12Path:   r.SigningPKCS12,
 		KeyAlias:     r.SigningKeyAlias,
 		StorePass:    r.SigningStorePass,
 		KeyPass:      r.SigningKeyPass,
@@ -402,7 +415,7 @@ func (r *APKRebuilder) signAndVerify(targetApk string) error {
 	if err != nil {
 		return &LoaderError{Op: "sign", err: err}
 	}
-	userKey := r.SigningKeystore != "" && !outcome.DebugKey
+	userKey := (r.SigningKeystore != "" || r.SigningPKCS12 != "") && !outcome.DebugKey
 	switch outcome.Method {
 	case SignMethodApkSigner:
 		if verr := VerifySignature(targetApk); verr != nil {
@@ -432,11 +445,11 @@ func (r *APKRebuilder) signAndVerify(targetApk string) error {
 			return &LoaderError{Op: "verify_signature", err: d}
 		}
 		outcome.SignerSHA256 = fp
-		note := "self-signed debug key (v1+v2+v3): Android installs it as an unknown publisher, stores reject it"
-		if outcome.Note != "" {
-			note += "; " + outcome.Note
+		if outcome.DebugKey {
+			r.addDiagnostics(Diagnostic{Code: "APK_SIGNED_DEBUG_VERIFIED", Severity: DiagWarn, Stage: "sign", Path: targetApk, Message: fmt.Sprintf("v1/v2/v3 signatures verified; a new test key was generated for this build; signer SHA-256 %s; use the original signing key to update an installed app", shortFP(fp)), Hint: "select your original PKCS#12 identity to keep the update path"})
+		} else {
+			r.addDiagnostics(Diagnostic{Code: "APK_SIGNED_USER_KEY_VERIFIED", Severity: DiagInfo, Stage: "sign", Path: targetApk, Message: fmt.Sprintf("signed with selected PKCS#12 identity and verified (v1+v2+v3); signer SHA-256 %s", shortFP(fp))})
 		}
-		r.addDiagnostics(Diagnostic{Code: "APK_SIGNED_DEBUG_UNVERIFIED", Severity: DiagWarn, Stage: "sign", Path: targetApk, Message: fmt.Sprintf("signed with generated debug key, cryptographically self-consistent; signer SHA-256 %s; %s", shortFP(fp), note), Hint: "pass --ks <keystore> with ANALYZER_KEYSTORE_PASS set to sign with your own key"})
 	}
 	if outcome.SignerSHA256 == "" {
 		r.addDiagnostics(Diagnostic{Code: "APK_SIGNER_FP_UNKNOWN", Severity: DiagInfo, Stage: "sign", Path: targetApk, Message: "signer fingerprint could not be extracted; original-signer match not checked"})
@@ -446,7 +459,7 @@ func (r *APKRebuilder) signAndVerify(targetApk string) error {
 	// carries signature material.
 	origFPs := originalSignerFingerprints(r.SourceDir)
 	if len(origFPs) == 0 {
-		r.addDiagnostics(Diagnostic{Code: "APK_ORIGINAL_SIGNER_UNKNOWN", Severity: DiagInfo, Stage: "sign", Path: targetApk, Message: "source tree carries no original signature block; signer match not checked", Hint: "decode with META-INF preserved to enable the check"})
+		r.addDiagnostics(Diagnostic{Code: "APK_ORIGINAL_SIGNER_UNKNOWN", Severity: DiagInfo, Stage: "sign", Path: targetApk, Message: "original signing certificate is unavailable in the decoded project; signer comparison was not performed", Hint: "preserve the original signing certificate when decoding to enable comparison"})
 		return nil
 	}
 	for _, ofp := range origFPs {
@@ -455,10 +468,14 @@ func (r *APKRebuilder) signAndVerify(targetApk string) error {
 			return nil
 		}
 	}
-	if userKey {
+	if userKey && !r.AllowSignerChange {
 		d := Diagnostic{Code: "APK_SIGNER_MISMATCH_ORIGINAL", Severity: DiagError, Stage: "sign", Path: targetApk, Message: fmt.Sprintf("signer SHA-256 %s does not match original %s; refusing to ship a silently re-keyed APK", shortFP(outcome.SignerSHA256), shortFP(origFPs[0])), Hint: "point --ks at the original keystore (or its backup); for Play App Signing use the upload key"}
 		r.addDiagnostics(d)
 		return &LoaderError{Op: "verify_signer_match", err: d}
+	}
+	if userKey {
+		r.addDiagnostics(Diagnostic{Code: "APK_SIGNER_CHANGED_EXPLICITLY", Severity: DiagWarn, Stage: "sign", Path: targetApk, Message: fmt.Sprintf("selected signer SHA-256 %s differs from original %s; signer change was explicitly allowed; updates over the original install will be rejected by Android", shortFP(outcome.SignerSHA256), shortFP(origFPs[0]))})
+		return nil
 	}
 	r.addDiagnostics(Diagnostic{Code: "APK_SIGNER_DIFFERS_FROM_ORIGINAL", Severity: DiagWarn, Stage: "sign", Path: targetApk, Message: fmt.Sprintf("debug signer SHA-256 %s differs from original %s (expected: a fresh debug key cannot match); updates over the original install will be rejected by Android", shortFP(outcome.SignerSHA256), shortFP(origFPs[0])), Hint: "pass --ks <original keystore> to keep the update path"})
 	return nil
@@ -805,40 +822,21 @@ var noCompressExts = map[string]bool{
 // Follows Android AAPT/Apktool specification:
 // - resources.arsc is stored uncompressed (STORE) for runtime mmap
 // - media files (png, jpg, mp3, etc.) and 9-patch are stored uncompressed (STORE)
-// - bytecode, native libraries and extensions listed in metadata are stored
+// - extensions listed in metadata are stored even at an explicit compression level
+// - bytecode and native libraries can be deflated unless their storage policy forbids it
 func (r *APKRebuilder) shouldCompressFile(relPath string) bool {
-	if relPath == "resources.arsc" {
+	if r.CompressionLevel != nil && *r.CompressionLevel == 0 {
 		return false
 	}
-
-	// Special 9.png suffix
-	if strings.HasSuffix(relPath, ".9.png") {
+	// Select the ZIP method before applying a DEFLATE level. Sharing this
+	// policy with the final archive verifier prevents an explicit level from
+	// compressing resources that must stay available for Android mmap/openFd.
+	if shouldStoreAPKEntry(relPath, r.meta) {
 		return false
 	}
-
-	ext := strings.ToLower(filepath.Ext(relPath))
-	if ext != "" {
-		ext = ext[1:] // strip leading dot
-	}
-
-	// dex is always deflated (apktool/aapt do the same, ~3x smaller); native
-	// libraries are deflated too unless the app asked for them to be mapped
-	// straight out of the APK (extractNativeLibs=false / listed in metadata).
-	if ext == "so" && r.storeNativeLibs() {
+	if strings.EqualFold(filepath.Ext(relPath), ".so") && r.storeNativeLibs() {
 		return false
 	}
-	if ext != "dex" && ext != "so" && noCompressExts[ext] {
-		return false
-	}
-	if r.meta != nil {
-		for _, configured := range r.meta.DoNotCompress {
-			configured = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(configured)), ".")
-			if configured == ext && ext != "dex" {
-				return false
-			}
-		}
-	}
-
 	return true
 }
 
@@ -934,7 +932,10 @@ func (r *APKRebuilder) compressEntriesParallel(ctx context.Context, files []File
 // prepareZipEntry reads a file and produces its compressed (or stored) form
 // plus a fully-populated header (CRC32 + sizes), ready for CreateRaw.
 func prepareZipEntry(entry FileEntry, cfg zipBuildConfig) (*preparedEntry, error) {
-	if entry.ShouldCompress && shouldStoreForSpeed(entry.RelativePath, entry.Info.Size()) {
+	if cfg.level != nil && *cfg.level == 0 {
+		entry.ShouldCompress = false
+	}
+	if cfg.level == nil && entry.ShouldCompress && shouldStoreForSpeed(entry.RelativePath, entry.Info.Size()) {
 		entry.ShouldCompress = false
 	}
 	if entry.Info.Size() > cfg.spoolThreshold {
@@ -960,7 +961,7 @@ func prepareZipEntry(entry FileEntry, cfg zipBuildConfig) (*preparedEntry, error
 	}
 
 	var buf bytes.Buffer
-	fw, err := flate.NewWriter(&buf, cfg.mode.flateLevel())
+	fw, err := flate.NewWriter(&buf, cfg.flateLevel())
 	if err != nil {
 		return nil, err
 	}
@@ -1000,7 +1001,7 @@ func prepareZipEntrySpool(entry FileEntry, cfg zipBuildConfig) (*preparedEntry, 
 	counting := &countingWriter{w: tmp}
 	w := io.MultiWriter(hash, counting)
 	if entry.ShouldCompress {
-		fw, err := flate.NewWriter(tmp, cfg.mode.flateLevel())
+		fw, err := flate.NewWriter(tmp, cfg.flateLevel())
 		if err != nil {
 			return nil, err
 		}
@@ -1416,6 +1417,12 @@ func (r *APKRebuilder) warn(format string, args ...interface{}) {
 	r.Warnings = append(r.Warnings, msg)
 }
 
+// Successful build steps are diagnostics, separate from warnings about a
+// limitation or damaged input. They remain visible without counting as faults.
+func (r *APKRebuilder) info(code, stage, path, format string, args ...interface{}) {
+	r.addDiagnostics(Diagnostic{Code: code, Severity: DiagInfo, Stage: stage, Path: path, Message: fmt.Sprintf(format, args...)})
+}
+
 func (r *APKRebuilder) addDiagnostics(diags ...Diagnostic) {
 	for _, d := range diags {
 		r.Diagnostics = append(r.Diagnostics, d)
@@ -1663,7 +1670,7 @@ func (r *APKRebuilder) syncAndPatchResources() error {
 		if data, err := os.ReadFile(arscPath); err == nil {
 			if patched, err := axml.PatchARSCEntries(data, edits); err == nil {
 				if err := os.WriteFile(arscPath, patched, 0644); err == nil {
-					r.warn("Applied %d addressed string updates to resources.arsc", len(edits))
+					r.info("APK_RESOURCE_STRINGS_UPDATED", "resources", "resources.arsc", "Applied %d addressed string updates", len(edits))
 				} else {
 					return fmt.Errorf("resources.arsc write failed: %w", err)
 				}
@@ -1677,7 +1684,7 @@ func (r *APKRebuilder) syncAndPatchResources() error {
 		if err := axml.PatchARSCAndAXMLFiles(r.SourceDir, replacements); err != nil {
 			return err
 		}
-		r.warn("Applied %d string updates to resources.arsc and AndroidManifest.xml.bin", len(replacements))
+		r.info("APK_RESOURCE_STRINGS_UPDATED", "resources", "", "Applied %d string updates to resources.arsc and the binary manifest", len(replacements))
 	}
 	return nil
 }
@@ -1725,7 +1732,7 @@ func (r *APKRebuilder) overlayTextXML(rel string, table *axml.ResourceTable) err
 		if err := os.WriteFile(binPath, compiled, 0644); err != nil {
 			return err
 		}
-		r.warn("%s: compiled missing binary XML with existing resource IDs (no aapt2)", rel)
+		r.info("APK_XML_COMPILED", "resources", rel, "Binary Android XML compiled using the existing resource IDs")
 		return nil
 	}
 	if berr != nil {
@@ -1745,7 +1752,7 @@ func (r *APKRebuilder) overlayTextXML(rel string, table *axml.ResourceTable) err
 	if err := os.WriteFile(binPath, merged, 0644); err != nil {
 		return fmt.Errorf("%s: binary rewrite failed: %w", rel, err)
 	}
-	r.warn("%s: text edits re-encoded into binary (no aapt2)", rel)
+	r.info("APK_XML_UPDATED", "resources", rel, "XML edits encoded into binary Android XML")
 	return nil
 }
 

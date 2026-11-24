@@ -224,6 +224,12 @@ func (opts *CLIOptions) Validate() error {
 		default:
 			return fmt.Errorf("invalid --compression-mode %q (valid: fast, balanced, best)", opts.CompressionMode)
 		}
+		if opts.CompressionLevel < -1 || opts.CompressionLevel > 9 {
+			return fmt.Errorf("--compression-level must be between 0 and 9")
+		}
+		if opts.SignPKCS12 != "" && (opts.KsPath != "" || opts.KsAlias != "" || opts.NoSign || opts.PreserveSignature) {
+			return fmt.Errorf("--sign-pkcs12 conflicts with --ks, --ks-alias, --no-sign and --preserve-signature")
+		}
 		if opts.SpoolThresholdMB < 0 {
 			return fmt.Errorf("--spool-threshold-mb must be >= 0")
 		}

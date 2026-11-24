@@ -109,7 +109,12 @@ func validateSmaliFile(path, rel string) []Diagnostic {
 	methodStart := 0
 	regs := -1
 	maxV := -1
-	labels := map[string]int{}
+	type labelPosition struct {
+		line     int
+		position int
+	}
+	labels := map[string]labelPosition{}
+	position := 0
 	refs := map[string]int{}
 	blockStack := []struct{name string; line int}{}
 	lastInvokeLine := -1000
@@ -127,7 +132,7 @@ func validateSmaliFile(path, rel string) []Diagnostic {
 		if strings.HasPrefix(line, ".super") { hasSuper = true }
 		if strings.HasPrefix(line, ".method") {
 			if inMethod { diags = append(diags, Diagnostic{Code:"SMALI_NESTED_METHOD", Severity:DiagError, Stage:"smali_preflight", Path:rel, Line:lineNo, Message:".method started before previous .end method", Hint:fmt.Sprintf("close method started at line %d", methodStart)}) }
-			inMethod = true; methodStart = lineNo; regs = -1; maxV = -1; labels = map[string]int{}; refs = map[string]int{}; lastInvokeLine = -1000; lastInsnLine = -1000
+			inMethod = true; methodStart = lineNo; regs = -1; maxV = -1; labels = map[string]labelPosition{}; refs = map[string]int{}; lastInvokeLine = -1000; lastInsnLine = -1000; position = 0
 			continue
 		}
 		if strings.HasPrefix(line, ".end method") {
@@ -139,14 +144,28 @@ func validateSmaliFile(path, rel string) []Diagnostic {
 			continue
 		}
 		if strings.HasPrefix(line, ".array-data") || strings.HasPrefix(line, ".packed-switch") || strings.HasPrefix(line, ".sparse-switch") || strings.HasPrefix(line, ".annotation") {
-			blockStack = append(blockStack, struct{name string; line int}{strings.TrimPrefix(strings.Fields(line)[0], "."), lineNo})
+			blockName := strings.TrimPrefix(strings.Fields(line)[0], ".")
+			if inMethod && payloadBlocks[blockName] {
+				position++
+			}
+			blockStack = append(blockStack, struct{name string; line int}{blockName, lineNo})
 		}
 		if strings.HasPrefix(line, ".end ") && !strings.HasPrefix(line, ".end method") && len(blockStack)>0 { blockStack = blockStack[:len(blockStack)-1] }
 		if inMethod {
 			if m := treeRegistersRe.FindStringSubmatch(line); len(m)>0 { fmt.Sscanf(m[2], "%d", &regs) }
 			for _, m := range treeVRegRe.FindAllStringSubmatch(operandRegisters(line), -1) { var n int; fmt.Sscanf(m[1], "%d", &n); if n>maxV { maxV=n } }
 			inPayload := len(blockStack) > 0 && payloadBlocks[blockStack[len(blockStack)-1].name]
-			if m := treeLabelDefRe.FindStringSubmatch(line); len(m)>0 && !inPayload { if prev, ok := labels[m[1]]; ok { diags = append(diags, Diagnostic{Code:"SMALI_DUPLICATE_LABEL", Severity:DiagError, Stage:"smali_preflight", Path:rel, Line:lineNo, Message:fmt.Sprintf("duplicate label %s, first seen at line %d", m[1], prev)}) }; labels[m[1]]=lineNo; continue }
+			if m := treeLabelDefRe.FindStringSubmatch(line); len(m) > 0 && !inPayload {
+				label := m[1]
+				if prev, ok := labels[label]; ok {
+					if prev.position != position || !legacyCatchLabel.MatchString(label) {
+						diags = append(diags, Diagnostic{Code: "SMALI_DUPLICATE_LABEL", Severity: DiagError, Stage: "smali_preflight", Path: rel, Line: lineNo, Message: fmt.Sprintf("duplicate label %s, first seen at line %d", label, prev.line)})
+					}
+				} else {
+					labels[label] = labelPosition{line: lineNo, position: position}
+				}
+				continue
+			}
 			if strings.HasPrefix(line, "invoke-") || strings.HasPrefix(line, "filled-new-array") { lastInvokeLine = lineNo }
 			if strings.HasPrefix(line, "move-result") && lastInsnLine != lastInvokeLine { diags = append(diags, Diagnostic{Code:"SMALI_BAD_MOVE_RESULT", Severity:DiagError, Stage:"smali_preflight", Path:rel, Line:lineNo, Message:"move-result* must immediately follow invoke-* or filled-new-array", Hint:"move or remove instructions between invoke and move-result"}) }
 			if isBranchOpcode(line) { for _, ref := range treeLabelRefRe.FindAllString(treeStringLitRe.ReplaceAllString(line, `""`), -1) { refs[ref]=lineNo } }
@@ -154,7 +173,12 @@ func validateSmaliFile(path, rel string) []Diagnostic {
 			// baksmali emits blank lines and .line/.catch/.local directives
 			// between the invoke and its move-result, and labels may legally
 			// sit there too (labels already `continue` above).
-			if !strings.HasPrefix(line, ".") { lastInsnLine = lineNo }
+			if !strings.HasPrefix(line, ".") {
+				lastInsnLine = lineNo
+				if len(blockStack) == 0 {
+					position++
+				}
+			}
 		}
 	}
 	if err := s.Err(); err != nil { diags = append(diags, Diagnostic{Code:"SMALI_SCAN_FAILED", Severity:DiagError, Stage:"smali_preflight", Path:rel, Message:err.Error()}) }

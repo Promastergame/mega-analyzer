@@ -121,7 +121,7 @@ type Pipeline struct {
 	detectorMetricsOnce sync.Once
 }
 
-// StageTiming is the wall-clock duration of one top-level pipeline stage.
+// StageTiming is the wall-clock duration of a pipeline stage or named subphase.
 type StageTiming struct {
 	Name     string
 	Duration time.Duration
@@ -1049,9 +1049,22 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	}
 	// totalSteps counts every reportProgress call on the longest path,
 	// including the two deferred ones registered below.
-	const totalSteps = 17
+	const totalSteps = 18
 	step := 0
+	var phase string
+	var phaseStarted time.Time
+	finishPhase := func() {
+		if phase != "" {
+			p.stageTimingsMu.Lock()
+			p.stageTimings = append(p.stageTimings, StageTiming{Name: "post_processing/" + phase, Duration: time.Since(phaseStarted)})
+			p.stageTimingsMu.Unlock()
+		}
+	}
+	// Registered first so the deferred typed-findings/evidence phases are timed.
+	defer finishPhase()
 	reportProgress := func(stageName string) {
+		finishPhase()
+		phase, phaseStarted = stageName, time.Now()
 		step++
 		if p.OnProgress != nil {
 			p.OnProgress("post_processing: "+stageName, step, totalSteps)
@@ -1135,6 +1148,8 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	// If analysis was cancelled via Ctrl-C, skip heavy operations
 	if ctx != nil && ctx.Err() != nil {
 		logger.Warn("Skipping heavy post-processing (CallGraph, Deobfuscation) due to cancellation")
+		finishPhase()
+		phase, phaseStarted = "cancelled fusion", time.Now()
 		p.runFusionReports()
 		return
 	}
@@ -1174,10 +1189,11 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 		p.runAnomalyDetection()
 	}
 
-	reportProgress("fp_filter & fusion")
+	reportProgress("fp_filter")
 	// Run False Positive Filter Layer
 	p.runFPFilter()
 
+	reportProgress("fusion")
 	p.runFusionReports()
 }
 
@@ -2004,7 +2020,7 @@ func (p *Pipeline) GetTraceStages() []StageMetrics {
 	return p.tracer.GetStages()
 }
 
-// GetStageTimings returns a snapshot of top-level stages. It remains available
+// GetStageTimings returns stages and post-processing subphases. It remains available
 // when optional profiling is disabled.
 func (p *Pipeline) GetStageTimings() []StageTiming {
 	if p == nil {

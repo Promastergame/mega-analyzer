@@ -130,6 +130,16 @@ func (a *App) Run(args []string) error {
 	if a.opts.PprofAddr != "" || a.opts.CPUProfile != "" || a.opts.MemProfile != "" {
 		defer func() {
 			if a.profiler != nil {
+				if a.opts.CPUProfile != "" {
+					if err := a.profiler.StopCPUProfile(); err != nil {
+						a.output.Warning("Failed to finish CPU profile: %v", err)
+					}
+				}
+				if a.opts.MemProfile != "" {
+					if err := a.profiler.WriteHeapProfile(a.opts.MemProfile); err != nil {
+						a.output.Warning("Failed to write heap profile: %v", err)
+					}
+				}
 				a.profiler.Stop()
 			}
 		}()
@@ -904,6 +914,14 @@ func (a *App) initialize() error {
 	if err := a.setupLogger(); err != nil {
 		return fmt.Errorf("failed to init logger: %w", err)
 	}
+	if a.profiler != nil && a.opts.CPUProfile != "" {
+		// The logger creates the output directory first. When cleaning output,
+		// stage the CPU profile elsewhere so cleanup cannot delete/lock it or
+		// mistake it for foreign data in a newly adopted directory.
+		if err := a.profiler.startCPUProfile(a.opts.CPUProfile, a.opts.CleanOutput); err != nil {
+			a.output.Warning("Failed to start CPU profiling: %v", err)
+		}
+	}
 
 	// Banner
 	a.output.PrintBanner()
@@ -1396,13 +1414,6 @@ func (a *App) applyProfile(cfg *config.Config) {
 func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string) (*types.AnalysisResult, time.Duration, error) {
 	a.output.Info("Starting analysis...")
 
-	// Start CPU profiling if requested
-	if a.profiler != nil && a.opts.CPUProfile != "" {
-		if err := a.profiler.StartCPUProfile(a.opts.CPUProfile); err != nil {
-			a.output.Warning("Failed to start CPU profiling: %v", err)
-		}
-	}
-
 	a.output.Info("Initializing pipeline (patterns, cache)...")
 	pipeStarted := time.Now()
 	p, err := pipeline.NewPipeline(cfg)
@@ -1522,18 +1533,6 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 
 	elapsed := time.Since(startTime)
 	result.Duration = types.Duration(elapsed)
-
-	// Stop CPU profiling
-	if a.profiler != nil && a.opts.CPUProfile != "" {
-		a.profiler.StopCPUProfile()
-	}
-
-	// Write heap profile if requested
-	if a.profiler != nil && a.opts.MemProfile != "" {
-		if err := a.profiler.WriteHeapProfile(a.opts.MemProfile); err != nil {
-			a.output.Warning("Failed to write heap profile: %v", err)
-		}
-	}
 
 	return result, elapsed, nil
 }

@@ -20,6 +20,13 @@ jobs:
       - run: python -m unittest discover -s scripts -p 'test_publication.py'
       - run: python -m unittest discover -s scripts -p 'test_compare_reports.py'
       - run: python -m unittest discover -s scripts -p 'test_remote_frida.py'
+      - run: python -m unittest discover -s scripts -p 'test_site_check_build.py'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: npm ci --prefix web/site-check --ignore-scripts
+      - name: Website inspection and relay regressions
+        run: npm test --prefix web/site-check
       - name: Web UI logic regressions
         run: |
           node scripts/test-workspace-ui.cjs
@@ -27,6 +34,42 @@ jobs:
           node scripts/test-vmware-ui.cjs
           node scripts/test-android-screen.cjs
           node scripts/test-vmware-screen.cjs
+
+  browser-wasm:
+    name: Fresh browser WASM and native GNN parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: '1.96.1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install the pinned Rust toolchain and WASM target
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - name: Browser memory and UI regressions
+        run: |
+          node scripts/test_web_memfs.cjs
+          node scripts/test_web_history.cjs
+          node scripts/test_web_zip.cjs
+          node scripts/test_web_notice.cjs
+          node scripts/test-workspace-ui.cjs
+          node scripts/test-scan-ui.cjs
+      - name: Compile current sources (no prebuilt WASM)
+        run: python scripts/build_web_site.py --output dist/web-ci
+      - name: Compile the native GNN ABI
+        run: cargo build --manifest-path rust/Cargo.toml -p omnisec-ml-gnn --lib --release
+      - name: Real WASM integration and trained GNN parity
+        run: |
+          node scripts/test_web_wasm.cjs dist/web-ci
+          node scripts/test_gnn_wasm.cjs dist/web-ci
 
   public-source:
     name: Build the public source export

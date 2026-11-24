@@ -1,7 +1,9 @@
 package apkloader
 
 import (
+	"archive/zip"
 	"compress/flate"
+	"io"
 	"path/filepath"
 	"strings"
 )
@@ -16,6 +18,7 @@ const (
 
 type zipBuildConfig struct {
 	mode           CompressionMode
+	level          *int
 	spoolThreshold int64
 }
 
@@ -47,7 +50,21 @@ func (r *APKRebuilder) effectiveSpoolThreshold() int64 {
 }
 
 func (r *APKRebuilder) zipBuildConfig() zipBuildConfig {
-	return zipBuildConfig{mode: r.effectiveCompressionMode(), spoolThreshold: r.effectiveSpoolThreshold()}
+	return zipBuildConfig{mode: r.effectiveCompressionMode(), level: r.CompressionLevel, spoolThreshold: r.effectiveSpoolThreshold()}
+}
+
+func (c zipBuildConfig) flateLevel() int {
+	if c.level != nil {
+		return *c.level
+	}
+	return c.mode.flateLevel()
+}
+
+func (r *APKRebuilder) configureZipCompression(w *zip.Writer) {
+	level := r.zipBuildConfig().flateLevel()
+	w.RegisterCompressor(zip.Deflate, func(dst io.Writer) (io.WriteCloser, error) {
+		return flate.NewWriter(dst, level)
+	})
 }
 
 // shouldStoreForSpeed avoids wasting CPU on formats that are already compressed

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -359,10 +360,16 @@ func writeSmaliInsnsBuf(buf *bytes.Buffer, code *CodeItem, parser *DEXParser) {
 		labels[start] = append(labels[start], fmt.Sprintf(":try_start_%d", i))
 		labels[end] = append(labels[end], fmt.Sprintf(":try_end_%d", i))
 		for _, h := range t.CatchHandlers {
+			var label string
 			if h.HasCatchAll {
-				labels[h.HandlerAddr] = append(labels[h.HandlerAddr], fmt.Sprintf(":catchall_%d", i))
+				label = fmt.Sprintf(":catchall_%d", i)
 			} else {
-				labels[h.HandlerAddr] = append(labels[h.HandlerAddr], fmt.Sprintf(":catch_%d_%x", i, h.HandlerAddr))
+				label = fmt.Sprintf(":catch_%d_%x", i, h.HandlerAddr)
+			}
+			// Exception types in the same try can share a handler. Declare its
+			// label once while keeping each type's separate .catch directive.
+			if !slices.Contains(labels[h.HandlerAddr], label) {
+				labels[h.HandlerAddr] = append(labels[h.HandlerAddr], label)
 			}
 		}
 	}

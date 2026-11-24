@@ -59,12 +59,20 @@ func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 	w.Header().Set("Cache-Control", "no-store")
 	offset := 0
+	limit := artifactPageSize
 	query := strings.ToLower(r.URL.Query().Get("q"))
 	if sub == "" {
 		if raw := r.URL.Query().Get("offset"); raw != "" {
 			offset, err = strconv.Atoi(raw)
 			if err != nil || offset < 0 || offset > 10000000 {
 				httpError(w, r, 400, "Invalid offset")
+				return
+			}
+		}
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			limit, err = strconv.Atoi(raw)
+			if err != nil || limit < 1 || limit > artifactPageSize {
+				httpError(w, r, 400, "Invalid limit")
 				return
 			}
 		}
@@ -75,7 +83,6 @@ func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	entries := []artifactEntry{}
 	truncated := false
-	limit := artifactPageSize
 	if sub == "archive.zip" {
 		limit = artifactArchiveLimit
 	}

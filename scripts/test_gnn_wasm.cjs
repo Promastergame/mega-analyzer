@@ -1,6 +1,7 @@
 // Compare browser ABI against the native Rust ABI using the same trained model.
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict'),{spawnSync}=require('node:child_process');
 const root=path.resolve(process.argv[2]||'dist/web'),source=path.resolve(__dirname,'..');
+const urls=JSON.parse(fs.readFileSync(path.join(root,'build-info.json'))).browser_assets;
 const weights=fs.readFileSync(path.join(root,'static/gnn_weights.json'));
 const dim=JSON.parse(weights).config.layers[0].features_in;
 const graphs=[3,7,25].map(n=>({n,dim,rows:Array.from({length:n+1},(_,i)=>Math.min(i,n-1)),cols:Array.from({length:n-1},(_,i)=>i+1),types:Array.from({length:n-1},(_,i)=>i%3),features:Array.from({length:n*dim},(_,i)=>(i%11)/10)}));
@@ -23,8 +24,9 @@ for g in json.load(sys.stdin):
 lib.gnn_model_free(model);print(json.dumps(out))
 `;
 (async()=>{
- const native=spawnSync('python',['-c',python,path.join(source,'rust/target/release/omnisec_ml_gnn.dll'),path.join(root,'static/gnn_weights.json')],{input:JSON.stringify(graphs),encoding:'utf8'});assert.equal(native.status,0,native.stderr);
- const expected=JSON.parse(native.stdout),scope={WebAssembly,Uint8Array,Float32Array,DataView};scope.self=scope;vm.createContext(scope);vm.runInContext(fs.readFileSync(path.join(root,'static/gnn.js'),'utf8'),scope);
+ const library=process.platform==='win32'?'omnisec_ml_gnn.dll':process.platform==='darwin'?'libomnisec_ml_gnn.dylib':'libomnisec_ml_gnn.so';
+ const native=spawnSync('python',['-c',python,path.join(source,'rust/target/release',library),path.join(root,'static/gnn_weights.json')],{input:JSON.stringify(graphs),encoding:'utf8'});assert.equal(native.status,0,native.stderr);
+ const expected=JSON.parse(native.stdout),scope={WebAssembly,Uint8Array,Float32Array,DataView};scope.self=scope;vm.createContext(scope);vm.runInContext(fs.readFileSync(path.join(root,urls['gnn.js'].slice(1)),'utf8'),scope);
  const {instance}=await WebAssembly.instantiate(fs.readFileSync(path.join(root,'static/gnn.wasm')),{});const engine=new scope.MegaRustGNN(instance),model=engine.load(weights);assert.ok(model);
  graphs.forEach((g,k)=>{const got=engine.infer(model,pack(g));assert.equal(got.length,8);got.forEach((p,i)=>assert.ok(Math.abs(p-expected[k][i])<1e-5,`graph ${k} class ${i}: ${p} vs ${expected[k][i]}`));});
  const invalid={...graphs[0],rows:[0,2,1,2]};assert.equal(engine.infer(model,pack(invalid)),null);

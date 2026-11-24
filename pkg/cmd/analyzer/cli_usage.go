@@ -223,6 +223,9 @@ APK REBUILDING / DECODING (apktool-style) & PATCH EDITOR:
   -ks <path>              Keystore (JKS) for rebuild signing via apksigner; empty = generated debug key
   -ks-alias <name>        Key alias inside -ks (empty = keystore default)
                           Passwords are NEVER flags: ANALYZER_KEYSTORE_PASS / ANALYZER_KEY_PASS env
+  -sign-pkcs12 <path>     Native RSA .p12/.pfx identity; password via ANALYZER_KEYSTORE_PASS
+  -allow-signer-change   Explicitly allow a different key (updates over original install will fail)
+  -compression-level N   ZIP compression: 0 = store; 1..9 = faster..smaller (default: balanced)
   -no-resources           Skip resource decoding
   -no-smali               Skip smali generation
   -headers                Include source/hash comments in native Smali

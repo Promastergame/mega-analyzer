@@ -227,11 +227,14 @@ type CLIOptions struct {
 	SmaliAPI          int    // native assembler Android API level (0 = auto-match tree dex)
 	SmaliJobs         int    // native assembler DEX workers (0 = auto)
 	SmaliIncremental  bool   // incremental smali→dex via .mega-analyzer-build-cache.json (default: true)
-	CompressionMode   string // rebuild zip mode: fast|balanced|best (default: fast)
+	CompressionMode   string // rebuild zip mode: fast|balanced|best (default: balanced)
+	CompressionLevel  int    // explicit DEFLATE level 0..9; -1 keeps compression-mode
 	SpoolThresholdMB  int    // spool entries larger than N MB to temp files (0 = default 128MB)
 	PreserveSignature bool   // experimental: keep original META-INF/signing blocks, skip re-sign
 	KsPath            string // keystore for rebuild signing (apksigner); empty = generated debug key
 	KsAlias           string // key alias inside --ks (empty = keystore default)
+	SignPKCS12        string // native PKCS#12 signing identity (.p12/.pfx); password via environment
+	AllowSignerChange bool   // explicitly permit a user key differing from original signer
 
 	// OBB / DATA / CACHE SCANNER
 	OBBScan       bool   // enable OBB expansion file deep scan

@@ -123,16 +123,24 @@ func (a *App) handleRebuild() error {
 	if a.opts.SpoolThresholdMB > 0 {
 		spoolThreshold = int64(a.opts.SpoolThresholdMB) * 1024 * 1024
 	}
+	var compressionLevel *int
+	if a.opts.CompressionLevel >= 0 {
+		level := a.opts.CompressionLevel
+		compressionLevel = &level
+	}
 	rebuilder := apkloader.NewAPKRebuilderWithOptions(apkloader.BuildOptions{
 		SourceDir:                 absSource,
 		IncludeSignature:          !a.opts.NoSign,
 		IncludeAlignment:          !a.opts.NoAlign,
 		CopyOriginal:              a.opts.CopyOriginal,
 		CompressionMode:           apkloader.CompressionMode(a.opts.CompressionMode),
+		CompressionLevel:          compressionLevel,
 		LargeFileSpoolThreshold:   spoolThreshold,
 		NoSmaliIncremental:        !a.opts.SmaliIncremental,
 		PreserveOriginalSignature: a.opts.PreserveSignature,
 		SigningKeystore:           a.opts.KsPath,
+		SigningPKCS12:             a.opts.SignPKCS12,
+		AllowSignerChange:         a.opts.AllowSignerChange,
 		SigningKeyAlias:           a.opts.KsAlias,
 		SigningStorePass:          os.Getenv(apkloader.EnvKeystorePass),
 		SigningKeyPass:            os.Getenv(apkloader.EnvKeyPass),
@@ -171,21 +179,33 @@ func (a *App) handleRebuild() error {
 	a.output.Success("APK created: %s (%.2f MB)", absOutput, float64(fileSize)/(1024*1024))
 
 	// Warnings from rebuilder (smali/aapt2 fallback messages)
+	diagnostics := rebuilder.GetDiagnostics()
+	diagnosticWarnings := make(map[string]bool, len(diagnostics))
+	for _, d := range diagnostics {
+		diagnosticWarnings["["+d.Code+"]"] = true
+	}
 	for _, w := range rebuilder.GetWarnings() {
-		a.output.Warning("rebuild: %s", w)
+		code, _, _ := strings.Cut(w, " ")
+		if !diagnosticWarnings[code] {
+			a.output.Warning("rebuild: %s", w)
+		}
 	}
 
 	// Diagnostics carry the signing verdict (signed/verified/debug-key/
 	// signer-match codes): warnings alone would hide whether the APK
 	// carries a real signature or a debug one.
-	for _, d := range rebuilder.GetDiagnostics() {
+	for _, d := range diagnostics {
+		message := d.Message
+		if d.Path != "" {
+			message = d.Path + ": " + message
+		}
 		switch d.Severity {
 		case apkloader.DiagError, apkloader.DiagFatal:
-			a.output.Error("rebuild [%s]: %s", d.Code, d.Message)
+			a.output.Error("rebuild [%s]: %s", d.Code, message)
 		case apkloader.DiagWarn:
-			a.output.Warning("rebuild [%s]: %s", d.Code, d.Message)
+			a.output.Warning("rebuild [%s]: %s", d.Code, message)
 		default:
-			a.output.Info("rebuild [%s]: %s", d.Code, d.Message)
+			a.output.Info("rebuild [%s]: %s", d.Code, message)
 		}
 	}
 

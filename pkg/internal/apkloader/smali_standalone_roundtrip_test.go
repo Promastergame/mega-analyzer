@@ -235,6 +235,45 @@ func TestNativeStandaloneTrailingTryLabel(t *testing.T) {
 	}
 }
 
+func TestNativeStandaloneSharedCatchTarget(t *testing.T) {
+	p := parseNativeTestDEX(t, `.class public Lx/SharedCatch;
+.super Ljava/lang/Object;
+.method public static run()V
+    .registers 1
+    :start
+    const/4 v0, 0
+    throw v0
+    :end
+    :handler
+    move-exception v0
+    return-void
+    .catch Ljava/lang/IllegalArgumentException; {:start .. :end} :handler
+    .catch Ljava/lang/IllegalStateException; {:start .. :end} :handler
+    .catchall {:start .. :end} :handler
+.end method
+`)
+	class := p.FindClassByName("Lx/SharedCatch;")
+	smali := generateSmaliClass(class, p)
+	if strings.Count(smali, "    :catch_0_2\n") != 1 {
+		t.Fatalf("shared typed catch label should be declared once:\n%s", smali)
+	}
+	p2 := parseNativeTestDEX(t, smali)
+	code := p2.GetMethodCode(findMethod(p2.FindClassByName(class.ClassName), "run"))
+	if len(code.Tries) != 1 || len(code.Tries[0].CatchHandlers) != 3 {
+		t.Fatalf("expected one try with two typed catches and a catch-all, got %+v", code.Tries)
+	}
+	handlers := code.Tries[0].CatchHandlers
+	if handlers[0].TypeName != "Ljava/lang/IllegalArgumentException;" ||
+		handlers[1].TypeName != "Ljava/lang/IllegalStateException;" || !handlers[2].HasCatchAll {
+		t.Fatalf("round trip lost the original catch types: %+v, %+v, %+v", *handlers[0], *handlers[1], *handlers[2])
+	}
+	for _, handler := range handlers {
+		if handler.HandlerAddr != 2 {
+			t.Fatalf("handler target moved after round trip: %+v", *handler)
+		}
+	}
+}
+
 func TestNativeStandaloneSharedSwitchPayload(t *testing.T) {
 	p := parseNativeTestDEX(t, `.class public Lx/Shared;
 .super Ljava/lang/Object;
