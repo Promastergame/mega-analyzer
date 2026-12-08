@@ -135,7 +135,7 @@
   }
   async function api(url,options){
     const p=url.pathname,method=options.method||"GET";
-    if(p==="/api/meta")return json({version:"1.0.0-beta.3",wasm:true,uploadMaxBytes:512*1024*1024});
+    if(p==="/api/meta")return json({version:"__MEGA_ANALYZER_VERSION__",wasm:true,uploadMaxBytes:512*1024*1024});
     const host={os:"browser",family:"any",arch:"wasm",label:"This browser",cpuCount:1,sandbox:{ready:false}};
     if(p==="/api/host")return json(host);if(p==="/api/env")return json({host,devices:[],avds:[],vbox:[],vmware:[],warnings:[]});if(p==="/api/pkg-version")return json({installed:false});
     if(p==="/api/scan"&&method==="POST")return create(options.body);

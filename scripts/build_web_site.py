@@ -4,6 +4,7 @@ import hashlib
 import gzip
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -85,6 +86,7 @@ def build_staged(output: Path, prebuilt: Path | None = None, ide_dist: Path | No
     # would otherwise answer with index.html and no icon would ever appear.
     shutil.copyfile(ASSETS / "favicon.ico", output / "favicon.ico")
     page = (ASSETS / "index.html").read_text(encoding="utf-8")
+    page = re.sub(r'(?<=id="appVersion">)[^<]*', lambda _: f"v{version}", page, count=1)
     page = page.replace('<body>', '<body>\n' + (ROOT / "web/wasm/notice.html").read_text(encoding="utf-8"), 1)
     browser_assets = {}
     asset_headers = []
@@ -109,6 +111,7 @@ def build_staged(output: Path, prebuilt: Path | None = None, ide_dist: Path | No
                            ("signing-key-worker.js", "signing-key-worker.js"),
                            ("ide-build.js", "ide-build.js")):
         script = (ROOT / "web/wasm" / source).read_text(encoding="utf-8")
+        script = script.replace('"__MEGA_ANALYZER_VERSION__"', json.dumps(version))
         for name, url in browser_assets.items():
             script = script.replace(f'"/static/{name}"', f'"{url}"')
         publish(target, script.encode(), "text/javascript")

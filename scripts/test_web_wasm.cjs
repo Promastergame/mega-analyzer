@@ -3,7 +3,10 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),asse
 const {MessageChannel}=require('node:worker_threads');
 const root=path.resolve(process.argv[2]||'dist/web'),staticRoot=path.join(root,'static');
 const assets=name=>fs.readFileSync(path.join(staticRoot,name));
-const urls=JSON.parse(fs.readFileSync(path.join(root,'build-info.json'))).browser_assets;
+const buildInfo=JSON.parse(fs.readFileSync(path.join(root,'build-info.json'))),urls=buildInfo.browser_assets;
+const version=fs.readFileSync(path.join(__dirname,'../VERSION'),'utf8').trim();
+assert.equal(buildInfo.version,version);
+assert.ok(fs.readFileSync(path.join(root,'index.html'),'utf8').includes('id="appVersion">v'+version+'</small>'));
 const headers=fs.readFileSync(path.join(root,'_headers'),'utf8').replaceAll('\r\n','\n');
 for(const url of Object.values(urls)){
  const filename=url.slice(8),digest=crypto.createHash('sha256').update(assets(filename)).digest('hex');
@@ -92,6 +95,7 @@ function storedZip(files){
  const end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(files.size,8);end.writeUInt16LE(files.size,10);end.writeUInt32LE(central.reduce((n,c)=>n+c.length,0),12);end.writeUInt32LE(offset,16);return Buffer.concat([...chunks,...central,end]);
 }
 (async()=>{
+ assert.equal((await (await scope.fetch('/api/meta')).json()).version,version);
  const manifest='<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.wasm"><uses-sdk android:minSdkVersion="21"/><application android:label="WASM test"/></manifest>';
  const smali='.class public Lexample/Value;\n.super Ljava/lang/Object;\n.method public static value()I\n.registers 1\nconst/4 v0, 7\nreturn v0\n.end method\n.method public static delta(I)I\n.registers 2\nconst/4 v0, 1\nadd-int v0, v0, p0\nreturn v0\n.end method\n.method public static endpoint()Ljava/lang/String;\n.registers 2\nconst-string v0, "http://api.example.test/status"\nconst/4 v1, 0\nreturn-object v0\n.end method\n';
  const project=new File([storedZip(new Map([['AndroidManifest.xml',manifest],['smali/example/Value.smali',smali]]))],'project.zip');
