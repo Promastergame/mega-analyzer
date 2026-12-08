@@ -6,3 +6,11 @@
 # must stay LF in the worktree regardless of core.autocrlf.
 pkg/cmd/analyzer/web/** text eol=lf
 pkg/api/web/** text eol=lf
+
+# Image payloads must never undergo line-ending normalization.
+*.png binary
+*.ico binary
+*.webp binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
