@@ -244,7 +244,7 @@ var providerRules = []providerRule{
 		id:          "secret/private-key",
 		provider:    "pem",
 		name:        "Private key block",
-		re:          regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----`),
+		re:          pemPrivateKeyRE,
 		severity:    "critical",
 		confidence:  0.99,
 		remediation: "Revoke/replace the private key and every certificate/token derived from it.",
@@ -284,6 +284,9 @@ func DetectProviders(text string, context string) []ProviderFinding {
 
 	for _, rule := range providerRules {
 		matches := rule.re.FindAllStringIndex(text, 200)
+		if rule.id == "secret/private-key" {
+			matches = PrivateKeyBlocks(text, 200)
+		}
 		for _, loc := range matches {
 			value := text[loc[0]:loc[1]]
 			if rule.id == "secret/openai-key" && strings.HasPrefix(value, "sk-ant-") {

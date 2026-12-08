@@ -184,6 +184,51 @@ func TestRenderMarkdown(t *testing.T) {
 	}
 }
 
+func TestAuditDeduplicatesRepeatedReceiverIssuesAndRendersNames(t *testing.T) {
+	exported := true
+	receiver := func(name string) axml.Component {
+		return axml.Component{
+			Name:     name,
+			Exported: &exported,
+			IntentFilts: []axml.IntentFilter{{
+				Actions: []string{"com.example.CUSTOM_ACTION"},
+			}},
+		}
+	}
+	m := &axml.Manifest{
+		Package:   "com.example.app",
+		TargetSDK: 33,
+		Receivers: []axml.Component{
+			receiver("com.example.app.ReceiverA"),
+			receiver("com.example.app.ReceiverA"), // duplicate declaration
+			receiver("com.example.app.ReceiverB"),
+		},
+	}
+
+	r := Audit("receivers.apk", m)
+	count := 0
+	for _, issue := range r.Issues {
+		if issue.ID != "receiver_exported_no_permission" {
+			continue
+		}
+		count++
+		if issue.ComponentKind != KindReceiver {
+			t.Errorf("receiver issue kind=%q, want %q", issue.ComponentKind, KindReceiver)
+		}
+	}
+	if count != 2 {
+		t.Fatalf("got %d receiver issues, want one for each distinct receiver", count)
+	}
+
+	markdown := RenderMarkdown(r)
+	for _, name := range []string{"com.example.app.ReceiverA", "com.example.app.ReceiverB"} {
+		row := "| medium | `receiver_exported_no_permission` | `" + name + "` |"
+		if strings.Count(markdown, row) != 1 {
+			t.Errorf("expected exactly one receiver-specific markdown row %q; output:\n%s", row, markdown)
+		}
+	}
+}
+
 func hasIssue(r *Report, id string) *Issue {
 	for i := range r.Issues {
 		if r.Issues[i].ID == id {

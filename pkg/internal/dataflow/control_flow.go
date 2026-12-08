@@ -21,6 +21,7 @@ type cfgPayload struct {
 	kind         string
 	targets      []string
 	count, width int
+	malformed    bool
 }
 type defPoint struct {
 	read     int
@@ -116,10 +117,10 @@ func buildMethodCFG(method methodData, ctx context.Context) *methodCFG {
 					if e == nil && (n == 1 || n == 2 || n == 4 || n == 8) {
 						payload.width = int(n)
 					} else {
-						g.incomplete = true
+						payload.malformed = true
 					}
 				} else {
-					g.incomplete = true
+					payload.malformed = true
 				}
 			}
 			continue
@@ -315,11 +316,53 @@ func buildMethodCFG(method methodData, ctx context.Context) *methodCFG {
 			queue = append(queue, g.nodes[id].succ...)
 		}
 	}
+	lastCode, lastPayloadReference, payloadFallthrough := -1, -1, false
+	for _, id := range g.order {
+		n := g.nodes[id]
+		lastCode = id
+		if n.op == "fill-array-data" || n.op == "packed-switch" || n.op == "sparse-switch" {
+			if len(n.fields) < 3 {
+				g.incomplete = true
+				continue
+			}
+			token := n.fields[len(n.fields)-1]
+			where, ok := labelPC[token]
+			if !ok {
+				if offset, err := cfgRelativeOffset(token); err == nil {
+					where, ok = n.pc+int(offset), true
+				}
+			}
+			if !ok {
+				g.incomplete = true
+			} else if where > lastPayloadReference {
+				lastPayloadReference = where
+			}
+		}
+		if g.reachable[id] && len(n.succ) == 0 && !strings.HasPrefix(n.op, "return") && n.op != "throw" && !strings.HasPrefix(n.op, "goto") {
+			payloadFallthrough = true
+		}
+	}
+	for _, p := range payloads {
+		if !p.malformed {
+			continue
+		}
+		// Obfuscators append invalid-width, unreferenced data after all
+		// executable code. Its size cannot affect any preceding instruction or
+		// branch PC. Do not pool every register definition merely because this
+		// dead suffix is malformed. Any code after it, a payload reference, or
+		// reachable fallthrough still makes the graph incomplete.
+		if lastCode > p.raw || lastPayloadReference >= p.pc || payloadFallthrough {
+			g.incomplete = true
+		}
+	}
 	return g
 }
 
 func modeledReceiverMutation(call invokeCall) bool {
 	for _, prefix := range []string{
+		"Lokhttp3/Request$Builder;->post", "Lokhttp3/Request$Builder;->method",
+		"Lokhttp3/FormBody$Builder;->add",
+		"Landroid/content/pm/PackageInstaller$SessionParams;->setAppPackageName",
 		"Ljava/io/File;-><init>",
 		"Ljava/lang/StringBuilder;-><init>", "Ljava/lang/StringBuilder;->append",
 		"Ljava/lang/StringBuffer;-><init>", "Ljava/lang/StringBuffer;->append",
@@ -444,13 +487,29 @@ func uniqueSliceHits(in []sliceHit) []sliceHit {
 		if len(h.steps) > 0 {
 			origin = h.steps[0].Method + ":" + strconv.Itoa(h.steps[0].Line)
 		}
-		key := h.valueType + "\x00" + h.source + "\x00" + origin + "\x00" + strconv.Itoa(h.param) + ":" + strconv.FormatUint(uint64(h.labels), 10) + ":" + strconv.Itoa(int(h.sanitized)) + ":" + strconv.FormatBool(h.field)
+		key := h.valueType + "\x00" + h.source + "\x00" + origin + "\x00" + h.paramOwner + "\x00" + strconv.Itoa(h.param) + ":" + strconv.FormatUint(uint64(h.labels), 10) + ":" + strconv.Itoa(int(h.sanitized)) + ":" + strconv.FormatBool(h.field)
 		if h.array != nil {
 			key += "\x00" + h.array.key()
 		}
 		if !seen[key] {
 			seen[key] = true
 			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func cloneSliceHits(in []sliceHit) []sliceHit {
+	if in == nil {
+		return nil
+	}
+	out := append([]sliceHit(nil), in...)
+	for i := range out {
+		out[i].steps = append([]Step(nil), in[i].steps...)
+		if in[i].array != nil {
+			query := *in[i].array
+			query.excluded = append([]int64(nil), query.excluded...)
+			out[i].array = &query
 		}
 	}
 	return out

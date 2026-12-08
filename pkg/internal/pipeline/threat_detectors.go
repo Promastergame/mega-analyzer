@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -257,12 +258,9 @@ func (d *ThreatIndicatorsDetector) detectManifestWithAC(ctx *FileDetectContext, 
 		}
 
 		fs.Add(e.signal, declaration.line, e.context, declaration.snippet)
-		match := newMatch(types.CategoryManifestPermission, analysis.Path, declaration.line,
-			"Declared permission: "+declaration.snippet, declaration.snippet, false)
-		match.Severity, match.EvidenceType = types.SeverityInfo, "permission_declaration"
-		match.Explanation = &finding.Explanation{Status: "observation", Summary: match.Context,
-			Limitations: []string{"A manifest declaration does not establish a granted permission, collection, transmission or malware behavior."}}
-		analysis.Matches = append(analysis.Matches, match)
+		// ManifestInfoDetector owns the permission inventory and its Android
+		// classification. Keep the correlation signal without a second row for
+		// the same uses-permission declaration.
 	}
 }
 
@@ -490,7 +488,24 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 		if !isStandaloneDottedNumber(ctx.Content, m[0], m[1]) {
 			continue
 		}
-		if isWellKnownOID(ip) {
+		if networkrefs.IsOIDReference(ctx.Content, m[0], m[1]) {
+			continue
+		}
+		// Endpoints and the cleartext detector already own addresses in URL authorities.
+		inURL := false
+		for _, scheme := range []string{"https://", "http://"} {
+			start := m[0] - len(scheme)
+			if start < 0 || !bytes.EqualFold(ctx.Content[start:m[0]], []byte(scheme)) {
+				continue
+			}
+			raw, _ := extractURLBytes(ctx.Content, start)
+			host, _, _, _ := parseEndpoint(normalizeEndpoint(raw))
+			if host == ip {
+				inURL = true
+				break
+			}
+		}
+		if inURL {
 			continue
 		}
 		if role := networkrefs.ResolverRole(ip); role != "" {
@@ -510,12 +525,22 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 
 		// Контекст через AC (один проход вместо 4 × bytes.Contains)
 		ipContext := d.getIPContextAC(ctx, m[0])
+		if hasSocketAPI(analysis.SmaliClass) {
+			ipContext = " (socket APIs in same class; endpoint usage requires tracing)"
+		}
 
+		port := configuredPortForIP(analysis.SmaliClass, ip)
+		if port == "" {
+			port = nearbyPortForIP(ctx.Content, m[0], m[1])
+		}
 		desc := "Hardcoded IPv4"
 		if ipContext != "" {
 			desc = "Hardcoded IPv4" + ipContext
 		} else {
 			desc = "Hardcoded IPv4 (no obvious network context)"
+		}
+		if port != "" {
+			desc += " on port " + port
 		}
 
 		match := newMatch(
@@ -524,11 +549,101 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 			desc, ip, false,
 		)
 		match.Severity, match.EvidenceType = types.SeverityInfo, "address_inventory"
+		match.Metadata = map[string]string{"host": ip}
+		if port != "" {
+			match.Metadata["port"] = port
+		}
 		match.FalsePositiveHints = "A numeric address and nearby network vocabulary do not establish maliciousness or an actual connection."
 		match.RequiredNextEvidence = "Trace the address into a connection or resolver call and inspect the protocol/command handling."
 		analysis.Matches = append(analysis.Matches, match)
 		emitted++
 	}
+}
+
+// nearbyPortForIP recovers a port literal that belongs to the same compact
+// Smali/native code block as a hardcoded address. APKs often store the host as
+// a string and the port as an integer (for example const/16 ... 0x1012), so a
+// plain IPv4 regex cannot preserve the endpoint pair for the report. The
+// network-token gate keeps unrelated constants near an address from becoming
+// ports.
+func nearbyPortForIP(content []byte, start, end int) string {
+	if start < 0 || end <= start || start >= len(content) {
+		return ""
+	}
+	if end > len(content) {
+		end = len(content)
+	}
+	// An explicit host:port is unambiguous and is intentionally checked first.
+	for i := end; i < len(content) && i < end+16; i++ {
+		if content[i] != ':' {
+			if content[i] == ' ' || content[i] == '\t' {
+				continue
+			}
+			break
+		}
+		j := i + 1
+		for j < len(content) && j < i+7 && content[j] >= '0' && content[j] <= '9' {
+			j++
+		}
+		if j > i+1 {
+			if port := validPortNumber(string(content[i+1 : j])); port != "" {
+				return port
+			}
+		}
+		break
+	}
+
+	lo := start - 768
+	if lo < 0 {
+		lo = 0
+	}
+	hi := end + 768
+	if hi > len(content) {
+		hi = len(content)
+	}
+	window := content[lo:hi]
+	lower := bytes.ToLower(window)
+	if !bytes.Contains(lower, []byte("socket")) &&
+		!bytes.Contains(lower, []byte("connect")) &&
+		!bytes.Contains(lower, []byte("inet")) &&
+		!bytes.Contains(lower, []byte("port")) {
+		return ""
+	}
+
+	// Smali commonly emits a hexadecimal port literal. Only consider values
+	// in the registered-port range and require the network-token gate above.
+	for i := 0; i+2 < len(window); i++ {
+		if window[i] != '0' || (window[i+1] != 'x' && window[i+1] != 'X') {
+			continue
+		}
+		j := i + 2
+		for j < len(window) && j < i+8 && isHexDigit(window[j]) {
+			j++
+		}
+		if j == i+2 {
+			continue
+		}
+		if port := validPortNumber(string(window[i:j])); port != "" {
+			return port
+		}
+	}
+	return ""
+}
+
+func validPortNumber(raw string) string {
+	base := 10
+	if len(raw) > 2 && raw[:2] == "0x" || len(raw) > 2 && raw[:2] == "0X" {
+		base = 0
+	}
+	n, err := strconv.ParseUint(raw, base, 16)
+	if err != nil || n < 1 || n > 65535 {
+		return ""
+	}
+	return strconv.FormatUint(n, 10)
+}
+
+func isHexDigit(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
 }
 
 // isStandaloneDottedNumber reports whether the match at [start,end) is bounded
@@ -547,29 +662,6 @@ func isStandaloneDottedNumber(content []byte, start, end int) bool {
 		}
 	}
 	return true
-}
-
-// oidPrefixAllowlist lists dotted prefixes of ASN.1 OBJECT IDENTIFIER arcs
-// that pass the IPv4 shape test yet are never host addresses. They appear in
-// certificate/PKCS#7 constants and attribute names across virtually every APK
-// that touches crypto code.
-var oidPrefixAllowlist = []string{
-	"2.5.4.",    // X.520 attribute types (countryName, commonName, ...)
-	"1.3.14.",   // OIW / NIST-OIW arcs (sha1WithRSA and friends)
-	"2.16.840.", // US government arc (NIST hash/AES OIDs)
-	"1.2.840.",  // ISO US member body (RSA PKCS#1, EC, SHA-2 signatures)
-	"1.3.6.1.",  // internet arc (PKIX, LDAP, SNMP)
-	"2.23.134.", // ISO 18033 / Russian crypto
-	"1.3.132.",  // SECG elliptic curve arcs
-}
-
-func isWellKnownOID(ip string) bool {
-	for _, prefix := range oidPrefixAllowlist {
-		if strings.HasPrefix(ip, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 // inOIDPackage reports whether the file belongs to a signing/ASN.1 package

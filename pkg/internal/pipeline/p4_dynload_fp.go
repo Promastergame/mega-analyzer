@@ -1,44 +1,9 @@
-// p4_dynload_fp.go — presence-only DYNAMIC_LOAD suppression
-// (Phase 4 / P18c, eval known_gap "d-private-path-trap").
-//
-// STATUS: exact copy of the verified file (go vet clean, unit + -race clean,
-// eval FP for DYNAMIC_LOAD eliminated).
-//
-// Destination: pkg/internal/pipeline/p4_dynload_fp.go
-//
-// Two independent producers report CategoryDynamicLoad ("DYNAMIC_LOAD") from a
-// substring alone:
-//
-//  1. the byte matcher, pkg/internal/matcher/patterns.go:571
-//     {Category: types.CategoryDynamicLoad, Pattern: `DexClassLoader`, Priority: 7, IsCritical: true, ...}
-//     Its emitted match carries Pattern = rule description ("Dynamic DEX
-//     loading") and Text = the source line (matcher_v2.go:932-943), so the
-//     loader class name has to be looked for in BOTH fields. Matching only on
-//     Pattern was the reason the first two attempts of this patch had no
-//     effect.
-//  2. the threat-signal layer: SignalDexClassLoader / SignalDexFileLoad fire on
-//     the textual Ldalvik/system/DexClassLoader; reference and then feed
-//     cross-file correlations (RUNTIME_LOAD_CHAIN / RUNTIME_LOAD_PARTIAL,
-//     threat_aggregator.go:428) whose category is CategoryDynamicCodeLoad ==
-//     CategoryDynamicLoad.
-//
-// VulnDynamicLoadDetector (vuln_dynload_smali.go:58) resolves the actual operand
-// of every load call site and deliberately stays silent for a literal
-// app-private path such as "/data/data/<pkg>/code_cache/patch.dex" — the
-// standard hot-patch layout. Both presence producers overrode that correct AST
-// verdict, so a resolved-and-cleared file still surfaced a critical finding.
-//
-// Rule: the operand resolver is authoritative whenever the file actually parsed
-// into a smali class. If re-running it over the parsed AST yields no
-// dynamic-load evidence, the presence-only artifacts are dropped:
-//   - matched pattern hits are removed from analysis.Matches;
-//   - the dex-loader signals are removed from FileSignals before aggregation,
-//     so no correlation can resurrect the category APK-wide.
-//
-// Untouched: AST-backed matches (d-external-dex, d-intent-driven-dex), in-memory
-// DEX (always critical), dlopen/loadLibrary findings, unparsed files
-// (smali_compact streams, native libs, resources) and every other signal on the
-// same file.
+// Presence-only DYNAMIC_LOAD suppression. The matcher and keyword detector
+// can describe each type reference around one constructor as another loading
+// incident. Parsed constructor evidence represents that operation once. Raw
+// references in its method are redundant; another method or an unresolved
+// reflective string is not cleared by a constructor elsewhere in the file.
+// Operand-resolved private constructors also outrank generic type presence.
 
 package pipeline
 
@@ -139,31 +104,103 @@ func suppressPresenceOnlyDynamicLoad(ctx *FileDetectContext, analysis *types.Fil
 	if ctx.Class == nil || len(analysis.Matches) == 0 {
 		return
 	}
+	suppressDefaultCodeReferenceKeywords(ctx, analysis)
 
-	astProof, presenceOnly := false, false
+	// Index by source method and loader kind, not method name: overloaded
+	// methods may share a name and native-load findings do not cover DEX use.
+	proofs := make(map[int]map[string]bool)
+	presenceOnly := false
 	for i := range analysis.Matches {
 		m := &analysis.Matches[i]
 		if m.Category != types.CategoryDynamicLoad {
 			continue
 		}
 		if m.EvidenceType == dynLoadEvidenceAST {
-			astProof = true
+			method, kind := dynLoadMethodIndex(ctx.Class, m.Line), dynLoadReferenceKind(m.Text+" "+m.Pattern)
+			if method >= 0 && kind != "" {
+				if proofs[method] == nil {
+					proofs[method] = make(map[string]bool)
+				}
+				proofs[method][kind] = true
+			}
 			continue
 		}
 		if isPresenceOnlyDynLoad(m) {
 			presenceOnly = true
 		}
 	}
-	if astProof || !presenceOnly {
+	if !presenceOnly {
 		return
 	}
 
+	refuted := make(map[int]map[string]bool)
+	lines := strings.Split(string(ctx.Content), "\n")
 	kept := analysis.Matches[:0]
 	for i := range analysis.Matches {
-		if isPresenceOnlyDynLoad(&analysis.Matches[i]) {
-			continue
+		m := &analysis.Matches[i]
+		if isPresenceOnlyDynLoad(m) && m.Line > 0 && m.Line <= len(lines) {
+			raw := strings.TrimSpace(lines[m.Line-1])
+			method, kind := dynLoadMethodIndex(ctx.Class, m.Line), dynLoadReferenceKind(m.Text+" "+m.Pattern)
+			// Literal class names can be used by a separate reflective loading
+			// path; a direct constructor does not disprove that path.
+			if method >= 0 && kind != "" && !strings.HasPrefix(raw, "const-string") {
+				if proofs[method][kind] {
+					continue
+				}
+				if refuted[method] == nil {
+					refuted[method] = dynLoadRefutedConstructors(&ctx.Class.Methods[method], ctx.Class)
+				}
+				if refuted[method][kind] {
+					continue
+				}
+			}
 		}
 		kept = append(kept, analysis.Matches[i])
 	}
 	analysis.Matches = kept
+}
+
+func dynLoadMethodIndex(class *types.SmaliClass, line int) int {
+	if class == nil || line <= 0 {
+		return -1
+	}
+	for i := range class.Methods {
+		method := &class.Methods[i]
+		if method.LineStart > 0 && line >= method.LineStart && line <= method.LineEnd {
+			return i
+		}
+	}
+	return -1
+}
+
+func dynLoadReferenceKind(text string) string {
+	lower := strings.ToLower(text)
+	for _, kind := range []string{"inmemorydexclassloader", "dexclassloader", "pathclassloader", "dalvik.system.dexfile", "dalvik/system/dexfile"} {
+		if strings.Contains(lower, kind) {
+			return kind
+		}
+	}
+	return ""
+}
+
+// Only a supported direct constructor that was resolved without a finding can
+// refute its type-presence match. Unsupported DexFile calls and reflection are
+// retained; silence from an unrelated detector is not proof of a safe source.
+func dynLoadRefutedConstructors(method *types.SmaliMethod, class *types.SmaliClass) map[string]bool {
+	refuted := make(map[string]bool)
+	for _, raw := range method.Body {
+		call, ok := parseCryptoInvoke(strings.TrimSpace(raw))
+		if !ok || call.method != "<init>" || len(call.registers) < 2 {
+			continue
+		}
+		if call.classDesc == "Ldalvik/system/DexClassLoader;" || call.classDesc == "Ldalvik/system/PathClassLoader;" {
+			refuted[dynLoadReferenceKind(call.classDesc)] = true
+		}
+	}
+	probe := types.FileAnalysis{}
+	detectDynamicLoadInMethod(method, class, &probe)
+	for _, match := range probe.Matches {
+		delete(refuted, dynLoadReferenceKind(match.Text+" "+match.Pattern))
+	}
+	return refuted
 }

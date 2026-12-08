@@ -110,3 +110,40 @@ func TestIPDisclosureVersionAndLoopbackSkipped(t *testing.T) {
 		t.Fatalf("unexpected hit: line=%d snippet=%q", line, snippet)
 	}
 }
+
+func TestIPDisclosureOidStringsSkipped(t *testing.T) {
+	eng, err := NewEngineFromEmbedded()
+	if err != nil {
+		t.Fatalf("engine: %v", err)
+	}
+	var rule *compiledRule
+	for i := range eng.rules {
+		if eng.rules[i].src.ID == ipDisclosureRuleID {
+			rule = &eng.rules[i]
+			break
+		}
+	}
+	if rule == nil {
+		t.Fatal("android_ip_disclosure rule not found")
+	}
+	// The dex string pool stores ASN.1 OIDs verbatim; their inner fragments
+	// and the X.509 DN attribute OIDs (2.5.4.x) are public-IP lookalikes —
+	// the dominant classes.dex false positive of this rule.
+	dexPool := []byte("1.2.840.10045.4.3.2\x002.16.840.1.101.3.4.2.3\x002.5.4.10\x002.5.4.3\x002.5.29.37\x001.3.36.3\x001.3.14.3.2.26\x00")
+	if rule.match(dexPool) {
+		t.Fatal("ASN.1 OID strings from the dex string pool were flagged as IP disclosure")
+	}
+	// A real endpoint next to OID strings is still flagged.
+	both := append([]byte("2.5.4.10\x00"), []byte(".method private connect()V\n    const-string v0, \"http://185.220.101.34/gate.php\"\n.end method\n")...)
+	if !rule.match(both) {
+		t.Fatal("real hardcoded IP next to OID strings was not flagged")
+	}
+	for _, endpoint := range []string{"http://2.5.29.37/gate", "2.5.4.3:8443", "1.9.4.1", "2.31.50.67"} {
+		if !rule.match([]byte(`String endpoint = "` + endpoint + `";`)) {
+			t.Fatalf("real endpoint suppressed by OID shape: %s", endpoint)
+		}
+	}
+	if rule.match([]byte(`String emulatorHost = "10.0.2.2";`)) {
+		t.Fatal("Android emulator host alias became IP disclosure")
+	}
+}

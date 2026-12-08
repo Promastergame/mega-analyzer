@@ -10,9 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"mega-analyzer/pkg/internal/pkcs12"
 	"mega-analyzer/pkg/internal/testutil"
-
-	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
 func TestGeneratedSigningIdentityIsEncryptedReusableAndSignsAPK(t *testing.T) {

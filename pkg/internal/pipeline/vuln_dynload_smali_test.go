@@ -4,6 +4,7 @@ package pipeline
 import (
 	"testing"
 
+	"mega-analyzer/pkg/internal/rating"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -33,6 +34,15 @@ func TestDynLoad_ExternalStorageDexCritical(t *testing.T) {
 	if !matches[0].IsCritical || matches[0].Category != types.CategoryDynamicLoad {
 		t.Errorf("external-storage DEX load must be critical DynamicLoad, got %+v", matches[0])
 	}
+	item := typedFindingFromMatch(matches[0], "")
+	if item.Kind != "vulnerability" || item.Severity != "high" || item.Explanation == nil || len(item.Explanation.Conditions) == 0 {
+		t.Fatalf("resolved external code load lost conditional vulnerability evidence: %+v", item)
+	}
+	result := types.NewAnalysisResult("external-load.apk")
+	result.Findings = append(result.Findings, item)
+	if profile := rating.ComputeResultProfile(result); profile.OverallScore == 0 {
+		t.Fatalf("resolved external code loading incorrectly reported safe: %+v", profile)
+	}
 }
 
 func TestDynLoad_LiteralPrivatePathNotFlagged(t *testing.T) {
@@ -59,11 +69,14 @@ func TestDynLoad_ComputedDexPathFlagged(t *testing.T) {
     return-void
 .end method
 `)
-	if len(matches) != 1 || !matches[0].IsCritical {
-		t.Fatalf("computed DEX path must produce a critical finding, got %v", matches)
+	if len(matches) != 1 || matches[0].IsCritical || matches[0].Severity != types.SeverityInfo {
+		t.Fatalf("computed DEX path must remain an informational observation, got %v", matches)
 	}
 	if matches[0].Confidence != "medium" {
 		t.Errorf("unresolved operand → Confidence=medium, got %q", matches[0].Confidence)
+	}
+	if item := typedFindingFromMatch(matches[0], ""); item.Kind == "vulnerability" || item.Kind == "malware" {
+		t.Fatalf("unresolved path alone invented untrusted code: %+v", item)
 	}
 }
 
@@ -76,8 +89,8 @@ func TestDynLoad_InMemoryDexIsSuspiciousNotCriticalWithoutSourceFlow(t *testing.
     return-void
 .end method
 `)
-	if len(matches) != 1 || matches[0].IsCritical || matches[0].Severity != types.SeverityMedium {
-		t.Fatalf("InMemoryDexClassLoader without an untrusted source must be medium, got %v", matches)
+	if len(matches) != 1 || matches[0].IsCritical || matches[0].Severity != types.SeverityInfo {
+		t.Fatalf("InMemoryDexClassLoader without an untrusted source must be inventory, got %v", matches)
 	}
 }
 
@@ -130,8 +143,8 @@ func TestDynLoad_LoadLibraryLiteralSilentComputedFlagged(t *testing.T) {
     return-void
 .end method
 `)
-	if len(computed) != 1 || computed[0].Severity != types.SeverityMedium {
-		t.Fatalf("computed loadLibrary name must produce a medium finding, got %v", computed)
+	if len(computed) != 1 || computed[0].Severity != types.SeverityInfo {
+		t.Fatalf("computed loadLibrary name must produce inventory, got %v", computed)
 	}
 }
 
@@ -183,7 +196,7 @@ func TestDynLoad_ComputedSystemLoadWithoutPrivateExtractionFlagged(t *testing.T)
     return-void
 .end method
 `)
-	if len(matches) != 1 || matches[0].Severity != types.SeverityHigh {
-		t.Fatalf("computed System.load path must stay HIGH without private extraction, got %v", matches)
+	if len(matches) != 1 || matches[0].Severity != types.SeverityInfo {
+		t.Fatalf("computed System.load path alone must stay inventory, got %v", matches)
 	}
 }

@@ -4,6 +4,7 @@
 package dex
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -60,6 +61,13 @@ type DEXInfo struct {
 	// Compiler is a best-effort toolchain guess derived from structural
 	// heuristics. Empty string = unknown.
 	Compiler string
+
+	// CompilerEvidence records the structural feature behind a compiler guess.
+	CompilerEvidence string
+	// UnsortedStringData means valid string IDs point backwards in the data
+	// section, a characteristic of the dexlib 1.x writer.
+	UnsortedStringData bool
+	CompilerMarker     bool
 
 	// Valid is true when the header and string pool parsed without errors.
 	Valid bool
@@ -126,6 +134,9 @@ func ParseDEX(data []byte) (*DEXInfo, error) {
 	}
 
 	// ── Compiler heuristic ───────────────────────────────────────────────────
+	// Inspect the complete byte buffer: the decoded pool is capped and may
+	// omit a compiler marker in a later string ID.
+	info.CompilerMarker = bytes.Contains(data, []byte("~~D8{")) || bytes.Contains(data, []byte("~~R8{")) || bytes.Contains(data, []byte("~~L8{"))
 	info.Compiler = inferCompiler(info)
 	info.Valid = true
 	return info, nil
@@ -172,6 +183,8 @@ func parseStringPool(data []byte, strIDsOff, strIDsSize uint32, info *DEXInfo) e
 		info.Warnings = append(info.Warnings, fmt.Sprintf("dex: string pool truncated at %d strings", maxStrings))
 	}
 	pool := make([]string, 0, limit)
+	var previousOffset uint32
+	previousValid := false
 	for i := uint64(0); i < uint64(limit); i++ {
 		// Each string_id_item is a 4-byte offset into string_data_items.
 		idOff := uint64(strIDsOff) + i*4
@@ -179,8 +192,13 @@ func parseStringPool(data []byte, strIDsOff, strIDsSize uint32, info *DEXInfo) e
 		s, err := readMUTF8(data, strDataOff)
 		if err != nil {
 			// Malformed string — skip silently; don't abort the whole pool.
+			previousValid = false
 			continue
 		}
+		if previousValid && strDataOff < previousOffset {
+			info.UnsortedStringData = true
+		}
+		previousOffset, previousValid = strDataOff, true
 		pool = append(pool, s)
 	}
 	info.StringPool = pool
@@ -244,17 +262,47 @@ func decodeULEB128(p []byte) (uint32, int) {
 //
 // Heuristics (approximate; confidence ~0.80-0.90):
 //
-//   - d8/r8: TYPE_ANNOTATION_SET_REF_LIST (0x1002) appears before
+//   - d8/r8: R8's full-mode synthetic helper classes ($$ExternalSynthetic…)
+//     are definitive artifacts in the string pool. Checked first: protectors
+//     strip annotations, which regresses the map_list order to the legacy dx
+//     shape below (observed on a DexGuard-processed R8 build).
+//
+//   - d8/r8 (structural): TYPE_ANNOTATION_SET_REF_LIST (0x1002) appears before
 //     TYPE_CODE_ITEM (0x2001) in the map_list.
 //
 //   - dx: TYPE_DEBUG_INFO_ITEM (0x2003) immediately follows TYPE_CODE_ITEM
 //     in the map_list (legacy dx ordering).
 //
-//   - dexlib2: string pool is NOT sorted in a standard way AND the file
-//     contains Dalvik annotation descriptors typical of baksmali output.
+//   - dexlib 1.x: valid string_data offsets decrease in string ID order.
+//
+//   - r8 without marker: R8 code/debug/type-list layout and no marker.
 //
 //   - jack: "com.android.jack" appears in the string pool.
 func inferCompiler(info *DEXInfo) string {
+	if info.UnsortedStringData {
+		info.CompilerEvidence = "valid string_data offsets decrease in string ID order"
+		return "dexlib 1.x"
+	}
+	if info.CompilerMarker {
+		info.CompilerEvidence = "D8/R8/L8 compiler marker in DEX bytes"
+		return "d8/r8"
+	}
+	for _, s := range info.StringPool {
+		if strings.HasPrefix(s, "~~D8{") || strings.HasPrefix(s, "~~R8{") || strings.HasPrefix(s, "~~L8{") {
+			info.CompilerEvidence = "D8/R8/L8 compiler marker in DEX string pool"
+			return "d8/r8"
+		}
+	}
+	// CODE, DEBUG_INFO, TYPE_LIST is the R8 writer layout. The old
+	// CODE, DEBUG_INFO pair alone also occurs in other writers and cannot
+	// establish this more specific fingerprint. Marker absence by itself
+	// does not establish rewriting or malicious behavior.
+	for i := 0; i+2 < len(info.MapOrder); i++ {
+		if info.MapOrder[i] == TypeCodeItem && info.MapOrder[i+1] == TypeDebugInfoItem && info.MapOrder[i+2] == TypeTypeList {
+			info.CompilerEvidence = "R8 map order: code_item, debug_info_item, type_list; no D8/R8/L8 marker found"
+			return "r8 without marker"
+		}
+	}
 	// String pool heuristics (fast).
 	for _, s := range info.StringPool {
 		if strings.Contains(s, "com.android.jack") || strings.Contains(s, "com/android/jack") {
@@ -264,6 +312,20 @@ func inferCompiler(info *DEXInfo) string {
 			return "dexlib2"
 		}
 		if strings.Contains(s, "com.android.tools.r8") {
+			return "d8/r8"
+		}
+		// R8 writes a stable mapping identifier into the DEX string pool even
+		// when DexGuard strips the usual compiler and synthetic-class markers.
+		if strings.HasPrefix(s, "r8-map-id-") || strings.Contains(s, " r8-map-id-") {
+			return "d8/r8"
+		}
+		// R8 full-mode synthetic lambda/outline helper classes survive
+		// annotation stripping and are not produced by dx or d8 without
+		// desugaring — definitive r8 evidence.
+		// R8 also emits ApiModelOutline helpers.  They do not contain the
+		// narrower "ExternalSyntheticOutline" suffix, but the $$ExternalSynthetic
+		// marker is still a reliable modern-toolchain fingerprint.
+		if strings.Contains(s, "$$ExternalSynthetic") {
 			return "d8/r8"
 		}
 	}

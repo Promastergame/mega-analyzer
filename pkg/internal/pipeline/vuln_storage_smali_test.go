@@ -68,6 +68,28 @@ func TestStorage_ModePrivateSilent(t *testing.T) {
 	}
 }
 
+func TestStorage_DoesNotCarryBranchLocalModeAcrossJoin(t *testing.T) {
+	matches := runStorageAST(t, `
+.class public Lcom/app/Store;
+.method public prefs(Z)V
+    .locals 4
+    const/4 v0, 0x0
+    const/4 v1, 0x1
+    if-eqz p1, :private_path
+    move v0, v1
+    goto :continue
+    :private_path
+    const-string v2, "session"
+    invoke-virtual {p0, v2, v0}, Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;
+    :continue
+    return-void
+.end method
+`)
+	if len(matches) != 0 {
+		t.Fatalf("a constant from a mutually exclusive branch must not imply MODE_WORLD_READABLE: %+v", matches)
+	}
+}
+
 func TestStorage_ExternalStorageWriteViaEnvironment(t *testing.T) {
 	matches := runStorageAST(t, `
 .class public Lcom/app/Store;

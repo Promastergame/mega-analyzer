@@ -54,6 +54,22 @@ func (opts *CLIOptions) validateStdinOptions() error {
 	return nil
 }
 
+// JSONExportMode resolves the JSON flags to the analysis.json body policy:
+// "" (file not written), "compact", "app" or "full". Validation normalises
+// JSONExport, so callers may rely on the three spellings only.
+func (opts *CLIOptions) JSONExportMode() string {
+	if opts.NoJSON {
+		return ""
+	}
+	if mode := strings.ToLower(strings.TrimSpace(opts.JSONExport)); mode != "" {
+		return mode
+	}
+	if opts.JSONCompact {
+		return "compact"
+	}
+	return ""
+}
+
 func (opts *CLIOptions) Validate() error {
 	if opts.BundleBudget != "" && opts.BundleBudget != "compact" && opts.BundleBudget != "large" {
 		return fmt.Errorf("--bundle-budget must be compact|large")
@@ -299,12 +315,25 @@ func (opts *CLIOptions) Validate() error {
 		return fmt.Errorf("--debug and --quiet are mutually exclusive")
 	}
 
+	if opts.ReportLang != "" && opts.ReportLang != "en" && opts.ReportLang != "ru" {
+		return fmt.Errorf("invalid --report-lang %q (valid: en, ru)", opts.ReportLang)
+	}
+
 	if opts.Report != "" {
 		switch strings.ToLower(opts.Report) {
 		case "short", "default", "full", "all":
 			// ok
 		default:
 			return fmt.Errorf("invalid report preset: %q (valid: short, default, full, all)", opts.Report)
+		}
+	}
+
+	if opts.JSONExport != "" {
+		switch strings.ToLower(strings.TrimSpace(opts.JSONExport)) {
+		case "compact", "app", "full":
+			opts.JSONExport = strings.ToLower(strings.TrimSpace(opts.JSONExport))
+		default:
+			return fmt.Errorf("invalid --json-export %q (valid: compact, app, full)", opts.JSONExport)
 		}
 	}
 

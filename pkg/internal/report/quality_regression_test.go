@@ -26,26 +26,27 @@ func TestReportRiskAndFindingOrderUseTypedEvidence(t *testing.T) {
 		Title: "PIN capture indicator", Severity: "high", Evidence: "credential capture",
 		Location: finding.Location{File: "capture.smali"}}))
 	r.RiskProfile = rating.ComputeResultProfile(r)
-	view := NewViewBuilder(r, DefaultOptions()).Build()
+	view := NewViewBuilder(r, russianOptions()).Build()
 	if view.Suspicion.Score != 70 || view.RiskSummary.OverallRisk != types.RiskHigh || view.Summary.RiskLevel != types.RiskHigh {
 		t.Fatalf("inconsistent global risk: %d / %v / %v", view.Suspicion.Score, view.RiskSummary.OverallRisk, view.Summary.RiskLevel)
 	}
 	if view.TypedFindings[0].RuleID != "capture_pin" {
 		t.Fatal("inventory crowded out the malware finding")
 	}
-	md := NewMarkdownRenderer(DefaultOptions()).Render(view)
-	if !strings.Contains(md, "70/100") || !strings.Contains(md, "PIN capture indicator") {
+	md := NewMarkdownRenderer(russianOptions()).Render(view)
+	if !strings.Contains(md, "| 0 / 100 | 70 / 100 |") || !strings.Contains(md, "PIN capture indicator") {
 		t.Fatal("Markdown omitted canonical risk or important evidence")
 	}
 	if strings.Contains(md, "Protected") || strings.Contains(view.Summary.Verdict, "protection") ||
 		!strings.Contains(md, "priority flags") || !strings.Contains(md, "do not verify a protection mechanism") {
 		t.Fatal("raw security patterns were presented as verified application protections")
 	}
-	html := NewHTMLReporter(r).BuildHTML()
-	if !strings.Contains(html, ">70</text>") || !strings.Contains(html, "Actionable Findings by Category") {
-		t.Fatal("HTML gauge/composition did not use the typed profile")
+	html := russianReporter(r).BuildHTML()
+	if !strings.Contains(html, "<strong>70<small> / 100") || !strings.Contains(html, "Наиболее серьёзная находка в каждой категории") {
+		t.Fatal("HTML overview did not use the typed profile")
 	}
-	if strings.Contains(html, "high priority findings") || !strings.Contains(html, "Priority flags") || !strings.Contains(html, view.Summary.Verdict) {
+	if view.Stats.PriorityFindings != 1 || view.Stats.PatternFlags != 0 ||
+		!strings.Contains(html, "Высокие и критические находки") || !strings.Contains(html, "Высокий риск") {
 		t.Fatal("HTML priority counter or verdict misrepresented raw pattern flags")
 	}
 }
@@ -69,5 +70,22 @@ func TestRecoveredNetworkIndicatorsAreVisibleAndDeduplicated(t *testing.T) {
 	md := NewMarkdownRenderer(DefaultOptions()).Render(view)
 	if !strings.Contains(md, "controller.example.org") || !strings.Contains(md, "plain.example.org") || !strings.Contains(md, "198.51.100.42") || strings.Contains(md, "do-not-display") {
 		t.Fatal("network references missing or URL query disclosed")
+	}
+}
+
+func TestCanonicalRecoveredEndpointEvidenceFeedsNetworkTable(t *testing.T) {
+	r := types.NewAnalysisResult("fixture")
+	r.Findings = []finding.Finding{{RuleID: "recovered.stage_endpoints", Evidence: []finding.Evidence{
+		finding.NewEvidence("recovered_endpoint", "aggregate", "https://public.example.org/; https://controller.example.org/api?secret=omit", finding.Location{File: "wrong-summary-file.smali"}),
+		finding.NewEvidence("recovered_endpoint", "endpoint", "https://controller.example.org/api?secret=omit", finding.Location{File: "recovered_code/hash.dex#code/Repo.smali", Line: 277}),
+	}}}
+	items := NewViewBuilder(r, DefaultOptions()).buildNetworkIndicators()
+	if len(items) != 2 {
+		t.Fatalf("network table lost canonical endpoints: %+v", items)
+	}
+	for _, item := range items {
+		if item.Value == "controller.example.org" && (!item.Recovered || !strings.Contains(item.File, "Repo.smali:277")) {
+			t.Fatalf("endpoint provenance lost: %+v", item)
+		}
 	}
 }

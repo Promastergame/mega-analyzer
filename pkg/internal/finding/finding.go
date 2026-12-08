@@ -4,6 +4,13 @@ package finding
 
 type Kind string
 
+// Stable identities consumed by both the scanner and the plain-language report.
+const (
+	RuleSMSRequestCatalog  = "network.sms_request_catalog"
+	RuleRecoveredComponent = "code.recovered_manifest_component"
+	RuleMediaLoaderTarget  = "code.media_loader_target"
+)
+
 const (
 	KindVulnerability Kind = "vulnerability"
 	KindInventory     Kind = "inventory"
@@ -12,24 +19,34 @@ const (
 )
 
 type Finding struct {
-	SchemaVersion int          `json:"schema_version"`
-	ID            string       `json:"id"`
-	Fingerprint   string       `json:"fingerprint"`
-	RuleID        string       `json:"rule_id"`
-	Kind          Kind         `json:"kind"`
-	Category      string       `json:"category"`
-	Title         string       `json:"title"`
-	Description   string       `json:"description,omitempty"`
-	Severity      string       `json:"severity"`
-	Confidence    float64      `json:"confidence"`
-	CWE           []string     `json:"cwe,omitempty"`
-	MASVS         []string     `json:"masvs,omitempty"`
-	Locations     []Location   `json:"locations,omitempty"`
-	Evidence      []Evidence   `json:"evidence,omitempty"`
-	Explanation   *Explanation `json:"explanation,omitempty"`
-	Steps         []Step       `json:"steps,omitempty"`
-	Provenance    []Provenance `json:"provenance,omitempty"`
-	Occurrences   int          `json:"occurrences"`
+	SchemaVersion      int           `json:"schema_version"`
+	ID                 string        `json:"id"`
+	Fingerprint        string        `json:"fingerprint"`
+	RuleID             string        `json:"rule_id"`
+	Kind               Kind          `json:"kind"`
+	Category           string        `json:"category"`
+	Title              string        `json:"title"`
+	Description        string        `json:"description,omitempty"`
+	Severity           string        `json:"severity"`
+	Confidence         float64       `json:"confidence"`
+	CWE                []string      `json:"cwe,omitempty"`
+	MASVS              []string      `json:"masvs,omitempty"`
+	Locations          []Location    `json:"locations,omitempty"`
+	Evidence           []Evidence    `json:"evidence,omitempty"`
+	Explanation        *Explanation  `json:"explanation,omitempty"`
+	Steps              []Step        `json:"steps,omitempty"`
+	Provenance         []Provenance  `json:"provenance,omitempty"`
+	SupportingFindings []string      `json:"supporting_findings,omitempty"`
+	Reachability       *Reachability `json:"reachability,omitempty"`
+	Occurrences        int           `json:"occurrences"`
+	ABIs               []string      `json:"abis,omitempty"`
+}
+
+type Reachability struct {
+	Status      string   `json:"status"`
+	Entry       string   `json:"entry,omitempty"`
+	Path        []string `json:"path,omitempty"`
+	Limitations string   `json:"limitations,omitempty"`
 }
 
 // Explanation separates what the input establishes from conditions that still

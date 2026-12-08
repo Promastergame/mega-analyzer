@@ -80,20 +80,25 @@ type Match struct {
 	OWASP     string   `json:"owasp_mobile,omitempty"`
 	MASVS     string   `json:"masvs,omitempty"`
 	Reference string   `json:"reference,omitempty"`
+	// ObservationReason records an API inventory hit lacking behavioral proof.
+	ObservationReason string `json:"observation_reason,omitempty"`
 }
 
 // Report is the SAST scan output.
 type Report struct {
-	GeneratedAt  time.Time        `json:"generated_at"`
-	Target       string           `json:"target"`
-	FilesScanned int              `json:"files_scanned"`
-	BytesScanned int64            `json:"bytes_scanned"`
-	Matches      []Match          `json:"matches,omitempty"`
-	BySeverity   map[Severity]int `json:"by_severity,omitempty"`
-	ByRuleSet    map[string]int   `json:"by_ruleset,omitempty"`
-	TopRules     []RuleSummary    `json:"top_rules,omitempty"`
-	Score        int              `json:"score"`
-	Verdict      string           `json:"verdict,omitempty"` // clean | weak | dangerous
+	GeneratedAt    time.Time        `json:"generated_at"`
+	Target         string           `json:"target"`
+	DecodedClasses int              `json:"decoded_classes,omitempty"`
+	CoverageNotes  []string         `json:"coverage_notes,omitempty"`
+	FilesScanned   int              `json:"files_scanned"`
+	BytesScanned   int64            `json:"bytes_scanned"`
+	Matches        []Match          `json:"matches,omitempty"`
+	Observations   []Match          `json:"observations,omitempty"`
+	BySeverity     map[Severity]int `json:"by_severity,omitempty"`
+	ByRuleSet      map[string]int   `json:"by_ruleset,omitempty"`
+	TopRules       []RuleSummary    `json:"top_rules,omitempty"`
+	Score          int              `json:"score"`
+	Verdict        string           `json:"verdict,omitempty"` // clean | weak | dangerous
 }
 
 type RuleSummary struct {

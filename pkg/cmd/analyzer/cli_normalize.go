@@ -35,8 +35,31 @@ func valueFlagsFromFlagSet(fs *flag.FlagSet) map[string]bool {
 	return valueFlags
 }
 
+// defaultValuelessFlags maps flags registered as value-taking (e.g. IntVar)
+// that are also useful bare. When the flag appears without "=N" and the next
+// arg is not a number, a sensible default is appended so normalizeArgs does
+// not swallow a following positional (e.g. the target path) as the value.
+var defaultValuelessFlags = map[string]string{
+	"-gc-percent":  "200",
+	"--gc-percent": "200",
+}
+
 func normalizeArgs(args []string, fs *flag.FlagSet) []string {
 	valueFlags := valueFlagsFromFlagSet(fs)
+
+	// Rewrite bare value-flags that have a default so they keep their own
+	// value instead of consuming the next argument.
+	rewritten := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if def, ok := defaultValuelessFlags[arg]; ok {
+			if i+1 >= len(args) || !isPlainNumber(args[i+1]) {
+				arg = arg + "=" + def
+			}
+		}
+		rewritten = append(rewritten, arg)
+	}
+	args = rewritten
 
 	flags := make([]string, 0, len(args))
 	positional := make([]string, 0, 2)
@@ -61,4 +84,16 @@ func normalizeArgs(args []string, fs *flag.FlagSet) []string {
 	}
 
 	return append(flags, positional...)
+}
+
+func isPlainNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

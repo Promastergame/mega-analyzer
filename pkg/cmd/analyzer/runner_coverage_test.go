@@ -50,6 +50,7 @@ func TestApp_InitializeBasic(t *testing.T) {
 		Workers: 4,
 		Timeout: 60,
 	}
+	t.Cleanup(app.closeRunLogger)
 
 	// initialize should work even with invalid paths for testing
 	// It sets up theme, output, etc.

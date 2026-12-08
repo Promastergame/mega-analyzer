@@ -34,6 +34,10 @@ type PatchPredictor struct {
 	history            *AnalysisHistory
 	patternTracker     *PatternTracker
 	feedbackIntegrator *FeedbackIntegrator
+	// userOverrides: resolved decisions from the journal's light view
+	// (LoadHistoryShells); spares the predictor a full decode of history.json.
+	// history, when set, takes precedence (tests inject it directly).
+	userOverrides []UserOverride
 
 	// 🔥 NEW: Сочные компоненты
 	interestingScorer      InterestingScorer
@@ -199,7 +203,12 @@ func NewPatchPredictorWithConfig(output io.Writer, config PredictorConfig) *Patc
 		config.CFGCacheTTL = 0
 	}
 	analyzer := NewPatchAnalyzer()
-	history, _ := LoadHistoryDefault()
+	// Only the user overrides are consumed from the journal; the light view
+	// avoids decoding every past run's keyword and library statistics.
+	var userOverrides []UserOverride
+	if shells, err := LoadHistoryShellsDefault(); err == nil {
+		userOverrides = shells.Overrides()
+	}
 
 	patternTracker := NewPatternTracker()
 	feedbackIntegrator := NewFeedbackIntegrator(patternTracker)
@@ -220,9 +229,9 @@ func NewPatchPredictorWithConfig(output io.Writer, config PredictorConfig) *Patc
 		scorer:             scorer,
 		output:             output,
 		config:             config,
-		history:            history,
 		patternTracker:     patternTracker,
 		feedbackIntegrator: feedbackIntegrator,
+		userOverrides:      userOverrides,
 
 		// 🔥 NEW: Инициализация сочных компонентов
 		interestingScorer:      NewInterestingScorer(),
@@ -1794,14 +1803,22 @@ func (pp *PatchPredictor) buildTopIssues(p *PatchPrediction) []string {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func (pp *PatchPredictor) applyUserFeedback(scored []ScoredMethod) []ScoredMethod {
-	if pp.history == nil || pp.history.Len() == 0 {
+	overrides := pp.userOverrides
+	if pp.history != nil {
+		// An injected full history (tests, legacy callers) is authoritative.
+		overrides = nil
+		if pp.history.Len() > 0 {
+			overrides = ResolveUserOverrides(pp.history.Snapshot())
+		}
+	}
+	if len(overrides) == 0 {
 		return scored
 	}
 
 	noisePatterns := make([]string, 0)
 	relevantPatterns := make([]string, 0)
 
-	for _, override := range ResolveUserOverrides(pp.history.Snapshot()) {
+	for _, override := range overrides {
 		pattern := UserOverrideTarget(override)
 		switch override.Action {
 		case FeedbackNoise:

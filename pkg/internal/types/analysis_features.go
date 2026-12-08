@@ -185,15 +185,19 @@ type MethodAnalysis struct {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 type Hotspot struct {
-	Path           string          `json:"path"`
-	Score          float64         `json:"score"`
-	MatchCount     int             `json:"match_count"`
-	CriticalCount  int             `json:"critical_count"`
-	Categories     []Category      `json:"categories,omitempty"`
-	Reasons        []string        `json:"reasons,omitempty"`
-	DecisionPoints []DecisionPoint `json:"decision_points,omitempty"`
-	IsAppCode      bool            `json:"is_app_code,omitempty"`
-	Importance     int             `json:"importance,omitempty"`
+	Path          string  `json:"path"`
+	Score         float64 `json:"score"`
+	MatchCount    int     `json:"match_count"`
+	CriticalCount int     `json:"critical_count"`
+	// ActionableCount and StrongestSeverity describe unique canonical findings;
+	// MatchCount/CriticalCount remain raw pattern statistics.
+	ActionableCount   int             `json:"actionable_count,omitempty"`
+	StrongestSeverity string          `json:"strongest_severity,omitempty"`
+	Categories        []Category      `json:"categories,omitempty"`
+	Reasons           []string        `json:"reasons,omitempty"`
+	DecisionPoints    []DecisionPoint `json:"decision_points,omitempty"`
+	IsAppCode         bool            `json:"is_app_code,omitempty"`
+	Importance        int             `json:"importance,omitempty"`
 }
 
 // SortHotspotsByScore сортирует hotspots по убыванию score (фикс #7).

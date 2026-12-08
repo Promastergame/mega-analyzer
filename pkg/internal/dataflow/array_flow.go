@@ -166,11 +166,15 @@ func (s *sliceState) traceArrayRegister(signature string, before int, register s
 	}
 	key := "array\x00" + signature + "\x00" + strconv.Itoa(before) + "\x00" + register + "\x00" + query.key()
 	if _, seen := s.visited[key]; seen {
+		s.incompleteTraceDependency()
 		return nil
 	}
 	s.visited[key] = struct{}{}
 	defer delete(s.visited, key)
 	refs := s.arrayReferences(signature, before, register, depth, nil)
+	if !refs.complete {
+		s.incompleteTraceDependency()
+	}
 	var hits []sliceHit
 	for _, origin := range refs.origins {
 		if s.sliceStopped() {
@@ -267,6 +271,16 @@ func (s *sliceState) traceArrayOrigin(signature string, before int, origin array
 
 func (s *sliceState) arrayWrite(signature string, index int, origin arrayOrigin, query arrayQuery, depth int) ([]sliceHit, int64, bool) {
 	n := s.cfg(signature).nodes[index]
+	if n.call != nil && fileReadBufferSource(n.call.signature) && len(n.call.registers) >= 2 {
+		refs := s.arrayReferences(signature, index-1, n.call.registers[1], depth+1, nil)
+		for _, candidate := range refs.origins {
+			if candidate == origin {
+				return []sliceHit{{source: n.call.signature, labels: LabelFile, param: -1,
+					steps: []Step{{Method: signature, Type: "source", Line: s.methods[signature].LineStart + index}}}}, 0, false
+			}
+		}
+		return nil, 0, false
+	}
 	if len(n.fields) < 4 || !strings.HasPrefix(n.op, "aput") {
 		return nil, 0, false
 	}
@@ -410,7 +424,7 @@ func (s *sliceState) traceArrayParameter(signature, register string, query array
 	if !ok {
 		return nil
 	}
-	for _, seed := range entryPointTaints(method) {
+	for _, seed := range entryPointTaints(method, s.exportedComponents, s.manifestComponents) {
 		if seed.param == param {
 			return []sliceHit{{source: signature + " " + entryPointLabel(signature, s.exportedComponents), labels: seed.labels, param: -1,
 				steps: []Step{{Method: signature, Type: "source", Line: method.LineStart}}, field: true}}
@@ -432,8 +446,9 @@ func (s *sliceState) traceArrayParameter(signature, register string, query array
 		if len(hits) > 0 {
 			return hits
 		}
+		return nil
 	}
-	return []sliceHit{{param: param, array: &query}}
+	return []sliceHit{{param: param, paramOwner: signature, array: &query}}
 }
 
 func (s *sliceState) traceArrayReturns(method methodData, query arrayQuery, depth int) []sliceHit {
@@ -444,7 +459,9 @@ func (s *sliceState) traceArrayReturns(method methodData, query arrayQuery, dept
 		s.returnScopes = make(map[string]int)
 	}
 	s.returnScopes[method.Signature]++
-	defer func() { s.returnScopes[method.Signature]-- }()
+	previousContext := s.returnContext
+	s.returnContext += "\x00" + method.Signature
+	defer func() { s.returnScopes[method.Signature]--; s.returnContext = previousContext }()
 	var hits []sliceHit
 	for index, raw := range method.Body {
 		fields := smaliFields(cleanSmali(raw))

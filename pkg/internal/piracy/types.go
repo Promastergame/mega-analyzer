@@ -157,6 +157,7 @@ type Result struct {
 	IsPirated     bool      `json:"is_pirated"`
 	Confidence    float64   `json:"confidence"`
 	Findings      []Finding `json:"findings"`
+	Observations  []Finding `json:"observations,omitempty"`
 	SitesFound    []string  `json:"sites_found"`
 	ModIndicators []string  `json:"mod_indicators"`
 	RiskLevel     string    `json:"risk_level"` // low, medium, high, critical

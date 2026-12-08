@@ -68,7 +68,7 @@ func TestServiceAPIObservationsDescribeActualManifestContext(t *testing.T) {
 			hasDeclaration := false
 			for _, evidence := range item.Evidence {
 				if evidence.Type == "manifest_service_declaration" {
-					hasDeclaration = evidence.Location.File == filepath.Join(result.TargetDir, "AndroidManifest.xml") &&
+					hasDeclaration = evidence.Location.File == "AndroidManifest.xml" &&
 						evidence.Location.Line > 0 && strings.Contains(evidence.Snippet, "<service")
 				}
 			}

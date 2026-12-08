@@ -284,3 +284,7 @@ codex-session-*.md
 /PetyaDecryptor/
 /*.png
 
+
+# Generated malware analysis reports stay local.
+/viruses/reports/
+/viruses/reports-061685ee/

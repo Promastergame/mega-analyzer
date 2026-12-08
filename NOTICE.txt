@@ -103,6 +103,10 @@ when bundled components change.
 2.  Go module (root `go.mod`) — ZERO third-party dependencies
    - The Go side of the product is dependency-free: `go.mod` contains no
      `require` directives; the standard library only.
+   - Domain analysis embeds the Public Suffix List as data under MPL 2.0.
+     The versioned source is pkg/internal/networkrefs/public_suffix_list.dat.
+     Source: https://publicsuffix.org/list/public_suffix_list.dat
+     License: third-party/licenses/MPL-2.0.txt.
 
 3.  Elixir/OTP application layer — ZERO third-party dependencies
    - No hex packages in any of `server/mix.lock`,

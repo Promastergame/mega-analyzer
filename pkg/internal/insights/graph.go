@@ -8,8 +8,9 @@ import (
 )
 
 func BuildGraph(target string, jni *JNIReport, privacy *PrivacyReport) *GraphReport {
-	g := &GraphReport{GeneratedAt: time.Now(), Target: target}
+	g := &GraphReport{GeneratedAt: time.Now(), Target: target, Status: "complete"}
 	seen := map[string]struct{}{}
+	seenEdges := map[string]struct{}{}
 	addNode := func(n GraphNode) {
 		if n.ID == "" {
 			return
@@ -24,6 +25,11 @@ func BuildGraph(target string, jni *JNIReport, privacy *PrivacyReport) *GraphRep
 		if from == "" || to == "" {
 			return
 		}
+		key := from + "\x00" + to + "\x00" + label
+		if _, exists := seenEdges[key]; exists {
+			return
+		}
+		seenEdges[key] = struct{}{}
 		g.Edges = append(g.Edges, GraphEdge{From: from, To: to, Label: label})
 	}
 	root := "target:" + target
@@ -31,8 +37,16 @@ func BuildGraph(target string, jni *JNIReport, privacy *PrivacyReport) *GraphRep
 	if jni != nil {
 		for _, lib := range jni.NativeLibraries {
 			libID := "lib:" + lib.Path
-			addNode(GraphNode{ID: libID, Label: lib.Name, Kind: "native_lib", Severity: severityFromScore(int(lib.Size % 100))})
+			addNode(GraphNode{ID: libID, Label: lib.Name, Kind: "native_lib"})
 			addEdge(root, libID, "contains")
+		}
+		for _, method := range jni.NativeMethods {
+			clsID := "class:" + method.Class
+			methodID := "method:" + method.Class + "->" + method.Method
+			addNode(GraphNode{ID: clsID, Label: shortClass(method.Class), Kind: "java_class"})
+			addNode(GraphNode{ID: methodID, Label: method.Method, Kind: "native_method"})
+			addEdge(root, clsID, "contains")
+			addEdge(clsID, methodID, "declares")
 		}
 		for _, load := range jni.LoadLibraries {
 			clsID := "class:" + load.Class
@@ -76,6 +90,12 @@ func BuildGraph(target string, jni *JNIReport, privacy *PrivacyReport) *GraphRep
 			}
 		}
 	}
+	if len(g.Edges) == 0 {
+		g.Status = "skipped"
+		g.SkipReason = "no relationship evidence available from JNI or privacy analysis"
+		g.Nodes = []GraphNode{}
+		g.Edges = []GraphEdge{}
+	}
 	g.Summary = GraphStats{Nodes: len(g.Nodes), Edges: len(g.Edges)}
 	return g
 }
@@ -83,6 +103,9 @@ func BuildGraph(target string, jni *JNIReport, privacy *PrivacyReport) *GraphRep
 func RenderGraphHTML(g *GraphReport) string {
 	if g == nil {
 		return "<html><body><h1>Graph Explorer</h1><p>No graph data.</p></body></html>"
+	}
+	if g.Status == "skipped" {
+		return "<!doctype html><html><head><meta charset=\"utf-8\"><title>Graph Explorer</title></head><body><h1>Graph Explorer</h1><p>Status: skipped</p><p>" + html.EscapeString(g.SkipReason) + "</p></body></html>"
 	}
 	data, _ := json.Marshal(g)
 	var b strings.Builder

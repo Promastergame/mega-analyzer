@@ -38,7 +38,21 @@ func TestJSONCompactDropsSmaliBodies(t *testing.T) {
 	if strings.Contains(compact.String(), "smali_class") {
 		t.Error("compact export must not embed smali_class bodies")
 	}
-	if !strings.Contains(compact.String(), `"category": "crypto"`) {
+	// files entries are compact-encoded (one line each), so assert on the
+	// parsed payload rather than pretty-printed whitespace.
+	var compactRoundTrip types.AnalysisResult
+	if err := json.Unmarshal(compact.Bytes(), &compactRoundTrip); err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, fa := range compactRoundTrip.Files {
+		for _, m := range fa.Matches {
+			if m.Category == types.CategoryCrypto {
+				kept = true
+			}
+		}
+	}
+	if !kept {
 		t.Error("compact export must keep match evidence")
 	}
 

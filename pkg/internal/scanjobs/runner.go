@@ -63,7 +63,9 @@ func NewCommandRunnerWithLimits(executable string, maxOutput int, maxMemoryBytes
 // buildCmd assembles the child command (seam for tests asserting the
 // memory budget without spawning a process).
 func (r *CommandRunner) buildCmd(ctx context.Context, request Request, outputDir string) *exec.Cmd {
-	args := []string{"--target", request.Target, "--output", outputDir, "--quiet", "--no-color"}
+	// --json-compact: analysis.json is opt-in since the CLI stopped writing it
+	// by default, and the API serves the report and its evidence from it.
+	args := []string{"--target", request.Target, "--output", outputDir, "--quiet", "--no-color", "--json-compact"}
 	if request.EnableMedia {
 		args = append(args, "--enable-media")
 	}

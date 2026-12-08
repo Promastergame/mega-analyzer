@@ -14,6 +14,7 @@ import (
 type MarkdownReporter struct {
 	result *types.AnalysisResult
 	opts   MarkdownOptions
+	view   *ReportView
 }
 
 func NewMarkdownReporter(result *types.AnalysisResult) *MarkdownReporter {
@@ -22,6 +23,13 @@ func NewMarkdownReporter(result *types.AnalysisResult) *MarkdownReporter {
 
 func (r *MarkdownReporter) WithOptions(opts MarkdownOptions) *MarkdownReporter {
 	r.opts = opts
+	return r
+}
+
+// WithReportView reuses a report view shared by a registry generating several
+// formats from the same immutable analysis result.
+func (r *MarkdownReporter) WithReportView(view *ReportView) *MarkdownReporter {
+	r.view = view
 	return r
 }
 
@@ -42,8 +50,7 @@ func (r *MarkdownReporter) Generate(outputDir string) error {
 }
 
 func (r *MarkdownReporter) GenerateStream(w io.Writer) error {
-	builder := NewViewBuilder(r.result, r.opts)
-	view := builder.Build()
+	view := r.buildView()
 	renderer := NewMarkdownRenderer(r.opts)
 	if err := renderer.RenderStream(w, view); err != nil {
 		return err
@@ -52,8 +59,7 @@ func (r *MarkdownReporter) GenerateStream(w io.Writer) error {
 }
 
 func (r *MarkdownReporter) BuildMarkdown() string {
-	builder := NewViewBuilder(r.result, r.opts)
-	view := builder.Build()
+	view := r.buildView()
 	renderer := NewMarkdownRenderer(r.opts)
 	var b strings.Builder
 	b.WriteString(renderer.Render(view))
@@ -62,8 +68,13 @@ func (r *MarkdownReporter) BuildMarkdown() string {
 }
 
 func (r *MarkdownReporter) BuildView() ReportView {
+	if r.view != nil {
+		return *r.view
+	}
 	return NewViewBuilder(r.result, r.opts).Build()
 }
+
+func (r *MarkdownReporter) buildView() ReportView { return r.BuildView() }
 
 // Convenience functions
 func BuildMarkdown(result *types.AnalysisResult, opts MarkdownOptions) string {
@@ -177,16 +188,6 @@ func BuildMarkdownSimple(result *types.AnalysisResult) (string, error) {
 		for _, hotspot := range result.Hotspots {
 			buf.WriteString(fmt.Sprintf("- **%s**: Score %.2f (%d matches, %d critical)\n",
 				hotspot.Path, hotspot.Score, hotspot.MatchCount, hotspot.CriticalCount))
-		}
-		buf.WriteString("\n")
-	}
-
-	// Рекомендации
-	if len(result.Recommendations) > 0 {
-		buf.WriteString("## Recommendations\n\n")
-		for _, rec := range result.Recommendations {
-			buf.WriteString(fmt.Sprintf("- %s **%s**: %s\n",
-				rec.Priority.Emoji(), rec.Title, rec.Description))
 		}
 		buf.WriteString("\n")
 	}

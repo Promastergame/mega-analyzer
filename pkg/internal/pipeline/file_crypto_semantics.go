@@ -13,6 +13,9 @@ import (
 // not establish encryption of file data. Unsupported branches/calls invalidate
 // provenance rather than joining unrelated operations into a ransomware claim.
 func fileEncryptionWitness(method *types.SmaliMethod, path, class string) (rules.EvidenceSource, bool) {
+	if method == nil || !mayContainFileEncryptionWitness(method) {
+		return rules.EvidenceSource{}, false
+	}
 	ints := make(map[string]int64)
 	inputs := make(map[string]string)
 	encrypted := make(map[string]string)
@@ -28,7 +31,11 @@ func fileEncryptionWitness(method *types.SmaliMethod, path, class string) (rules
 		pending = ""
 	}
 	for index, raw := range method.Body {
-		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
+		line := raw
+		if comment := strings.IndexByte(line, '#'); comment >= 0 {
+			line = line[:comment]
+		}
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -39,8 +46,6 @@ func fileEncryptionWitness(method *types.SmaliMethod, path, class string) (rules
 		if strings.HasPrefix(line, ".") {
 			continue
 		}
-		lineNumber := method.LineStart + index
-		site := fmt.Sprintf("%d: %s", lineNumber, line)
 		if strings.HasPrefix(line, "invoke-") {
 			pending = ""
 			call, ok := parseCryptoInvoke(line)
@@ -49,6 +54,11 @@ func fileEncryptionWitness(method *types.SmaliMethod, path, class string) (rules
 				continue
 			}
 			regs := call.registers
+			lineNumber := method.LineStart + index
+			site := ""
+			if call.classDesc == "Ljavax/crypto/Cipher;" || call.classDesc == "Ljava/io/FileInputStream;" || call.classDesc == "Ljava/io/FileOutputStream;" {
+				site = fmt.Sprintf("%d: %s", lineNumber, line)
+			}
 			switch {
 			case call.classDesc == "Ljavax/crypto/Cipher;" && call.method == "init" && len(regs) >= 2:
 				mode, known := ints[regs[1]]
@@ -110,4 +120,31 @@ func fileEncryptionWitness(method *types.SmaliMethod, path, class string) (rules
 		}
 	}
 	return rules.EvidenceSource{}, false
+}
+
+// Parsed methods already carry their invoke index. Most methods cannot
+// possibly establish a file-encryption flow, so avoid rescanning their raw
+// bodies. A nil/empty invoke index is kept conservative for synthetic
+// fixtures and callers that construct SmaliMethod values directly.
+func mayContainFileEncryptionWitness(method *types.SmaliMethod) bool {
+	if method == nil || len(method.Invokes) == 0 {
+		return true
+	}
+	for _, invoke := range method.Invokes {
+		switch invoke.Class {
+		case "javax.crypto.Cipher":
+			if invoke.Method == "init" || invoke.Method == "doFinal" {
+				return true
+			}
+		case "java.io.FileInputStream":
+			if invoke.Method == "read" {
+				return true
+			}
+		case "java.io.FileOutputStream":
+			if invoke.Method == "write" {
+				return true
+			}
+		}
+	}
+	return false
 }

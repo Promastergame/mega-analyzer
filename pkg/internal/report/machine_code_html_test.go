@@ -23,11 +23,11 @@ func TestBuildMachineCodeSection_RevealCheckbox(t *testing.T) {
 			},
 		},
 	}
-	r := &HTMLReporter{}
+	r := &HTMLReporter{mdOpts:russianOptions()}
 	var sb strings.Builder
 	r.buildMachineCodeSection(&sb, view)
 	out := sb.String()
-	if !strings.Contains(out, "Show sensitive data") {
+	if !strings.Contains(out, "Показать чувствительные данные") {
 		t.Error("expected the reveal checkbox to be rendered when a finding has PayloadFull")
 	}
 	if !strings.Contains(out, `class="mc-finding-payload-full" hidden`) {
@@ -53,7 +53,7 @@ func TestBuildMachineCodeSection_RevealCheckbox(t *testing.T) {
 	var sb2 strings.Builder
 	r.buildMachineCodeSection(&sb2, view2)
 	out2 := sb2.String()
-	if strings.Contains(out2, "Show sensitive data") {
+	if strings.Contains(out2, "Показать чувствительные данные") {
 		t.Error("checkbox must not render when reveal was off at scan time (no PayloadFull anywhere)")
 	}
 	if strings.Contains(out2, "mc-finding-payload-full") {

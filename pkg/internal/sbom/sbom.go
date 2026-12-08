@@ -33,6 +33,10 @@ type Report struct {
 	Verdict     string       `json:"verdict"`
 	Incomplete  bool         `json:"incomplete,omitempty"`
 	Warnings    []string     `json:"warnings,omitempty"`
+	// RejectedMetadata counts invalid dependency metadata files, not components.
+	// Evidence is a bounded sample of paths; rejected file contents are not kept.
+	RejectedMetadata      int      `json:"rejected_metadata,omitempty"`
+	RejectedMetadataNames []string `json:"rejected_metadata_names,omitempty"`
 }
 
 // getGroupName maps a .version file stem to Maven-style group:name.

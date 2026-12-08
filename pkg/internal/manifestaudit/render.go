@@ -2,6 +2,7 @@ package manifestaudit
 
 import (
 	"fmt"
+	"html"
 	"strings"
 )
 
@@ -43,6 +44,27 @@ func RenderMarkdown(r *Report) string {
 	fmt.Fprintf(&b, "| receivers | %d | %d |\n", r.Counts.Receivers, r.Counts.ExportedReceivers)
 	fmt.Fprintf(&b, "| providers | %d | %d |\n", r.Counts.Providers, r.Counts.ExportedProviders)
 	b.WriteString("\n")
+
+	if len(r.DeepLinks) > 0 {
+		b.WriteString("## Deep links\n\nCustom VIEW schemes declared in the manifest; runtime handling is not established. Host/path lists belong to the same intent filter.\n\n| scheme | hosts | paths | component | browsable | exported | enabled |\n|---|---|---|---|---|---|---|\n")
+		cell := func(value string) string {
+			return strings.NewReplacer("|", "\\|", "`", "&#96;", "\n", " ", "\r", " ").Replace(html.EscapeString(value))
+		}
+		for _, link := range r.DeepLinks {
+			var paths []string
+			for _, p := range link.Paths {
+				paths = append(paths, "path="+p)
+			}
+			for _, p := range link.PathPrefixes {
+				paths = append(paths, "prefix="+p)
+			}
+			for _, p := range link.PathPatterns {
+				paths = append(paths, "pattern="+p)
+			}
+			fmt.Fprintf(&b, "| `%s://` | %s | %s | `%s` | %t | %t | %t |\n", cell(link.Scheme), cell(strings.Join(link.Hosts, ", ")), cell(strings.Join(paths, "; ")), cell(link.Component), link.Browsable, link.Exported, link.Enabled)
+		}
+		b.WriteString("\n")
+	}
 
 	if len(r.Issues) > 0 {
 		b.WriteString("## Issues\n\n")

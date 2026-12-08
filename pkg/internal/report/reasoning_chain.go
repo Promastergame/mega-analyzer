@@ -1,12 +1,11 @@
 package report
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// REASONING CHAIN — explainable, AI-style step-by-step logic for HOTSPOTS only.
+// REASONING CHAIN — source-based review context for HOTSPOTS only.
 //
 // Every hotspot card in REPORT.html shows *why* the engine flagged the file:
-// the trigger it saw, the worst-case hypothesis, corroboration, the
-// counter-evidence that pulls the score down, the GNN cross-check, and the
-// final calibrated verdict. Built entirely from data the analysis already
+// the trigger it saw, an interpretation, other matches, limitations, the
+// scoped GNN observation, and a review priority. Built from data the analysis
 // produced — zero extra scan cost.
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -44,59 +43,59 @@ func (b *ViewBuilder) buildReasoningChain(hs types.Hotspot) []ChainStepView {
 		}
 	}
 	if trigger == "" && len(hs.Reasons) > 0 {
-		trigger = hs.Reasons[0]
+		trigger = b.opts.Language.reportLabel(hs.Reasons[0])
 	}
 	if trigger == "" {
-		trigger = fmt.Sprintf("%d pattern match(es) concentrated in this file", hs.MatchCount)
+		trigger = fmt.Sprintf(b.opts.Language.text("File matches: %d"), hs.MatchCount)
 	}
 	steps = append(steps, ChainStepView{
-		Kind: "trigger", Title: "Trigger",
+		Kind: "trigger", Title: b.opts.Language.text("Trigger"),
 		Detail: trigger,
-		Tag:    fmt.Sprintf("signal %.2f", conf),
+		Tag:    fmt.Sprintf(b.opts.Language.text("signal strength %.2f"), conf),
 	})
 
-	// 2 · Hypothesis — the worst-case reading, stated honestly.
+	// 2 · Interpretation — category vocabulary cannot establish a license
+	// bypass, tampering or malware behavior on its own.
 	catInfo := types.GetCategoryInfo(mainCategory(hs))
 	steps = append(steps, ChainStepView{
-		Kind: "hypothesis", Title: "Hypothesis",
-		Detail: hypothesisForGroup(catInfo.Group),
+		Kind: "hypothesis", Title: b.opts.Language.text("What to check"),
+		Detail: b.hypothesisForCategory(mainCategory(hs)),
 		Tag:    catInfo.Name,
 	})
 
-	// 3 · Corroboration — other signals in the same file.
+	// 3 · Other matches may overlap the trigger; their count alone does not
+	// establish independent corroboration or distinct incidents.
 	if hs.MatchCount > 1 {
-		detail := fmt.Sprintf("%d matches in this file, %d tagged critical.", hs.MatchCount, hs.CriticalCount)
+		detail := fmt.Sprintf(b.opts.Language.text("File matches: %d. Priority matches: %d. Multiple matches may refer to one operation."), hs.MatchCount, hs.CriticalCount)
 		if len(hs.Reasons) > 1 {
-			detail += " Also: " + truncateString(strings.Join(hs.Reasons[1:], "; "), 160)
+			detail += " " + b.opts.Language.text("Additional context:") + " " + truncateString(strings.Join(hs.Reasons[1:], "; "), 160)
 		}
 		steps = append(steps, ChainStepView{
-			Kind: "support", Title: "Corroboration",
+			Kind: "support", Title: b.opts.Language.text("Other matches"),
 			Detail: detail,
-			Tag:    fmt.Sprintf("+%d", hs.MatchCount-1),
+			Tag:    fmt.Sprintf(b.opts.Language.text("references: %d"), hs.MatchCount),
 		})
 	}
 
-	// 4 · Counter-evidence — the calibrated detector's view of the whole app.
-	piracyConf := 0.0
-	if b.result.Piracy != nil {
-		piracyConf = b.result.Piracy.Confidence
-	}
-	if piracyConf < 0.5 {
+	// 4 · A missing piracy result is relevant only to a piracy hypothesis.
+	// It is not counter-evidence for loading code, network access or SMS use,
+	// and this explanatory view does not apply numerical score deductions.
+	if isLicensingGroup(catInfo.Group) && (b.result.Piracy == nil || b.result.Piracy.Confidence < 0.5) {
 		steps = append(steps, ChainStepView{
-			Kind: "counter", Title: "Counter-evidence",
-			Detail: fmt.Sprintf("Piracy detector did not confirm a real bypass (calibrated confidence %.2f) — no crack watermark, repack signature or tamper marker backing this file.", piracyConf),
-			Tag:    fmt.Sprintf("\u2212%.2f", 0.5-piracyConf),
+			Kind: "counter", Title: b.opts.Language.text("Limitations"),
+			Detail: b.opts.Language.text("A license bypass has not been established. Inspect the file in context."),
+			Tag:    "unconfirmed",
 		})
-	} else if hs.CriticalCount == 0 {
+	} else {
 		steps = append(steps, ChainStepView{
-			Kind: "counter", Title: "Counter-evidence",
-			Detail: "No critical-strength evidence inside this specific file; the concentration alone is not proof.",
-			Tag:    "weak",
+			Kind: "counter", Title: b.opts.Language.text("Limitations"),
+			Detail: b.opts.Language.text("Inspect the caller and the origin of its inputs to determine whether this operation can run."),
+			Tag:    "static evidence",
 		})
 	}
 
 	// 5 · GNN cross-check — per-file when available, else global abstention.
-	gnnDetail := "Graph model produced no accepted finding for this file — no ML support for a real vulnerability."
+	gnnDetail := b.opts.Language.text("The licensing model found no protection indicators in this file.")
 	gnnTag := "abstain"
 	for _, gf := range b.result.GNNFindings {
 		// Dummy-weight findings never confirm anything: a random network's
@@ -105,33 +104,33 @@ func (b *ViewBuilder) buildReasoningChain(hs types.Hotspot) []ChainStepView {
 			continue
 		}
 		if gf.FilePath != "" && gf.FilePath == hs.Path {
-			gnnDetail = fmt.Sprintf("Graph model flags %s in %s (p=%.2f).", gf.VulnClass, gf.Method, gf.Confidence)
-			gnnTag = "confirm"
+			gnnDetail = fmt.Sprintf(b.opts.Language.text("The licensing model assigned class %s to method %s (score %.2f). Execution requires separate evidence."), gf.VulnClass, gf.Method, gf.Confidence)
+			gnnTag = "prediction"
 			break
 		}
 	}
-	steps = append(steps, ChainStepView{
-		Kind: "ml", Title: "GNN cross-check",
-		Detail: gnnDetail,
-		Tag:    gnnTag,
-	})
+	if isLicensingGroup(catInfo.Group) || gnnTag == "prediction" {
+		steps = append(steps, ChainStepView{
+			Kind: "ml", Title: b.opts.Language.text("Model prediction"), Detail: gnnDetail, Tag: gnnTag,
+		})
+	}
 
-	// 6 · Verdict — calibrated, honest.
-	verdict := "Low-signal; kept for triage context, should not drive the global risk on its own."
+	// 6 · Review priority from the existing heuristic; not calibrated risk.
+	verdict := b.opts.Language.text("Low priority. This file provides context for related findings.")
 	tag := "context"
 	switch {
-	case conf >= 0.7 && hs.CriticalCount > 0 && gnnTag == "confirm":
-		verdict = "Multiple independent signals and the ML model agree — prioritize manual review of this file."
-		tag = "priority"
+	case hs.ActionableCount > 0:
+		verdict = fmt.Sprintf(b.opts.Language.text("Distinct threats and vulnerabilities: %d. Highest severity: %s. Check the conditions at the cited location."), hs.ActionableCount, b.opts.Language.findingSeverityLabel(hs.StrongestSeverity))
+		tag = "review"
 	case conf >= 0.7 && hs.CriticalCount > 0:
-		verdict = "Strong rule-based evidence without ML confirmation — review manually before trusting the score."
+		verdict = b.opts.Language.text("High priority. Check the conditions at the cited code location.")
 		tag = "review"
 	case conf >= 0.45:
-		verdict = "Ambiguous — worth a manual look, but not proof of piracy by itself."
+		verdict = b.opts.Language.text("Inspect the file alongside the listed evidence.")
 		tag = "manual"
 	}
 	steps = append(steps, ChainStepView{
-		Kind: "verdict", Title: "Verdict",
+		Kind: "verdict", Title: b.opts.Language.text("File priority"),
 		Detail: verdict,
 		Tag:    tag,
 	})
@@ -139,20 +138,46 @@ func (b *ViewBuilder) buildReasoningChain(hs types.Hotspot) []ChainStepView {
 	return steps
 }
 
+func isLicensingGroup(group string) bool {
+	switch group {
+	case types.GroupPiracy, types.GroupLicense, types.GroupPremium, types.GroupSubscription, types.GroupTrial, types.GroupBilling:
+		return true
+	}
+	return false
+}
+
+func (b *ViewBuilder) hypothesisForCategory(category types.Category) string {
+	switch category {
+	case types.CategoryDynamicLoad, types.CategoryDexNetworkLoad:
+		return b.opts.Language.text("Inspect the source of the additional code and the methods called after loading.")
+	case types.CategoryExportedComponent:
+		return b.opts.Language.text("Inspect intent filters, caller permissions and externally reachable operations.")
+	case types.CategoryManifestInfo, types.CategoryManifestPermission, types.CategoryPrivilegedPermission:
+		return b.opts.Language.text("The manifest lists requested permissions. Check grants and call sites.")
+	case types.CategoryResource, types.CategoryCustomKeyword:
+		return b.opts.Language.text("Locate the code that uses this resource or keyword.")
+	case types.CategoryMalware, types.CategoryMalwareCombo, types.CategoryBankingThreat:
+		return b.opts.Language.text("Inspect the origin of the embedded code and its callers before assigning a threat family.")
+	}
+	return b.hypothesisForGroup(types.GetCategoryInfo(category).Group)
+}
+
 // hypothesisForGroup states the worst-case interpretation for a category group.
-func hypothesisForGroup(group string) string {
+func (b *ViewBuilder) hypothesisForGroup(group string) string {
 	switch strings.ToLower(group) {
 	case "piracy":
-		return "Could be a crack watermark, repack trace or piracy-site reference."
+		return b.opts.Language.text("Check whether the string refers to repackaging or a distribution site.")
 	case "network":
-		return "Could be a license phone-home or trial/expiry gate (time check + remote endpoint)."
+		return b.opts.Language.text("Inspect the destination, protocol and data passed to the network call.")
 	case "premium", "subscription", "trial", "license":
-		return "Could be a paywall / license gate that a crack would target or neutralize."
+		return b.opts.Language.text("Inspect access checks for paid features and license responses.")
 	case "security":
-		return "Could be tamper-detection or anti-debug logic that was modified or bypassed."
+		return b.opts.Language.text("Inspect the operation and its call conditions.")
 	case "technical":
-		return "Could be obfuscation or reflection hiding a tampered check."
+		return b.opts.Language.text("Inspect the caller and its arguments.")
+	case "obfuscation":
+		return b.opts.Language.text("Inspect the deobfuscated code and data.")
 	default:
-		return "Could be supporting infrastructure for a license check or its bypass."
+		return b.opts.Language.text("Inspect the operation and its callers.")
 	}
 }

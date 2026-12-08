@@ -17,6 +17,10 @@ func RenderMarkdown(r *Report) string {
 	fmt.Fprintf(&b, "- **Target**: `%s`\n", r.Target)
 	fmt.Fprintf(&b, "- **Files scanned**: %d (%d bytes)\n", r.FilesScanned, r.BytesScanned)
 	fmt.Fprintf(&b, "- **Total findings**: %d\n", len(r.Matches))
+	fmt.Fprintf(&b, "- **DEX classes decoded**: %d\n", r.DecodedClasses)
+	for _, note := range r.CoverageNotes {
+		fmt.Fprintf(&b, "- **Coverage**: %s\n", note)
+	}
 	fmt.Fprintf(&b, "- **Score**: %d / 100 (`%s`)\n\n", r.Score, r.Verdict)
 
 	if len(r.BySeverity) > 0 {
@@ -61,6 +65,12 @@ func RenderMarkdown(r *Report) string {
 		}
 		if len(matches) > 200 {
 			fmt.Fprintf(&b, "\n_(showing first 200 of %d matches)_\n", len(matches))
+		}
+	}
+	if len(r.Observations) > 0 {
+		b.WriteString("\n## Observations (excluded from threat score)\n\n| id | file | line | reason |\n|---|---|---:|---|\n")
+		for _, m := range r.Observations {
+			fmt.Fprintf(&b, "| `%s` | `%s` | %d | %s |\n", m.RuleID, m.File, m.Line, m.ObservationReason)
 		}
 	}
 	return b.String()

@@ -9,7 +9,7 @@
 # full native build on Windows/Linux.
 
 # ── Build stage ──────────────────────────────────────────────────────────────
-FROM --platform=$BUILDPLATFORM golang:1.27.3 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4 AS builder
 
 WORKDIR /build
 
@@ -21,11 +21,8 @@ ARG BUILD_DATE
 ARG TARGETOS
 ARG TARGETARCH
 
-# Download modules first so they cache independently of source changes.
-COPY go.mod go.sum ./
-RUN go mod download
-
 # Application source.
+COPY go.mod ./
 COPY pkg/ ./pkg/
 
 # Static, pure-Go binaries — no cgo means no libc/libssl runtime dependency.

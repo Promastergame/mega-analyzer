@@ -1,7 +1,6 @@
 package apkid
 
 import (
-	"archive/zip"
 	"context"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 
 	dexpkg "mega-analyzer/pkg/internal/apkid/dex"
 	elfpkg "mega-analyzer/pkg/internal/apkid/elf"
+	"mega-analyzer/pkg/internal/apkzip"
 )
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -28,6 +28,10 @@ type ScanOptions struct {
 	MaxDepth int
 	// ExtraRules are caller-supplied rules merged with the built-in database.
 	ExtraRules []Rule
+	// RawArchivePath points at the original APK when target is an extracted
+	// directory. APK-scope rules (packer.dexguard) match obfuscated zip-entry
+	// names in the raw archive bytes, which a directory walk cannot see.
+	RawArchivePath string
 }
 
 func (o ScanOptions) maxFile() int64 {
@@ -92,15 +96,19 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 		uniqueRuleIDs  = map[string]struct{}{} // ruleID → for inflation-safe scoring
 		acc            []Match
 		warnings       []string
+		fileWarnings   []string
+		coverage       []FileCoverage
 		stats          Stats
 	)
 
 	type fileResult struct {
 		matches  []EvalResult
 		entry    string
+		kind     string
 		warnings []string
 		bytes    int64
 		skipped  bool
+		reason   string
 	}
 
 	resultCh := make(chan fileResult, 64)
@@ -111,7 +119,13 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 	go func() {
 		defer wgAgg.Done()
 		for res := range resultCh {
-			warnings = append(warnings, res.warnings...)
+			fileWarnings = append(fileWarnings, res.warnings...)
+			status := "scanned"
+			if res.skipped {
+				status = "skipped"
+			}
+			coverage = append(coverage, FileCoverage{File: res.entry, Kind: res.kind,
+				Status: status, Bytes: res.bytes, MatchCount: len(res.matches), Reason: res.reason})
 			if res.skipped {
 				stats.FilesSkipped++
 				continue
@@ -125,14 +139,18 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 				}
 				matchedFileIDs[key] = struct{}{}
 				acc = append(acc, Match{
-					ID:          er.Rule.ID,
-					Name:        er.Rule.Name,
-					Category:    er.Rule.Category,
-					Description: er.Rule.Description,
-					File:        res.entry,
-					Confidence:  er.Rule.Confidence,
-					Evidence:    truncEvidence(er.Evidence, 200),
+					ID:                er.Rule.ID,
+					Name:              er.Rule.Name,
+					Category:          er.Rule.Category,
+					Description:       er.Rule.Description,
+					File:              res.entry,
+					Confidence:        er.Rule.Confidence,
+					Evidence:          truncEvidence(er.Evidence, 200),
+					ObservationReason: er.ObservationReason,
 				})
+				if er.ObservationReason != "" {
+					continue
+				}
 				// Score: count each rule only once (no per-file inflation).
 				if _, seen := uniqueRuleIDs[er.Rule.ID]; !seen {
 					uniqueRuleIDs[er.Rule.ID] = struct{}{}
@@ -162,12 +180,12 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 
 		select {
 		case <-ctx.Done():
-			resultCh <- fileResult{skipped: true, warnings: []string{"context cancelled"}}
+			resultCh <- fileResult{entry: entryPath, kind: kind, skipped: true, reason: "context cancelled", warnings: []string{"context cancelled"}}
 			return
 		default:
 		}
 
-		res := fileResult{entry: entryPath, bytes: int64(len(data))}
+		res := fileResult{entry: entryPath, kind: kind, bytes: int64(len(data))}
 
 		// Parse DEX if applicable.
 		var dexInfo *dexpkg.DEXInfo
@@ -192,6 +210,8 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 
 		// Run rule engine.
 		hits := engine.EvalFile(rules, kind, entryPath, data, dexInfo)
+		hits = filterBuildProbeMatches(ctx, hits, kind, data)
+		hits = attributeLoaderMatches(ctx, hits, kind, data)
 
 		// Entropy check for packer.encrypted_asset (rule has no byte matchers).
 		if kind == "asset" && len(data) >= 50*1024 {
@@ -233,6 +253,10 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 				compilerRuleID = "compiler.dx"
 			case "dexlib2":
 				compilerRuleID = "compiler.dexlib2"
+			case "dexlib 1.x":
+				compilerRuleID = "compiler.dexlib1"
+			case "r8 without marker":
+				compilerRuleID = "compiler.r8_no_marker"
 			case "jack":
 				compilerRuleID = "compiler.jack"
 			}
@@ -250,7 +274,7 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 						if rules[i].ID == compilerRuleID {
 							hits = append(hits, EvalResult{
 								Rule:     &rules[i],
-								Evidence: fmt.Sprintf("structural heuristic: %s", dexInfo.Compiler),
+								Evidence: fmt.Sprintf("structural heuristic: %s; %s", dexInfo.Compiler, dexInfo.CompilerEvidence),
 							})
 							break
 						}
@@ -275,11 +299,14 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 
 	scanArchiveAt = func(path, prefix string, depth int) error {
 		stats.ArchivesOpened++
-		r, err := zip.OpenReader(path)
+		r, err := apkzip.OpenReader(path)
 		if err != nil {
 			return fmt.Errorf("open zip %q: %w", path, err)
 		}
 		defer r.Close()
+		if r.Recovery.MalformedZIP64Entries > 0 {
+			warnings = append(warnings, fmt.Sprintf("[ARCHIVE_MALFORMED_ZIP64_EXTRA_RECOVERED] %s: recovered malformed ZIP64 extras in %d entries (%d independently verified empty entries)", prefix, r.Recovery.MalformedZIP64Entries, r.Recovery.EmptyZIP64Entries))
+		}
 
 		for _, f := range r.File {
 			select {
@@ -289,6 +316,9 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 			}
 
 			if f.FileInfo().IsDir() {
+				continue
+			}
+			if apkzip.DecoyTarget(f.Name) != "" {
 				continue
 			}
 
@@ -335,9 +365,9 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 				if len(entryNameHits) > 0 {
 					resultCh <- fileResult{
 						entry:   entryPath,
+						kind:    "entry_name",
 						matches: entryNameHits,
 					}
-					stats.FilesScanned++
 				}
 				continue
 			}
@@ -345,21 +375,21 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 			if int64(f.UncompressedSize64) > opts.maxFile() {
 				warnings = append(warnings, fmt.Sprintf("skip large entry %q (%d bytes > %d limit)",
 					entryPath, f.UncompressedSize64, opts.maxFile()))
-				resultCh <- fileResult{skipped: true}
+				resultCh <- fileResult{entry: entryPath, kind: kind, skipped: true, bytes: int64(f.UncompressedSize64), reason: "file size exceeds scan limit"}
 				continue
 			}
 
 			rc, openErr := f.Open()
 			if openErr != nil {
 				warnings = append(warnings, fmt.Sprintf("open entry %q: %v", entryPath, openErr))
-				resultCh <- fileResult{skipped: true}
+				resultCh <- fileResult{entry: entryPath, kind: kind, skipped: true, reason: "open failed"}
 				continue
 			}
 			data, readErr := io.ReadAll(io.LimitReader(rc, opts.maxFile()))
 			rc.Close()
 			if readErr != nil {
 				warnings = append(warnings, fmt.Sprintf("read entry %q: %v", entryPath, readErr))
-				resultCh <- fileResult{skipped: true}
+				resultCh <- fileResult{entry: entryPath, kind: kind, skipped: true, reason: "read failed"}
 				continue
 			}
 
@@ -387,19 +417,20 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 			if kind == "" {
 				return nil
 			}
+			rel, _ := filepath.Rel(root, path)
+			entryPath := filepath.ToSlash(rel)
 			if fi.Size() > opts.maxFile() {
 				warnings = append(warnings, fmt.Sprintf("skip large file %q (%d bytes)", path, fi.Size()))
-				resultCh <- fileResult{skipped: true}
+				resultCh <- fileResult{entry: entryPath, kind: kind, skipped: true, bytes: fi.Size(), reason: "file size exceeds scan limit"}
 				return nil
 			}
 			data, readErr := os.ReadFile(path)
 			if readErr != nil {
 				warnings = append(warnings, fmt.Sprintf("read %q: %v", path, readErr))
-				resultCh <- fileResult{skipped: true}
+				resultCh <- fileResult{entry: entryPath, kind: kind, skipped: true, reason: "read failed"}
 				return nil
 			}
-			rel, _ := filepath.Rel(root, path)
-			scanEntry(filepath.ToSlash(rel), kind, data)
+			scanEntry(entryPath, kind, data)
 			return nil
 		})
 	}
@@ -408,14 +439,20 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 	var scanErr error
 	if info.IsDir() {
 		scanErr = walkDir(target)
+		if opts.RawArchivePath != "" {
+			scanRawArchive(&opts, opts.RawArchivePath, &warnings, scanEntry)
+		}
 	} else {
 		scanErr = scanArchiveAt(target, "", opts.maxDepth())
+		// The archive itself is also a raw byte stream for APK-scope rules.
+		scanRawArchive(&opts, target, &warnings, scanEntry)
 	}
 
 	// Wait for all file goroutines to finish, then close result channel.
 	wgScan.Wait()
 	close(resultCh)
 	wgAgg.Wait()
+	warnings = append(warnings, fileWarnings...)
 
 	if scanErr != nil && scanErr != context.Canceled && scanErr != context.DeadlineExceeded {
 		return nil, scanErr
@@ -436,12 +473,17 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 	}
 
 	// Populate report.
+	sort.Slice(coverage, func(i, j int) bool { return coverage[i].File < coverage[j].File })
+	rep.Files = coverage
 	rep.Matches = dedupeMatches(acc)
 	sort.Slice(rep.Matches, func(i, j int) bool {
 		if rep.Matches[i].Confidence != rep.Matches[j].Confidence {
 			return rep.Matches[i].Confidence > rep.Matches[j].Confidence
 		}
-		return rep.Matches[i].ID < rep.Matches[j].ID
+		if rep.Matches[i].ID != rep.Matches[j].ID {
+			return rep.Matches[i].ID < rep.Matches[j].ID
+		}
+		return rep.Matches[i].File < rep.Matches[j].File
 	})
 	for _, m := range rep.Matches {
 		rep.Categories[m.Category] = append(rep.Categories[m.Category], m.ID)
@@ -459,6 +501,29 @@ func ScanWithContext(ctx context.Context, target string, opts ScanOptions) (*Rep
 	rep.Stats = stats
 
 	return rep, nil
+}
+
+// ─── APK-scope raw scan ──────────────────────────────────────────────────────
+
+// scanRawArchive evaluates APK-scope rules against the raw archive bytes.
+// DexGuard's obfuscated zip-entry names (upstream dexguard_packer, is_apk)
+// span the central directory and local headers, not any single extracted
+// entry, so directory-target scans need the original APK path passed in via
+// ScanOptions.RawArchivePath.
+func scanRawArchive(opts *ScanOptions, path string, warnings *[]string, scanEntry func(entryPath, kind string, data []byte)) {
+	if fi, err := os.Stat(path); err != nil {
+		*warnings = append(*warnings, fmt.Sprintf("apk-scope scan stat %q: %v", path, err))
+		return
+	} else if fi.Size() > opts.maxFile() {
+		*warnings = append(*warnings, fmt.Sprintf("apk-scope scan skipped: %q exceeds the %d-byte cap", path, opts.maxFile()))
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		*warnings = append(*warnings, fmt.Sprintf("apk-scope scan read %q: %v", path, err))
+		return
+	}
+	scanEntry(filepath.Base(path), "apk", raw)
 }
 
 // ─── Entry-name only evaluation ──────────────────────────────────────────────
@@ -548,6 +613,10 @@ func pickPrimaryCompiler(ms []Match) string {
 			continue
 		}
 		switch m.ID {
+		case "compiler.dexlib1":
+			return "dexlib 1.x (writer fingerprint)"
+		case "compiler.r8_no_marker":
+			return "r8 without marker (structural fingerprint)"
 		case "compiler.dexlib2":
 			return "dexlib2 (smali / apktool round-trip)"
 		case "compiler.d8_r8":
@@ -567,18 +636,17 @@ func pickPrimaryCompiler(ms []Match) string {
 
 func renderSummary(r *Report) string {
 	parts := []string{}
+	if r.BuildContext != "" {
+		parts = append(parts, "main engine: "+r.BuildContext)
+	}
 	if r.PrimaryCompiler != "" {
-		parts = append(parts, "compiler: "+r.PrimaryCompiler)
+		parts = append(parts, "compiler signature: "+r.PrimaryCompiler)
 	}
-	if obfs := names(r, CategoryObfuscator); len(obfs) > 0 {
-		parts = append(parts, "obfuscator: "+strings.Join(obfs, ", "))
+	signatures := append(names(r, CategoryPacker), names(r, CategoryObfuscator)...)
+	if len(signatures) > 0 {
+		parts = append(parts, "Known packer/obfuscator signatures: "+strings.Join(signatures, ", "))
 	} else {
-		parts = append(parts, "obfuscator: none")
-	}
-	if pcks := names(r, CategoryPacker); len(pcks) > 0 {
-		parts = append(parts, "packer: "+strings.Join(pcks, ", "))
-	} else {
-		parts = append(parts, "packer: none")
+		parts = append(parts, "Known packer/obfuscator signatures: none")
 	}
 	if av := names(r, CategoryAntiVM); len(av) > 0 {
 		parts = append(parts, "anti_vm: yes")
@@ -587,6 +655,14 @@ func renderSummary(r *Report) string {
 		parts = append(parts, "anti_debug: yes")
 	}
 	return strings.Join(parts, "; ")
+}
+
+// RefreshSummary re-renders the digest after attaching main-engine context or
+// loading an older cached report. Raw signature evidence is unchanged.
+func (r *Report) RefreshSummary() {
+	if r != nil {
+		r.Summary = renderSummary(r)
+	}
 }
 
 func names(r *Report, cat Category) []string {

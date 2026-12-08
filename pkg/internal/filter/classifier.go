@@ -761,6 +761,11 @@ func (c *Classifier) checkHighValuePaths(pathInfo PathInfo, result *Classificati
 // high-value match inside them ("billing" in billingclient, "purchase" in
 // Purchase.smali) must not promote the vendored SDK to app code.
 var vendorSdkNamespaces = []string{
+	"org/chromium/support_lib_boundary/",
+	"j$/",
+	"com/unity3d/",
+	"com/google/rpc/",
+	"org/checkerframework/",
 	"com/android/billingclient/",
 	"com/android/vending/billing/",
 	// The Play-Billing AIDL implementation under gms internals: without this

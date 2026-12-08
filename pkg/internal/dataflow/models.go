@@ -75,8 +75,11 @@ var sourceModels = []sourceModel{
 	{"Lretrofit2/Response;->body", LabelNetwork},
 	{"Ljava/net/Socket;->getInputStream", LabelNetwork},
 	{"Landroid/bluetooth/BluetoothSocket;->getInputStream", LabelNetwork},
-	{"Landroid/telephony/SmsMessage;->getMessageBody", LabelNetwork | LabelUserInput},
-	{"Landroid/telephony/SmsMessage;->getDisplayMessageBody", LabelNetwork | LabelUserInput},
+	{"Landroid/telephony/SmsMessage;->getMessageBody", LabelNetwork | LabelUserInput | LabelSMS},
+	{"Landroid/telephony/SmsMessage;->getDisplayMessageBody", LabelNetwork | LabelUserInput | LabelSMS},
+	{"Lcom/google/firebase/messaging/RemoteMessage;->getData", LabelNetwork | LabelPushCommand},
+	{"Landroid/view/accessibility/AccessibilityEvent;->getText", LabelAccessibility},
+	{"Landroid/service/notification/StatusBarNotification;->getNotification", LabelNotification},
 	{"Landroid/webkit/WebResourceRequest;->getUrl", LabelNetwork | LabelUserInput},
 
 	// Local storage
@@ -95,6 +98,14 @@ var sourceModels = []sourceModel{
 // Multiple models may share a signature (e.g. sendBroadcast is both a data
 // exposure and an interception sink); sinksFor returns ALL matches.
 var sinkModels = []sinkModel{
+	// Sensitive content and remote commands. Model the value argument, never
+	// the mere presence of an API (commit's IntentSender is a status callback).
+	{"Landroid/telephony/SmsManager;->sendTextMessage", 2, LabelSMS | LabelAccessibility | LabelNotification | LabelPushCommand, "malware_sms_relay", "high", SanitizerNone},
+	{"Landroid/telephony/SmsManager;->sendMultipartTextMessage", 2, LabelSMS | LabelAccessibility | LabelNotification | LabelPushCommand, "malware_sms_relay", "high", SanitizerNone},
+	{"Lokhttp3/OkHttpClient;->newCall", 0, LabelSMS | LabelAccessibility | LabelNotification, "malware_http_exfil", "high", SanitizerNone},
+	{"Lokhttp3/WebSocket;->send", 0, LabelSMS | LabelAccessibility | LabelNotification, "malware_websocket_exfil", "high", SanitizerNone},
+	{"Landroid/telephony/TelephonyManager;->sendUssdRequest", 0, LabelPushCommand | LabelNetwork, "malware_remote_ussd", "high", SanitizerNone},
+	{"Landroid/content/pm/PackageInstaller$Session;->commit", -1, LabelPushCommand | LabelNetwork, "malware_remote_install", "high", SanitizerNone},
 	// SQL injection
 	{"Landroid/database/sqlite/SQLiteDatabase;->rawQuery", 0, LabelUserInput | LabelIntent | LabelNetwork, "sql_injection", "critical", SanitizerSQL},
 	{"Landroid/database/sqlite/SQLiteDatabase;->execSQL", 0, LabelUserInput | LabelIntent | LabelNetwork, "sql_injection", "critical", SanitizerSQL},
@@ -202,12 +213,21 @@ var sanitizerModels = []sanitizerModel{
 }
 
 func sourceFor(signature string) (sourceModel, bool) {
+	// read(byte[]) returns a count, not the file contents. The mutable output
+	// buffer is modeled separately by the backward array-memory analysis.
+	if fileReadBufferSource(signature) {
+		return sourceModel{}, false
+	}
 	for _, model := range sourceModels {
 		if methodMatches(model.method, signature) {
 			return model, true
 		}
 	}
 	return sourceModel{}, false
+}
+
+func fileReadBufferSource(signature string) bool {
+	return signature == "Ljava/io/FileInputStream;->read([B)I" || signature == "Ljava/io/FileInputStream;->read([BII)I"
 }
 
 // Containers do not establish an IPC boundary: an app can fill a Bundle or
@@ -249,7 +269,12 @@ func isIntentPut(signature string) bool {
 
 func isValuePropagator(signature string) bool {
 	for _, prefix := range []string{
+		"Ljava/util/Map;->get", "Ljava/util/List;->get",
+		"Landroid/content/pm/PackageInstaller;->createSession", "Landroid/content/pm/PackageInstaller;->openSession",
+		"Lokhttp3/RequestBody;->create", "Lokhttp3/Request$Builder;->post", "Lokhttp3/Request$Builder;->build",
+		"Lokhttp3/Request$Builder;->method", "Lokhttp3/FormBody$Builder;->add", "Lokhttp3/FormBody$Builder;->build",
 		"Ljava/lang/String;->valueOf", "Ljava/lang/String;->concat",
+		"Lkotlin/text/StringsKt;->trim", "Lkotlin/text/StringsKt__StringsKt;->trim",
 		"Ljava/lang/StringBuilder;->append", "Ljava/lang/StringBuilder;->toString",
 		"Ljava/lang/StringBuffer;->append", "Ljava/lang/StringBuffer;->toString",
 		"Ljava/lang/Object;->toString",

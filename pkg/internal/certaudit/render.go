@@ -13,6 +13,12 @@ func (r *Report) RenderMarkdown() string {
 	b.WriteString(fmt.Sprintf("- **V1 (JAR) Signed**: %v\n", r.V1Signed))
 	b.WriteString(fmt.Sprintf("- **V2 Signed**: %v\n", r.V2Signed))
 	b.WriteString(fmt.Sprintf("- **V3 Signed**: %v\n", r.V3Signed))
+	status := r.SignatureStatus
+	if status == "" {
+		status = "unverified"
+	}
+	b.WriteString(fmt.Sprintf("- **Signature integrity**: %s\n", status))
+	b.WriteString("- **Publisher trust**: unverified (compare the signer fingerprint with a trusted publisher reference)\n")
 	if r.JanusVulnerable {
 		b.WriteString(fmt.Sprintf("- **Janus Vulnerable (CVE-2017-13156)**: %v\n", r.JanusVulnerable))
 	}
@@ -21,6 +27,11 @@ func (r *Report) RenderMarkdown() string {
 	for _, c := range r.Certs {
 		b.WriteString(fmt.Sprintf("## %s\n\n", c.Subject))
 		b.WriteString(fmt.Sprintf("- **Issuer**: %s\n", c.Issuer))
+		publisher := c.PublisherStatus
+		if publisher == "" {
+			publisher = "unverified"
+		}
+		b.WriteString(fmt.Sprintf("- **Publisher**: %s\n", publisher))
 		b.WriteString(fmt.Sprintf("- **Serial**: %s\n", c.SerialNumber))
 		b.WriteString(fmt.Sprintf("- **Valid From**: %s\n", c.ValidFrom))
 		b.WriteString(fmt.Sprintf("- **Valid To**: %s\n", c.ValidTo))
@@ -29,6 +40,12 @@ func (r *Report) RenderMarkdown() string {
 		b.WriteString(fmt.Sprintf("- **Hash Algorithm**: %s\n", c.HashAlgorithm))
 		b.WriteString(fmt.Sprintf("- **SHA256**: %s\n", c.SHA256))
 		b.WriteString(fmt.Sprintf("- **Debug Key**: %v\n", c.IsDebug))
+		if len(c.IdentityObservations) > 0 {
+			b.WriteString("- **Identity observations** (informational):\n")
+			for _, observation := range c.IdentityObservations {
+				b.WriteString(fmt.Sprintf("  - %s\n", observation))
+			}
+		}
 		if len(c.Issues) > 0 {
 			b.WriteString("- **Issues**:\n")
 			for _, is := range c.Issues {

@@ -13,6 +13,10 @@ const (
 	LabelLocation
 	LabelCredential
 	LabelPII
+	LabelSMS
+	LabelPushCommand
+	LabelAccessibility
+	LabelNotification
 )
 
 type Sanitizer uint8
@@ -31,17 +35,22 @@ type Config struct {
 	MaxFindings          int
 	MaxSliceSteps        int // whole-run backward-state budget; <=0 uses default
 	MaxSliceDepth        int // recursion budget; <=0 uses default
-	MaxSliceStepsPerSink int // fairness budget; a single sink cannot consume the entire run
+	MaxSliceStepsPerSink int // hard per-sink attempt budget; a fair first pass uses at most 4096
 	// AppPackage prioritizes the application's own classes when the method
 	// budget truncates the slice set: app code is sliced before libraries.
-	AppPackage string
+	AppPackage      string
+	PriorityClasses map[string]int
+	ExcludedPaths   map[string]bool
 	// ExportedComponents are the dotted names of manifest components with
 	// effective export; entry-point taint labels depend on them.
 	ExportedComponents map[string]struct{}
+	// ManifestComponents distinguishes known-private components from classes
+	// outside the retained manifest scopes (WebView/Binder/helper callbacks).
+	ManifestComponents map[string]struct{}
 }
 
 func DefaultConfig() Config {
-	return Config{MaxMethods: 200000, MaxIterations: 20, MaxFindings: 2000, MaxSliceSteps: 500000, MaxSliceDepth: 48, MaxSliceStepsPerSink: 4096}
+	return Config{MaxMethods: 200000, MaxIterations: 20, MaxFindings: 2000, MaxSliceSteps: 500000, MaxSliceDepth: 48, MaxSliceStepsPerSink: 16384}
 }
 
 type Location struct {

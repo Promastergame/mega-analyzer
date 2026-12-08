@@ -64,24 +64,25 @@ func (e *PermissionRiskEngine) Detect(ctx *FileDetectContext, analysis *types.Fi
 
 	// Labels, comments and arbitrary XML strings are not declarations.
 	sources := manifestPermissionSources(ctx.Content, analysis.Path)
+	currentSources := make(map[string]finding.Evidence, len(sources))
 	e.mu.Lock()
 	for _, source := range sources {
 		perm := strings.ToUpper(strings.TrimPrefix(source.Snippet, "android.permission."))
 		e.foundPermissions[perm] = true
-		e.foundSources[perm] = finding.NewEvidence("permission_declaration", "Manifest declaration", source.Snippet,
+		currentSources[perm] = finding.NewEvidence("permission_declaration", "Manifest declaration", source.Snippet,
 			finding.Location{File: source.File, Line: source.Line})
+		e.foundSources[perm] = currentSources[perm]
 	}
 	e.mu.Unlock()
 
-	// Оцениваем риск
-	e.scorePermissions(analysis)
+	// Inventory getters aggregate the scan, but a declaration profile belongs
+	// to one manifest. Empty resource/nested manifests must not inherit the
+	// outer app's permissions or reuse its source locations.
+	e.scorePermissions(analysis, currentSources)
 }
 
 // scorePermissions оценивает риск найденных разрешений
-func (e *PermissionRiskEngine) scorePermissions(analysis *types.FileAnalysis) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-
+func (e *PermissionRiskEngine) scorePermissions(analysis *types.FileAnalysis, sources map[string]finding.Evidence) {
 	checkedRules := make(map[string]bool)
 
 	for _, rule := range e.rules {
@@ -93,21 +94,37 @@ func (e *PermissionRiskEngine) scorePermissions(analysis *types.FileAnalysis) {
 		// Проверяем, есть ли все разрешения этого правила
 		allPermsPresent := true
 		for _, perm := range rule.Permissions {
-			if !e.foundPermissions[perm] {
+			if _, present := sources[perm]; !present {
 				allPermsPresent = false
 				break
 			}
 		}
 
 		if allPermsPresent {
+			ruleID := "manifest.permission_profile." + rule.ID
+			// A retained manifest can pass through detectors repeatedly.
+			// Keep one profile instead of emitting another copy each time.
+			alreadyPresent := false
+			for _, existing := range analysis.Matches {
+				if existing.Metadata["rule_id"] == ruleID {
+					alreadyPresent = true
+					break
+				}
+			}
+			if alreadyPresent {
+				continue
+			}
 			profile := strings.Join(rule.Permissions, ", ")
 			match := newMatch(types.CategoryManifestInfo, analysis.Path, 0,
 				fmt.Sprintf("Manifest permission profile: %s", profile), profile, false)
 			match.Severity, match.EvidenceType = types.SeverityInfo, "permission_declaration"
-			match.Metadata = map[string]string{"rule_id": "manifest.permission_profile." + rule.ID, "detector": e.Name(), "finding_kind": "inventory"}
+			match.Metadata = map[string]string{"rule_id": ruleID, "detector": e.Name(), "finding_kind": "inventory"}
 			for _, perm := range rule.Permissions {
-				if source, ok := e.foundSources[perm]; ok {
+				if source, ok := sources[perm]; ok {
 					match.Evidence = append(match.Evidence, source)
+					if match.Line == 0 && source.Location.Line > 0 {
+						match.File, match.Line = source.Location.File, source.Location.Line
+					}
 				}
 			}
 			match.Explanation = &finding.Explanation{Status: "observation", Summary: match.Context,

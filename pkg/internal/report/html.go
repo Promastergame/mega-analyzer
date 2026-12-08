@@ -23,10 +23,13 @@ type htmlWriter interface {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 type HTMLReporter struct {
-	result    *types.AnalysisResult
-	mdOpts    MarkdownOptions
-	htmlOpts  HTMLOptions
-	artifacts *ArtifactsView
+	result                  *types.AnalysisResult
+	mdOpts                  MarkdownOptions
+	htmlOpts                HTMLOptions
+	artifacts               *ArtifactsView
+	intelligence            *StaticIntelligenceView
+	reportView              *ReportView
+	intelligenceExportsDone bool
 }
 
 func NewHTMLReporter(result *types.AnalysisResult) *HTMLReporter {
@@ -54,10 +57,40 @@ func (r *HTMLReporter) WithArtifacts(view *ArtifactsView) *HTMLReporter {
 	return r
 }
 
+// WithReportView reuses view data built for the other report formats.
+func (r *HTMLReporter) WithReportView(view *ReportView) *HTMLReporter {
+	r.reportView = view
+	return r
+}
+
+// WithIntelligenceView supplies shared intelligence and indicates that this
+// report set has already written its IOC sidecars.
+func (r *HTMLReporter) WithIntelligenceView(view *StaticIntelligenceView) *HTMLReporter {
+	r.intelligence = view
+	r.intelligenceExportsDone = true
+	return r
+}
+
 func (r *HTMLReporter) Generate(outputDir string) error {
+	if r.result != nil && !r.intelligenceExportsDone {
+		if r.intelligence != nil {
+			if err := WriteIntelligenceExports(r.result, outputDir, r.intelligence); err != nil {
+				return err
+			}
+		} else {
+			v, err := generateIntelligenceExports(r.result, outputDir)
+			if err != nil {
+				return err
+			}
+			r.intelligence = &v
+		}
+	}
 	return writeReportFile(outputDir, "REPORT.html", func(w io.Writer) error {
-		_, err := io.WriteString(w, r.BuildHTML())
-		return err
+		filtered := newResidualEmojiWriter(w)
+		if err := r.GenerateStream(filtered); err != nil {
+			return err
+		}
+		return filtered.Flush()
 	})
 }
 
@@ -77,8 +110,20 @@ func (r *HTMLReporter) GenerateStream(w io.Writer) error {
 	}
 
 	builder := NewViewBuilder(r.result, r.mdOpts)
-	view := builder.BuildHTMLView(r.htmlOpts)
+	view := HTMLReportView{}
+	if r.reportView != nil {
+		view.Report = *r.reportView
+		view.Matches = builder.buildHTMLMatches(normalizeHTMLOptions(r.htmlOpts))
+	} else {
+		view = builder.BuildHTMLView(r.htmlOpts)
+	}
 	view.Report.Artifacts = r.artifacts
+	if r.intelligence != nil {
+		view.Report.Intelligence = *r.intelligence
+	}
+	// Resolve exact source identities before shortening display paths.
+	reviews := r.findingReviews(view.Report.TypedFindings)
+	view = boundedPresentation(view)
 
 	var bw htmlWriter
 	var buffered *bufio.Writer
@@ -90,11 +135,11 @@ func (r *HTMLReporter) GenerateStream(w io.Writer) error {
 	}
 
 	// HTML Head
-	bw.WriteString("<!DOCTYPE html><html lang=\"en\"><head>")
+	fmt.Fprintf(bw, `<!DOCTYPE html><html lang="%s"><head>`, r.mdOpts.Language.code())
 	bw.WriteString("<meta charset=\"utf-8\">")
 	bw.WriteString("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
 	fmt.Fprintf(bw, "<meta name=\"generator\" content=\"APK Analyzer v%s\">", html.EscapeString(view.Report.Meta.EngineVersion))
-	fmt.Fprintf(bw, "<title>APK Analysis Report - %s</title>", html.EscapeString(view.Report.Meta.TargetName))
+	fmt.Fprintf(bw, "<title>%s</title>", html.EscapeString(reportTitlePreview(fmt.Sprintf(r.ui("APK analysis report - %s"), view.Report.Meta.TargetName))))
 	// Inline data-URI favicon: report tabs open from blob origins behind a
 	// sandboxing CSP that blocks every external fetch, so the browser tab
 	// would otherwise show a generic page icon.
@@ -108,7 +153,7 @@ func (r *HTMLReporter) GenerateStream(w io.Writer) error {
 	r.buildSidebar(bw, view)
 
 	// Main Content
-	bw.WriteString("<main class=\"main\">")
+	bw.WriteString(`<main class="main"><button class="mobile-nav" id="mobile-nav" aria-controls="sidebar" aria-expanded="false">` + icon("menu-2") + ` ` + r.ui("Sections") + `</button>`)
 
 	if view.Report.BundleAnalysis != nil && view.Report.BundleAnalysis.Standalone {
 		r.buildBundleOverview(bw, view.Report)
@@ -118,12 +163,15 @@ func (r *HTMLReporter) GenerateStream(w io.Writer) error {
 	} else {
 		r.buildHeroSection(bw, view)
 		r.buildStatsCards(bw, view)
+		r.buildRecoveredComponents(bw, view.Report.RecoveredComponents)
+		r.buildCodeRecovery(bw, view.Report.CodeRecovery, view.Report.TypedFindings)
+		r.buildManifestDeepLinks(bw, view.Report.DeepLinks)
 		r.buildQuickActions(bw)
 
 		// ── NEW SECTIONS ──
-		r.buildComparativeRating(bw, view) // #8
+		r.buildIntelligence(bw, view.Report.Intelligence)
 		r.buildNetworkIndicators(bw, view.Report.NetworkIndicators)
-		r.buildFindingExplanations(bw, view.Report.TypedFindings)
+		r.buildFindingExplanationsWithReviews(bw, view.Report.TypedFindings, reviews)
 		r.buildRiskOverview(bw, view)
 		r.buildFPFilterSection(bw, view) // NEW: FP Filter
 		r.buildHeatmap(bw, view)         // #5
@@ -139,7 +187,6 @@ func (r *HTMLReporter) GenerateStream(w io.Writer) error {
 		r.buildMatchesSection(bw, view) // enhanced with #1, #6, #7
 		r.buildPiracySection(bw, view)
 		r.buildConfidenceChart(bw, view) // #11
-		r.buildRecommendationsSection(bw, view)
 		r.buildEvidenceGraphSection(bw, view)
 		r.buildNcerSection(bw, view)
 		r.buildArtifactsSection(bw)
@@ -185,11 +232,12 @@ func (r *HTMLReporter) GenerateStream(w io.Writer) error {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func (r *HTMLReporter) buildEmptyReport() string {
-	return fmt.Sprintf(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<title>APK Analysis Report</title>
+	return fmt.Sprintf(`<!DOCTYPE html><html lang="%s"><head><meta charset="utf-8">
+<title>`+r.ui("APK analysis report")+`</title>
 <style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#0a1118;color:#dbe9f6}
 .empty{text-align:center;padding:40px}.empty h1{font-size:48px;margin:0 0 16px}.empty p{color:#8ea7be}</style></head>
-<body>%s<div class="empty"><h1>%s</h1><h2>Empty Analysis Result</h2><p>No data available for report generation.</p></div></body></html>`,
+<body>%s<div class="empty"><h1>%s</h1><h2>`+r.ui("No analysis results")+`</h2><p>`+r.ui("No scan data available for this file.")+`</p></div></body></html>`,
+		r.mdOpts.Language.code(),
 		iconSprite,
 		icon("inbox"))
 }

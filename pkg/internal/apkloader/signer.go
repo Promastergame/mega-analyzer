@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	pkcs12 "software.sslmate.com/src/go-pkcs12"
+	"mega-analyzer/pkg/internal/pkcs12"
 )
 
 // SignConfig carries user-supplied signing key material.

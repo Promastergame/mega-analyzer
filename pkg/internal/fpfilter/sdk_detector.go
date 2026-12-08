@@ -33,6 +33,12 @@ func (s *SDKDetector) Detect(match *types.Match, filePath string) *types.SDKInfo
 		idx := strings.Index(normPath, "::L")
 		normPath = "smali/" + normPath[idx+3:]
 	}
+	// Strip embedded-container recovery provenance first: classes inside a
+	// recovered stage live at "assets/<blob> (staged-stream-recovered)#code/
+	// androidx/..." and the SDK prefixes are only visible after the strip.
+	// Without this, the whole recovered androidx/kotlin tree was treated as
+	// app code and nothing was suppressed (observed: Indicators in SDK: 0).
+	normPath = filter.EmbeddedClassificationPath(normPath)
 	// Canonicalize multidex/apktool roots (smali_classesN/, package-relative
 	// smali paths) so known-SDK prefix rules match code from every dex. Without
 	// this, com/google/android/gms/*, com/android/billingclient/* and androidx/*

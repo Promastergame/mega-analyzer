@@ -34,6 +34,9 @@ var htmlStyles string
 //go:embed web/report.js
 var htmlJS string
 
+//go:embed web/media.js
+var mediaJS string
+
 //go:embed web/artifacts.css
 var artifactsCSS string
 

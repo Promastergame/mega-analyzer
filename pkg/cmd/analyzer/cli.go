@@ -103,9 +103,12 @@ type CLIOptions struct {
 	TUISearch    string // initial flag search query
 	JSON         bool
 	NoHTML       bool
-	NoJSON       bool
-	JSONCompact  bool
-	SARIF        bool
+	// NoJSON is accepted for compatibility: analysis.json is not written
+	// unless JSONExport / JSONCompact opt in.
+	NoJSON      bool
+	JSONExport  string // --json-export: compact|app|full ("" = no analysis.json)
+	JSONCompact bool   // --json-compact: shorthand for -json-export=compact
+	SARIF       bool
 
 	// CI exit codes: 0 clean, 1 findings >= FailOn, 2 findings one level
 	// below, 3 error, 4 incomplete analysis. Off by default so existing
@@ -124,6 +127,7 @@ type CLIOptions struct {
 
 	// Report
 	Report      string
+	ReportLang  string
 	CleanOutput bool
 
 	// Post-analysis deterministic evidence explanation.
@@ -429,9 +433,12 @@ type CLIOptions struct {
 	CachePruneDays int  // --cache-prune-days <N> for prune (default: 7)
 
 	// Profiling
-	PprofAddr  string // --pprof <addr> for pprof HTTP server
-	CPUProfile string // --cpu-profile <file> for CPU profiling
-	MemProfile string // --mem-profile <file> for heap profiling
+	PprofAddr    string // --pprof <addr> for pprof HTTP server
+	CPUProfile   string // --cpu-profile <file> for CPU profiling
+	MemProfile   string // --mem-profile <file> for heap profiling
+	DebugProfile bool   // --debug-profile: collect CPU, heap, RSS, goroutine and stage diagnostics
+	GCPercent    int    // --gc-percent / ANALYZER_GC_PERCENT: runtime GC target percent (0 = host-dependent default, see gc_defaults.go)
+	MemLimitMB   int    // --mem-limit-mb / ANALYZER_MEM_LIMIT_MB: soft heap memory limit in MiB (0 = unlimited)
 
 	// Deobfuscation (🆕 v9.0.0)
 	DeobfIterations    int
@@ -476,8 +483,9 @@ type CLIOptions struct {
 	MLExJSON     bool   // dump experimental result as JSON sidecar
 
 	// GNN vulnerability classification (requires omnisec_ml_gnn build tag + Rust cdylib)
-	GNNModelPath string // path to GNN weights JSON (empty = auto-discover ~/.analyzer/models/gnn_weights.json)
-	SkipGNN      bool   // skip optional GNN stage even when auto-discovered weights exist
+	GNNModelPath   string // path to GNN weights JSON (empty = auto-discover ~/.analyzer/models/gnn_weights.json)
+	SkipGNN        bool   // skip optional GNN stage even when auto-discovered weights exist
+	SkipGNNDataset bool   // disable training-example collection while retaining inference
 
 	// ProGuard / R8 deobfuscation mapping
 	ProGuardMap string // path to ProGuard/R8 mapping.txt for name recovery

@@ -6,10 +6,13 @@ import (
 	"debug/macho"
 	"debug/pe"
 	"fmt"
+	"iter"
+	"slices"
 	"strings"
 
 	"mega-analyzer/pkg/internal/crackpoint"
 	"mega-analyzer/pkg/internal/fpfilter"
+	"mega-analyzer/pkg/internal/secrets"
 	"mega-analyzer/pkg/internal/types"
 	llmkeys "mega-analyzer/pkg/ml/llm_but_this_ml_lol"
 )
@@ -68,9 +71,15 @@ func NativeSecretFindings(data []byte, binName string, reveal bool, includeNumer
 	}
 	var out []types.ArtifactFinding
 	seen := make(map[string]bool)
-	for _, occ := range extractStringOccurrences(data, 8) {
-		v := strings.TrimSpace(occ.val)
-		if v == "" || len(v) > 512 || seen[v] {
+	symbolRanges := nativeSymbolStringRanges(data)
+	goBinary := nativeHasGoMetadata(data)
+	for offset, raw := range nativeStringRanges(data, 8) {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || len(trimmed) > 512 {
+			continue
+		}
+		v := string(trimmed)
+		if seen[v] {
 			continue
 		}
 		// llmkeys.Classify has its own hard floor at 12 chars (family/PEM matches
@@ -82,11 +91,27 @@ func NativeSecretFindings(data []byte, binName string, reveal bool, includeNumer
 		if len(v) < 12 {
 			continue
 		}
-		window := secretContextWindow(data, occ.offset, len(occ.val), 48)
+		window := secretContextWindow(data, offset, len(raw), 48)
 		cs := llmkeys.ClassifyContext(v, "", window)
 		// Only surface a known credential family or a high-confidence token —
 		// not the medium-entropy tier.
 		if !cs.IsSecret || (cs.Family == "" && cs.Confidence < 0.8) {
+			continue
+		}
+		if nativeStringOffsetInRanges(offset, symbolRanges) || goBinary && nativeGoSymbolName(v) {
+			// Metadata placement suppresses entropy/context guesses, never a
+			// concrete provider credential. Section names are attacker-controlled.
+			provider, ok := nativeExactProviderCredential(v)
+			if !ok {
+				continue
+			}
+			cs.Family, cs.Confidence = provider.Provider, provider.Confidence
+			cs.Reason = "matches exact provider credential format in binary metadata"
+		}
+		if cs.Family == "" && nativeCredentialMetadata(v) {
+			continue
+		}
+		if cs.Family == "" && isCredentialHeaderName(v) {
 			continue
 		}
 		if fp := fpValidator.Validate(&types.Match{Text: v, Context: window}); !fp.IsReal && strings.Contains(fp.Reason, "placeholder") {
@@ -117,6 +142,36 @@ func NativeSecretFindings(data []byte, binName string, reveal bool, includeNumer
 	return out
 }
 
+func nativeExactProviderCredential(value string) (secrets.ProviderFinding, bool) {
+	for _, finding := range secrets.DetectProviders(value, "") {
+		if finding.Provider != "generic" && finding.Value == value {
+			return finding, true
+		}
+	}
+	return secrets.ProviderFinding{}, false
+}
+
+func isCredentialHeaderName(value string) bool {
+	if !strings.HasPrefix(value, "x-") {
+		return false
+	}
+	parts := strings.Split(value[2:], "-")
+	if len(parts) < 2 {
+		return false
+	}
+	switch parts[len(parts)-1] {
+	case "key", "token", "secret", "authorization":
+	default:
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || strings.IndexFunc(part, func(c rune) bool { return c < 'a' || c > 'z' }) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // maxNumericPinFindings caps the fallback numeric-PIN heuristic so a binary
 // dense with short digit runs (version strings, offsets, build IDs) cannot
 // blow up the report. Mirrors MAX_NUMERIC_FINDINGS in the Rust counterpart.
@@ -139,9 +194,13 @@ const maxNumericPinFindings = 16
 func numericPinFindings(data []byte, binName string, seen map[string]bool, reveal bool) []types.ArtifactFinding {
 	var out []types.ArtifactFinding
 	var skipped int
-	for _, occ := range extractStringOccurrences(data, 4) {
-		v := occ.val
-		if len(v) < 4 || len(v) > 8 || seen[v] || !isAllDigits(v) {
+	isELF := bytes.HasPrefix(data, []byte(elf.ELFMAG))
+	for offset, raw := range nativeStringRanges(data, 4) {
+		if len(raw) > 8 || !isAllDigits(string(raw)) {
+			continue
+		}
+		v := string(raw)
+		if seen[v] {
 			continue
 		}
 		// Three-digit runs are version/build constants, and a run with fewer
@@ -150,19 +209,22 @@ func numericPinFindings(data []byte, binName string, seen map[string]bool, revea
 		if distinctDigits(v) < 3 {
 			continue
 		}
+		window := secretContextWindow(data, offset, len(v), 48)
+		credentialContext := hasContextKeyword(window)
+		if isELF && !credentialContext {
+			continue
+		}
 		seen[v] = true
 		if len(out) >= maxNumericPinFindings {
 			skipped++
 			continue
 		}
-		window := secretContextWindow(data, occ.offset, len(v), 48)
 		// Without a credential keyword this is just a numeric literal: keep it
-		// as inventory instead of a candidate credential. Only corroborated
-		// runs are reported at Medium.
+		// as inventory on other formats. Only corroborated runs are reported at Medium.
 		sev := types.SeverityInfo
 		reason := "Standalone numeric literal, weak PIN/password candidate (no credential context)"
 		stages := []string{"native", "secret", "numeric-pin", "inventory"}
-		if hasContextKeyword(window) {
+		if credentialContext {
 			sev = types.SeverityMedium
 			reason = "Standalone numeric string near a credential-suggestive keyword — likely PIN/password"
 			stages = []string{"native", "secret", "numeric-pin"}
@@ -231,25 +293,35 @@ type strOcc struct {
 // string's starting byte offset.
 func extractStringOccurrences(data []byte, minLen int) []strOcc {
 	var out []strOcc
-	var cur []byte
-	start := 0
-	for i, b := range data {
-		if b >= 0x20 && b < 0x7f {
-			if len(cur) == 0 {
-				start = i
-			}
-			cur = append(cur, b)
-			continue
-		}
-		if len(cur) >= minLen {
-			out = append(out, strOcc{val: string(cur), offset: start})
-		}
-		cur = cur[:0]
-	}
-	if len(cur) >= minLen {
-		out = append(out, strOcc{val: string(cur), offset: start})
+	for offset, raw := range nativeStringRanges(data, minLen) {
+		out = append(out, strOcc{val: string(raw), offset: offset})
 	}
 	return out
+}
+
+// nativeStringRanges yields printable ASCII runs without copying the binary or
+// retaining an occurrence table. The borrowed bytes are valid while data is
+// unchanged; consumers copy only the strings their checks actually need.
+func nativeStringRanges(data []byte, minLen int) iter.Seq2[int, []byte] {
+	return func(yield func(int, []byte) bool) {
+		start, length := 0, 0
+		for i, b := range data {
+			if b >= 0x20 && b < 0x7f {
+				if length == 0 {
+					start = i
+				}
+				length++
+				continue
+			}
+			if length >= minLen && !yield(start, data[start:start+length]) {
+				return
+			}
+			length = 0
+		}
+		if length >= minLen {
+			yield(start, data[start:start+length])
+		}
+	}
 }
 
 // secretContextWindow returns up to windowBytes of raw text on either side of
@@ -293,9 +365,17 @@ func hasContextKeyword(window string) bool {
 // binaries still yield string-based gates like jailbreak markers).
 func nativeSymbolRefs(data []byte, binName string) []crackpoint.SymbolRef {
 	var syms []crackpoint.SymbolRef
+	goBinary := nativeHasGoMetadata(data)
+	var sentryNDK bool
 	add := func(name string, kind crackpoint.SymbolKind) {
 		name = strings.TrimSpace(name)
-		if name == "" {
+		if name == "" || goBinary && nativeGoSymbolName(name) {
+			return
+		}
+		// Sentry crash handlers inspect other processes with ptrace. The
+		// generic symbol remains INFO native inventory, but is not a located
+		// application protection gate or a candidate for neutralisation.
+		if sentryNDK && nativeImportName(name) == "ptrace" {
 			return
 		}
 		syms = append(syms, crackpoint.SymbolRef{Name: name, Kind: kind, Class: binName, Raw: name})
@@ -304,12 +384,14 @@ func nativeSymbolRefs(data []byte, binName string) []crackpoint.SymbolRef {
 	switch {
 	case len(data) >= 4 && bytes.Equal(data[:4], []byte{0x7f, 'E', 'L', 'F'}):
 		if f, err := elf.NewFile(bytes.NewReader(data)); err == nil {
+			dyn, dynErr := f.DynamicSymbols()
+			sentryNDK = dynErr == nil && nativeSentryNDKExports(dyn)
 			if imps, err := f.ImportedSymbols(); err == nil {
 				for _, s := range imps {
 					add(s.Name, crackpoint.SymbolImport)
 				}
 			}
-			if dyn, err := f.DynamicSymbols(); err == nil {
+			if dynErr == nil {
 				for _, s := range dyn {
 					add(s.Name, crackpoint.SymbolExport)
 				}
@@ -341,8 +423,13 @@ func nativeSymbolRefs(data []byte, binName string) []crackpoint.SymbolRef {
 		}
 	}
 
-	for _, s := range extractStrings(data, 5) {
-		if len(s) == 0 || len(s) > 200 {
+	symbolRanges := nativeSymbolStringRanges(data)
+	for offset, raw := range nativeStringRanges(data, 5) {
+		if len(raw) > 200 || nativeStringOffsetInRanges(offset, symbolRanges) {
+			continue
+		}
+		s := string(raw)
+		if strings.HasPrefix(s, "~~D8{") || goBinary && !nativeGoProtectionString(s) {
 			continue
 		}
 		add(s, crackpoint.SymbolString)
@@ -357,15 +444,20 @@ func convertCrackPoints(res *crackpoint.AnalysisResult, file string) []types.Cra
 	}
 	out := make([]types.CrackPoint, 0, len(res.CrackPoints))
 	for _, cp := range res.CrackPoints {
+		confidence, suggestion, patchRisk := cp.Confidence, cp.SuggestedAction, cp.PatchRisk
+		if slices.Contains(cp.Signals, "symbol kind: string") {
+			confidence, suggestion, patchRisk = 0.35, "", ""
+		}
 		out = append(out, types.CrackPoint{
 			Location:   types.SourceLocation{File: file, Method: cp.MethodName},
 			ClassName:  cp.ClassName,
 			Method:     cp.MethodName,
 			Category:   cp.Category,
-			Confidence: cp.Confidence,
+			Confidence: confidence,
 			Impact:     cp.Impact,
-			Suggestion: cp.SuggestedAction,
-			PatchRisk:  cp.PatchRisk,
+			Suggestion: suggestion,
+			PatchRisk:  patchRisk,
+			Evidence:   cp.Signals,
 		})
 	}
 	return out
@@ -393,6 +485,13 @@ func maskNativeSecret(s string) string {
 // crackPointArtifact renders a crack point as a compact artifact finding so it
 // surfaces in reports even when result.CrackPoint is not built.
 func crackPointArtifact(cp types.CrackPoint, stage string) types.ArtifactFinding {
+	if isNativeProtectionString(cp) {
+		return types.ArtifactFinding{
+			Path: cp.Location.File, Severity: types.SeverityInfo, Payload: cp.Method,
+			Reason: fmt.Sprintf("Native protection string [%s]: %s", cp.Category, cp.Method),
+			Stages: []string{stage, "protection_string"},
+		}
+	}
 	return types.ArtifactFinding{
 		Path:     cp.Location.File,
 		Severity: crackPointSeverity(cp.Confidence),
@@ -400,4 +499,8 @@ func crackPointArtifact(cp types.CrackPoint, stage string) types.ArtifactFinding
 			cp.Category, cp.Method, cp.Confidence, cp.Suggestion),
 		Stages: []string{stage, "crackpoint"},
 	}
+}
+
+func isNativeProtectionString(cp types.CrackPoint) bool {
+	return slices.Contains(cp.Evidence, "symbol kind: string")
 }

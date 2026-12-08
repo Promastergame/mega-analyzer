@@ -103,7 +103,19 @@ func ScanHermesContext(ctx context.Context, appDir string) (*BundleScanResult, e
 		if entry.IsDir() {
 			return nil
 		}
-		if isBundleCandidate(entry.Name()) {
+		candidate := isBundleCandidate(entry.Name())
+		// Analysts keep potentially executable WSH samples as .js.txt. Unlike
+		// real JS suffixes, this inert suffix requires matching source content.
+		if !candidate && strings.HasSuffix(strings.ToLower(entry.Name()), ".js.txt") {
+			data, readErr := ReadBundleFile(ctx, path)
+			if readErr != nil {
+				scanErrors = append(scanErrors, readErr)
+				result.Diagnostics = append(result.Diagnostics, readErr.Error())
+				return nil
+			}
+			candidate = IsWSHJScript(data)
+		}
+		if candidate {
 			coverage := BundleFileAnalysis{Path: path, Status: "complete"}
 			findings, err := scanBundleFileContext(ctx, path, appDir, &coverage)
 			if err != nil {
@@ -157,9 +169,13 @@ func ScanHermesContext(ctx context.Context, appDir string) (*BundleScanResult, e
 
 func bundleCoverageFinding(coverage BundleFileAnalysis) types.ArtifactFinding {
 	data, _ := json.Marshal(coverage)
+	stage := "hermes"
+	if coverage.Kind == "wsh_jscript" {
+		stage = "jscript"
+	}
 	return types.ArtifactFinding{
 		Path: coverage.Path, Severity: types.SeverityInfo,
 		Reason:  fmt.Sprintf("[Bundle analysis] %s coverage: %s", coverage.Status, strings.Join(coverage.Diagnostics, "; ")),
-		Payload: string(data), Stages: []string{"hermes", "analysis-coverage"},
+		Payload: string(data), Stages: []string{stage, "analysis-coverage"},
 	}
 }

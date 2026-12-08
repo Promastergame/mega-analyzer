@@ -55,3 +55,33 @@ func TestStandaloneDexReportsMissingManifest(t *testing.T) {
 		t.Fatalf("APK incorrectly marked as bare DEX: %+v", run)
 	}
 }
+
+func TestCoreRunMetadataReportsUnresolvedEmbeddedCode(t *testing.T) {
+	result := &types.AnalysisResult{CodeRecovery: &types.CodeRecoverySummary{Status: "incomplete", UnresolvedSources: 2, Budgeted: 1}}
+	run := coreRunMetadata(&CLIOptions{Target: "shell.apk"}, &config.Config{}, result, nil)
+	if run.Status != "incomplete" || run.StopReason != "embedded_code_unresolved" || len(run.Limitations) != 1 || !strings.Contains(run.Limitations[0], "2 unresolved") {
+		t.Fatalf("embedded recovery blind spot marked complete: %+v", run)
+	}
+	run = coreRunMetadata(&CLIOptions{Target: "shell.apk"}, &config.Config{}, result, context.Canceled)
+	if run.StopReason != "cancelled" || len(run.Limitations) != 1 {
+		t.Fatalf("recovery metadata lost cancellation reason: %+v", run)
+	}
+}
+
+func TestCoreRunMetadataReportsAPKResourceExtractionGaps(t *testing.T) {
+	result := &types.AnalysisResult{Coverage: types.CoverageStats{SkippedAPKResources: 2}}
+	run := coreRunMetadata(&CLIOptions{Target: "example.apk"}, &config.Config{}, result, nil)
+	if run.Status != "incomplete" || run.StopReason != "archive_resources_omitted" || len(run.Limitations) != 1 ||
+		!strings.Contains(run.Limitations[0], "2 APK resource entries") {
+		t.Fatalf("missing APK extraction limitation: %+v", run)
+	}
+}
+
+func TestCoreRunMetadataReportsOtherAPKExtractionGaps(t *testing.T) {
+	result := &types.AnalysisResult{Coverage: types.CoverageStats{SkippedAPKEntries: 3}}
+	run := coreRunMetadata(&CLIOptions{Target: "example.apk"}, &config.Config{}, result, nil)
+	if run.Status != "incomplete" || run.StopReason != "archive_entries_omitted" || len(run.Limitations) != 1 ||
+		!strings.Contains(run.Limitations[0], "3 non-resource APK entries") {
+		t.Fatalf("missing non-resource archive limitation: %+v", run)
+	}
+}

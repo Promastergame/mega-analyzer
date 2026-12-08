@@ -91,6 +91,8 @@ var resourceIDExtended = map[uint32]string{
 	0x010102bf: "fontStyle",
 
 	// Network
+	0x01010527: "networkSecurityConfig",
+	0x010104ec: "usesCleartextTraffic",
 	0x01010578: "networkSecurityConfig",
 	0x01010579: "usesCleartextTraffic",
 	0x0101057b: "appCategory",

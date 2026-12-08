@@ -3,6 +3,8 @@ package dataflow
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +52,31 @@ func TestEntryPoint_ServiceStartIntentRedirection(t *testing.T) {
 	result := program.Analyze(context.Background())
 	if !hasCategory(result, "intent_redirection") {
 		t.Fatalf("expected intent_redirection from onStartCommand, got %v", findingCategories(result))
+	}
+}
+
+func TestEntryPoint_ManifestExportControlsExternalIntentTaint(t *testing.T) {
+	program := NewProgram(DefaultConfig())
+	addMethod(program, "Lapp/PrivateHelper;", "onNewIntent", "Landroid/content/Intent;", "V", false,
+		".method public onNewIntent(Landroid/content/Intent;)V",
+		"invoke-virtual {p0, p1}, Landroid/content/Context;->startActivity(Landroid/content/Intent;)V",
+		"return-void", ".end method")
+	addMethod(program, "Lapp/ExportedActivity;", "onNewIntent", "Landroid/content/Intent;", "V", false,
+		".method public onNewIntent(Landroid/content/Intent;)V",
+		"invoke-virtual {p0, p1}, Landroid/content/Context;->startActivity(Landroid/content/Intent;)V",
+		"return-void", ".end method")
+	program.SetExportedComponents(map[string]struct{}{"app.ExportedActivity": {}})
+
+	result := program.Analyze(context.Background())
+	for _, flow := range result.Findings {
+		if flow.Category == "intent_redirection" && strings.Contains(flow.Source, "PrivateHelper") {
+			t.Fatalf("non-exported helper was treated as an external IPC source: %+v", flow)
+		}
+	}
+	if !slices.ContainsFunc(result.Findings, func(flow Finding) bool {
+		return flow.Category == "intent_redirection" && strings.Contains(flow.Source, "ExportedActivity")
+	}) {
+		t.Fatalf("exported activity lost its external Intent source: %+v", result.Findings)
 	}
 }
 

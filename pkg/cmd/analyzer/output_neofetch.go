@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,10 +25,10 @@ import (
 // so the card costs one pass over a few dozen map entries at the end of a run.
 
 const (
-	neofetchBarWidth  = 16
+	neofetchBarWidth  = 20
 	neofetchMaxRows   = 10
 	neofetchLabelW    = 12
-	neofetchModuleW   = 14
+	neofetchModuleW   = 22
 	neofetchMinCols   = 78 // below this the logo column is dropped
 	neofetchLogoInset = 2
 )
@@ -63,11 +64,13 @@ func (o *Output) PrintSystemCard(result *types.AnalysisResult, duration time.Dur
 	pad := strings.Repeat(" ", edge)
 
 	info := o.systemCardInfo(result, duration)
-	modules := o.systemCardModules(result)
-	if len(modules) > 0 {
+	summary := o.systemCardSummary(result)
+	if len(result.MatchesByCategory) > 0 && len(summary) > 0 {
 		info = append(info, "", fmt.Sprintf("%s%sMODULES%s", t.Bold, t.Accent, t.Reset))
-		info = append(info, modules...)
+	} else if len(summary) > 0 {
+		info = append(info, "")
 	}
+	info = append(info, summary...)
 	// NO_COLOR / dumb terminals get no palette row rather than a blank one.
 	if palette := o.systemCardPalette(); palette != "" {
 		info = append(info, "", palette)
@@ -75,9 +78,20 @@ func (o *Output) PrintSystemCard(result *types.AnalysisResult, duration time.Dur
 
 	o.fprintln()
 
-	// Narrow terminals get the same content without the logo column instead of
-	// a wrapped, misaligned card.
-	if o.uiWidth() < neofetchMinCols {
+	logoW, infoW := 0, 0
+	for _, line := range neofetchLogo {
+		if w := visibleLen(line); w > logoW {
+			logoW = w
+		}
+	}
+	for _, line := range info {
+		if w := visibleLen(line); w > infoW {
+			infoW = w
+		}
+	}
+	// Allow for the actual content width: long module labels and the score
+	// footer need more room than the key/value rows above them.
+	if o.uiWidth() < neofetchMinCols || logoW+neofetchLogoInset+infoW > o.uiWidth() {
 		for _, line := range info {
 			o.fprintln(strings.TrimRight(pad+line, " "))
 		}
@@ -85,12 +99,6 @@ func (o *Output) PrintSystemCard(result *types.AnalysisResult, duration time.Dur
 		return
 	}
 
-	logoW := 0
-	for _, line := range neofetchLogo {
-		if w := visibleLen(line); w > logoW {
-			logoW = w
-		}
-	}
 	gap := strings.Repeat(" ", neofetchLogoInset)
 	blank := strings.Repeat(" ", logoW)
 
@@ -110,15 +118,15 @@ func (o *Output) PrintSystemCard(result *types.AnalysisResult, duration time.Dur
 		o.fprintln(strings.TrimRight(pad+left+gap+right, " "))
 	}
 	o.fprintln()
-	o.printGauge(result)
+	if profile := report.SuspicionScore(result).Profile; profile == nil || profile.Scores == nil {
+		o.printGauge(result)
+	}
 	o.fprintln()
 }
 
 // systemCardInfo builds the aligned key/value column.
 func (o *Output) systemCardInfo(result *types.AnalysisResult, duration time.Duration) []string {
 	t := o.theme
-	risk := o.calculateRiskLevel(result)
-	score := o.riskScore(result)
 
 	target := result.AppPackage
 	if target == "" {
@@ -155,13 +163,40 @@ func (o *Output) systemCardInfo(result *types.AnalysisResult, duration time.Dura
 	if n := len(result.GNNFindings); n > 0 {
 		lines = append(lines, row("GNN findings", num(n, t.Purple)))
 	}
+	if profile := report.SuspicionScore(result).Profile; profile != nil && profile.Scores != nil {
+		return lines
+	}
+	risk := o.calculateRiskLevel(result)
+	score := o.riskScore(result)
 	lines = append(lines, row("Risk", fmt.Sprintf("%s%s%s %s %s%d/100%s",
 		risk.color+t.Bold, risk.label, t.Reset,
 		t.ProgressBar(score, 100, neofetchBarWidth), t.Muted, score, t.Reset)))
 	return lines
 }
 
-// systemCardModules renders "Piracy 900 ████░░░░ 84%" rows, biggest first.
+// systemCardSummary keeps the module chart and domain score footer together
+// in both the system card and the legacy results view.
+func (o *Output) systemCardSummary(result *types.AnalysisResult) []string {
+	lines := o.systemCardModules(result)
+	profile := report.SuspicionScore(result).Profile
+	if profile == nil || profile.Scores == nil {
+		return lines
+	}
+	t := o.theme
+	scores := profile.Scores
+	footer := fmt.Sprintf("Vulnerabilities  %d/100 %s   Malware  %d/100 %s",
+		scores.Vulnerabilities, t.ProgressBar(scores.Vulnerabilities, 100, 10),
+		scores.Malware, t.ProgressBar(scores.Malware, 100, 10))
+	width := visibleLen(footer)
+	for _, line := range lines {
+		if w := visibleLen(line); w > width {
+			width = w
+		}
+	}
+	return append(lines, t.Edge+strings.Repeat("─", width)+t.Reset, footer)
+}
+
+// systemCardModules renders "Piracy 900 ████···· 84%" rows, biggest first.
 func (o *Output) systemCardModules(result *types.AnalysisResult) []string {
 	if len(result.MatchesByCategory) == 0 {
 		return nil
@@ -213,8 +248,34 @@ func (o *Output) systemCardModules(result *types.AnalysisResult) []string {
 		rows = append(rows[:neofetchMaxRows-1], rest)
 	}
 
-	out := make([]string, 0, len(rows))
+	labelW, countW, detailW := neofetchModuleW, 3, 4
 	for _, r := range rows {
+		if w := visibleLen(r.name); w > labelW {
+			labelW = w
+		}
+		if w := len(strconv.Itoa(r.total)); w > countW {
+			countW = w
+		}
+	}
+	// Repeated references to a piracy domain are shown as unique sites rather
+	// than a percentage of independent signals; reserve room for that detail.
+	details := make([]string, len(rows))
+	for i, r := range rows {
+		details[i] = sharePercent(r.total, total)
+		if r.name == types.GroupPiracy && result.Piracy != nil && len(result.Piracy.Sites) > 0 {
+			sites := "sites"
+			if len(result.Piracy.Sites) == 1 {
+				sites = "site"
+			}
+			details[i] = fmt.Sprintf("%d %s", len(result.Piracy.Sites), sites)
+		}
+		if w := visibleLen(details[i]); w > detailW {
+			detailW = w
+		}
+	}
+
+	out := make([]string, 0, len(rows))
+	for i, r := range rows {
 		color := t.Info
 		switch {
 		case r.critical > 0 && r.critical*2 >= r.total:
@@ -222,25 +283,11 @@ func (o *Output) systemCardModules(result *types.AnalysisResult) []string {
 		case r.critical > 0:
 			color = t.Yellow
 		}
-		// A site-reference detector can legitimately find the same domain in
-		// hundreds of obfuscated classes.  Showing its raw-match share as the
-		// Piracy percentage makes one repeated URL look like dozens of
-		// independent piracy signals.  Keep the raw count for traceability, but
-		// report the deduplicated site evidence in the compact card.
-		detail := sharePercent(r.total, total)
-		if r.name == types.GroupPiracy && result.Piracy != nil && len(result.Piracy.Sites) > 0 {
-			sites := "sites"
-			if len(result.Piracy.Sites) == 1 {
-				sites = "site"
-			}
-			detail = fmt.Sprintf("%d %s", len(result.Piracy.Sites), sites)
-		}
-
-		out = append(out, fmt.Sprintf("%s%s%s %s %s %s%s%s",
-			color, padRight(r.name, neofetchModuleW), t.Reset,
-			padLeftPlain(fmt.Sprintf("%d", r.total), 5),
+		out = append(out, fmt.Sprintf("%s%s%s  %s  %s  %s%s%s",
+			color, padRight(r.name, labelW), t.Reset,
+			padLeftPlain(strconv.Itoa(r.total), countW),
 			neofetchBar(t, r.total, maxCount, neofetchBarWidth, color),
-			t.Muted, padLeftPlain(detail, 6), t.Reset))
+			t.Muted, padLeftPlain(details[i], detailW), t.Reset))
 	}
 	return out
 }
@@ -272,22 +319,25 @@ func (o *Output) systemCardPalette() string {
 	return b.String()
 }
 
-// neofetchBar draws a proportional bar; count is clamped into [0, maxCount].
+// neofetchBar draws eighth-cell proportions, with a visible mark for every
+// nonzero count. The remaining cells use dots to keep the rows easy to read.
 func neofetchBar(t Theme, count, maxCount, width int, color string) string {
 	if width <= 0 {
 		return ""
 	}
-	filled := 0
+	units := 0
 	if maxCount > 0 && count > 0 {
-		filled = count * width / maxCount
-		if filled < 1 {
-			filled = 1
-		}
-		if filled > width {
-			filled = width
+		if count >= maxCount {
+			units = width * 8
+		} else {
+			units = count * width * 8 / maxCount
+			if units < 1 {
+				units = 1
+			}
 		}
 	}
-	empty := t.Edge
+	filled, fraction := units/8, units%8
+	empty := t.Muted
 	if empty == "" {
 		empty = t.Gray
 	}
@@ -296,6 +346,10 @@ func neofetchBar(t Theme, count, maxCount, width int, color string) string {
 		b.WriteString(color)
 	}
 	b.WriteString(strings.Repeat("█", filled))
+	if fraction > 0 {
+		b.WriteRune([]rune(" ▏▎▍▌▋▊▉")[fraction])
+		filled++
+	}
 	if color != "" {
 		b.WriteString(t.Reset)
 	}
@@ -303,7 +357,7 @@ func neofetchBar(t Theme, count, maxCount, width int, color string) string {
 		if empty != "" {
 			b.WriteString(empty)
 		}
-		b.WriteString(strings.Repeat("░", rest))
+		b.WriteString(strings.Repeat("·", rest))
 		if empty != "" {
 			b.WriteString(t.Reset)
 		}

@@ -42,14 +42,26 @@ type Rule struct {
 	Manual     bool       `json:"manual,omitempty"`   // rule requires manual review
 }
 
+// Location identifies the source evidence for a matched control.
+type Location struct {
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Class     string `json:"class,omitempty"`
+	Method    string `json:"method,omitempty"`
+	Snippet   string `json:"snippet,omitempty"`
+	IsLibrary bool   `json:"is_library,omitempty"`
+}
+
 // Match represents a rule evaluation result.
 type Match struct {
-	RuleID   string `json:"rule_id"`
-	Message  string `json:"message"`
-	Type     string `json:"type"`
-	Matched  bool   `json:"matched"`
-	Status   string `json:"status"` // passed | failed | manual_review
-	Evidence string `json:"evidence,omitempty"`
+	Locations []Location `json:"locations,omitempty"`
+	Weight    int        `json:"severity_weight,omitempty"`
+	RuleID    string     `json:"rule_id"`
+	Message   string     `json:"message"`
+	Type      string     `json:"type"`
+	Matched   bool       `json:"matched"`
+	Status    string     `json:"status"` // passed | failed | manual_review
+	Evidence  string     `json:"evidence,omitempty"`
 }
 
 // Report holds the NIAP compliance scan result.
@@ -60,6 +72,7 @@ type Report struct {
 	Passed           int     `json:"passed"`
 	Failed           int     `json:"failed"`
 	ManualReview     int     `json:"manual_review"`
+	SDKFilesSkipped  int     `json:"sdk_files_skipped,omitempty"`
 	CodeFilesScanned int     `json:"code_files_scanned"`
 	CodeFilesSkipped int     `json:"code_files_skipped"`
 	UnsupportedCode  int     `json:"unsupported_code"`

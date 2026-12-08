@@ -196,8 +196,10 @@ func VerifyStructure(ruleID, value string) Verification {
 		return Verification{}
 
 	case ruleID == "secret/private-key":
-		// A PEM marker is self-verifying by definition.
-		return Verification{Verified: true, Detail: "PEM private key block"}
+		if len(PrivateKeyBlocks(value, 1)) != 0 {
+			return Verification{Verified: true, Detail: "PEM private-key envelope with decodable material; key semantics not validated"}
+		}
+		return Verification{Detail: "PEM delimiter without a complete private-key body"}
 
 	case ruleID == "secret/github-token" || ruleID == "secret/npm-token":
 		// GitHub classic and npm tokens embed a CRC32 checksum. Validating it

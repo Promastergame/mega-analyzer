@@ -28,6 +28,7 @@ func (a *App) runInsightModules(result *types.AnalysisResult, targetDir, outputD
 			a.output.Warning("JNI Boundary Analyzer failed: %v", err)
 		} else {
 			jniReport = report
+			report.Target = sidecarTarget(targetDir, a.originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(insightDir, "jni_bridge.json"), report)
 			_ = insights.WriteText(filepath.Join(insightDir, "JNI_BRIDGE.md"), insights.RenderJNIMarkdown(report))
 			appendInsightFindings(result, "JNI Bridge", "insights/JNI_BRIDGE.md", report.Findings)
@@ -41,6 +42,7 @@ func (a *App) runInsightModules(result *types.AnalysisResult, targetDir, outputD
 			a.output.Warning("Privacy Analyzer failed: %v", err)
 		} else {
 			privacyReport = report
+			report.Target = sidecarTarget(targetDir, a.originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(insightDir, "privacy.json"), report)
 			_ = insights.WriteText(filepath.Join(insightDir, "PRIVACY.md"), insights.RenderPrivacyMarkdown(report))
 			appendInsightFindings(result, "Privacy", "insights/PRIVACY.md", report.Findings)
@@ -50,15 +52,24 @@ func (a *App) runInsightModules(result *types.AnalysisResult, targetDir, outputD
 
 	if a.opts.EnableGraphExplorer {
 		graph := insights.BuildGraph(targetDir, jniReport, privacyReport)
+		graph.Target = sidecarTarget(targetDir, a.originalAPKPath, result.AppPackage)
 		_ = insights.WriteJSON(filepath.Join(insightDir, "graph_explorer.json"), graph)
 		_ = insights.WriteText(filepath.Join(insightDir, "GRAPH_EXPLORER.html"), insights.RenderGraphHTML(graph))
+		reason := fmt.Sprintf("Interactive graph generated: %d nodes, %d edges", graph.Summary.Nodes, graph.Summary.Edges)
+		if graph.Status == "skipped" {
+			reason = "Graph Explorer skipped: " + graph.SkipReason
+		}
 		result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
 			Path:     "insights/GRAPH_EXPLORER.html",
 			Severity: types.SeverityInfo,
-			Reason:   fmt.Sprintf("Interactive graph generated: %d nodes, %d edges", graph.Summary.Nodes, graph.Summary.Edges),
+			Reason:   reason,
 			Stages:   []string{"module: graph_explorer", "sidecar: insights/GRAPH_EXPLORER.html"},
 		})
-		a.output.Success("Graph Explorer: %d nodes, %d edges", graph.Summary.Nodes, graph.Summary.Edges)
+		if graph.Status == "skipped" {
+			a.output.Info("Graph Explorer skipped: %s", graph.SkipReason)
+		} else {
+			a.output.Success("Graph Explorer: %d nodes, %d edges", graph.Summary.Nodes, graph.Summary.Edges)
+		}
 	}
 }
 
@@ -98,6 +109,7 @@ func (a *App) handleFirmware() error {
 	if err != nil {
 		return fmt.Errorf("firmware analysis failed: %w", err)
 	}
+	report.Target = sidecarTarget(a.opts.Target, "", "")
 	if err := insights.WriteJSON(filepath.Join(dir, "firmware.json"), report); err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 
 	"mega-analyzer/pkg/internal/apkloader"
 	"mega-analyzer/pkg/internal/config"
+	"mega-analyzer/pkg/internal/crackpoint"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -89,8 +90,16 @@ func TestDeobfuscationStageReachesDexLiftedClasses(t *testing.T) {
 	if !found {
 		t.Errorf("recovered %q, want %q among them", fa.RecoveredStrings, hidden)
 	}
-	if len(fa.MethodCFGs) != len(fa.SmaliClass.Methods) || fa.MethodCFGs[0] == nil {
-		t.Fatalf("deobfuscation did not retain the per-method CFG cache: %#v", fa.MethodCFGs)
+	// The scan stage must not pin per-method graphs for the rest of the run:
+	// on packed apps that cache held ~1 GB live. Crack-point discovery and the
+	// GNN pass rebuild a graph from the method body when the slot is empty.
+	if len(fa.MethodCFGs) != 0 {
+		t.Fatalf("deobfuscation retained %d per-method graphs: %#v", len(fa.MethodCFGs), fa.MethodCFGs)
+	}
+	timings := &InternalTimings{}
+	analyzeCrackPoints(crackpoint.NewFinder(), fa, fa.SmaliClass.Name, nil, timings)
+	if built := timings.CFGBuild.snapshot().calls; built != int64(len(fa.SmaliClass.Methods)) {
+		t.Fatalf("crack-point discovery built %d graph(s) without the CFG cache, want %d", built, len(fa.SmaliClass.Methods))
 	}
 }
 

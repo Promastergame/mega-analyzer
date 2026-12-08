@@ -135,19 +135,43 @@ func validateWorkspaceScanFlags(args []string) ([]string, error) {
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		key := args[i]
+		// The UI sends "-flag=false" for default-on switches it wants disabled;
+		// an unchecked checkbox sends nothing, and the analyzer CLI enables
+		// those modules by default.
+		inlineValue := ""
+		if idx := strings.IndexByte(key, '='); idx >= 0 {
+			inlineValue = key[idx+1:]
+			key = key[:idx]
+		}
 		if seen[key] {
 			return nil, fmt.Errorf("duplicate scan option %s", key)
 		}
 		seen[key] = true
 		if switches[key] {
-			out = append(out, key)
+			if inlineValue != "" && inlineValue != "true" && inlineValue != "false" {
+				return nil, fmt.Errorf("invalid value for %s", key)
+			}
+			if inlineValue != "" {
+				out = append(out, key+"="+inlineValue)
+			} else {
+				out = append(out, key)
+			}
 			continue
 		}
-		if !values[key] || i+1 >= len(args) {
+		if !values[key] {
 			return nil, fmt.Errorf("unsupported web scan option %s", key)
 		}
-		i++
-		value := args[i]
+		var value string
+		if inlineValue != "" {
+			// "-profile=balanced" inline form: the value came with the flag.
+			value = inlineValue
+		} else {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("unsupported web scan option %s", key)
+			}
+			i++
+			value = args[i]
+		}
 		if len(value) > 64 || !isSafeArg(value) {
 			return nil, fmt.Errorf("invalid value for %s", key)
 		}

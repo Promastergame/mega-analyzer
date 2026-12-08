@@ -1,7 +1,9 @@
 package nsc
 
 import (
+	"bytes"
 	"encoding/xml"
+	"io"
 	"strings"
 )
 
@@ -53,6 +55,10 @@ type rawPin struct {
 // Returns an error only when the XML is fundamentally malformed.
 // Missing / partial fields are tolerated and surfaced via Issues.
 func parse(target, source string, data []byte) (*Report, error) {
+	data, err := unqualifiedPolicyXML(data)
+	if err != nil {
+		return nil, err
+	}
 	var raw rawConfig
 	if err := xml.Unmarshal(data, &raw); err != nil {
 		return nil, err
@@ -126,6 +132,46 @@ func parse(target, source string, data []byte) (*Report, error) {
 		r.Domains = append(r.Domains, dom)
 	}
 	return r, nil
+}
+
+// Android NSC tags and attributes have no XML namespace. encoding/xml's
+// struct decoder otherwise matches local names even for foreign namespaces,
+// allowing x:src="system" to overwrite the real src="user" attribute.
+func unqualifiedPolicyXML(data []byte) ([]byte, error) {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	var out bytes.Buffer
+	e := xml.NewEncoder(&out)
+	for {
+		token, err := d.Token()
+		if err == io.EOF {
+			if err := e.Flush(); err != nil {
+				return nil, err
+			}
+			return out.Bytes(), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			if start.Name.Space != "" {
+				if err := d.Skip(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			attrs := start.Attr[:0]
+			for _, attr := range start.Attr {
+				if attr.Name.Space == "" && attr.Name.Local != "xmlns" {
+					attrs = append(attrs, attr)
+				}
+			}
+			start.Attr = attrs
+			token = start
+		}
+		if err := e.EncodeToken(token); err != nil {
+			return nil, err
+		}
+	}
 }
 
 type trustFlags struct {

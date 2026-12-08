@@ -161,8 +161,34 @@ func TestAnalyzeAPK(t *testing.T) {
 			hasLongValidityIssue = true
 		}
 	}
-	if !hasLongValidityIssue {
-		t.Error("Expected 'Very long validity' issue in certificate")
+	if hasLongValidityIssue {
+		t.Error("Long-lived Android release keys must not produce a validity warning")
+	}
+	if !c.SelfSigned || c.PublisherStatus != "self-signed / unverified" {
+		t.Errorf("self-signed identity must remain unverified: %+v", c)
+	}
+	if report.SignatureStatus != "unverified" {
+		t.Errorf("extracting a v1 certificate must not verify APK integrity: %q", report.SignatureStatus)
+	}
+}
+
+func TestAndroidReleaseKeyLifetimeDoesNotCreateRisk(t *testing.T) {
+	now := time.Now()
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(42), Subject: pkix.Name{CommonName: "Tuxewota Hewujo"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(58, 0, 0), SignatureAlgorithm: x509.SHA256WithRSA,
+	}
+	info := certToInfo(cert)
+	if len(info.Issues) != 0 || scoreReport(&Report{V2Signed: true, Certs: []CertInfo{*info}}) != 0 {
+		t.Fatalf("long-lived release key created risk: %+v", info)
+	}
+	if len(info.IdentityObservations) != 2 || info.PublisherStatus != "unverified" {
+		t.Fatalf("missing observed identity context: %+v", info)
+	}
+	cert.NotAfter = now.Add(-time.Hour)
+	info = certToInfo(cert)
+	if !info.Expired || len(info.Issues) == 0 {
+		t.Fatalf("expired control lost its warning: %+v", info)
 	}
 }
 

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/rating"
 	"mega-analyzer/pkg/internal/types"
 )
@@ -20,8 +22,9 @@ import (
 // ═══════════════════════════════════════════════════════════════════════════════
 
 type ViewBuilder struct {
-	result *types.AnalysisResult
-	opts   MarkdownOptions
+	result        *types.AnalysisResult
+	opts          MarkdownOptions
+	prioritySites map[string]bool
 }
 
 func NewViewBuilder(result *types.AnalysisResult, opts MarkdownOptions) *ViewBuilder {
@@ -29,31 +32,102 @@ func NewViewBuilder(result *types.AnalysisResult, opts MarkdownOptions) *ViewBui
 }
 
 func (b *ViewBuilder) Build() ReportView {
-	return ReportView{
+	view := ReportView{
 		BundleAnalysis: b.result.BundleAnalysis, StaticOutputs: b.result.StaticOutputs,
-		Meta:              b.buildMeta(),
-		Summary:           b.buildSummary(),
-		Stats:             b.buildStats(),
-		Detections:        b.buildDetections(),
-		Hotspots:          b.buildHotspots(),
-		HotspotDetails:    b.buildHotspotDetails(),
-		RiskSummary:       b.buildRiskSummary(),
-		Suspicion:         SuspicionScore(b.result),
-		Recommendations:   b.buildRecommendations(),
-		RuleFindings:      b.buildRuleFindings(),
-		BankingThreats:    b.buildBankingThreats(),
-		TypedFindings:     b.buildTypedFindings(),
-		NetworkIndicators: b.buildNetworkIndicators(),
+		CodeRecovery:        b.result.CodeRecovery,
+		Meta:                b.buildMeta(),
+		Summary:             b.buildSummary(),
+		Stats:               b.buildStats(),
+		Detections:          b.buildDetections(),
+		Hotspots:            b.buildHotspots(),
+		HotspotDetails:      b.buildHotspotDetails(),
+		RiskSummary:         b.buildRiskSummary(),
+		Suspicion:           SuspicionScore(b.result),
+		Recommendations:     b.buildRecommendations(),
+		RuleFindings:        b.buildRuleFindings(),
+		BankingThreats:      b.buildBankingThreats(),
+		TypedFindings:       b.buildTypedFindings(),
+		RecoveredComponents: b.buildRecoveredComponents(),
+		DeepLinks:           buildManifestDeepLinks(b.result),
+		NetworkIndicators:   b.buildNetworkIndicators(),
 
 		// 🆕 v9.0.0 Elite Research Views
 		Deobfuscation:      b.buildDeobfuscation(),
 		CrackPoints:        b.buildCrackPoints(),
 		Anomalies:          b.buildAnomalies(),
 		ArtifactFindings:   b.buildArtifactFindings(),
+		EngineFindings:     b.buildEngineFindings(),
 		MachineCodeReports: b.buildMachineCodeReports(),
 		MediaReports:       b.buildMediaReports(), // NEW: Media Forensics
 		NcerResult:         b.result.NcerResult,
 		EvidenceGraph:      b.result.EvidenceGraph,
+	}
+	view.PlainBrief = buildPlainBrief(view, b.opts.Language)
+	view.Intelligence = buildStaticIntelligence(b.result, view.NetworkIndicators)
+	return view
+}
+
+// buildEngineFindings curates the analyzer's own headline detections — the
+// findings unique to this engine (encrypted dropper chain, anti-analysis
+// archive layout, strings hidden in fill-array-data payloads, source-to-sink
+// data-flow) — so a side-by-side comparison with MobSF-derived sidecars shows
+// both toolkits' contributions in one place.
+func (b *ViewBuilder) buildEngineFindings() []ArtifactFindingView {
+	if b.result == nil {
+		return nil
+	}
+	severityRank := map[string]int{"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
+	cardSeverity := map[string]string{}
+	reasons := map[string][]string{}
+	order := []string{}
+	addCard := func(path, severity, reason string) {
+		if _, seen := reasons[path]; !seen {
+			order = append(order, path)
+		}
+		if len(reasons[path]) < 3 && !slices.Contains(reasons[path], reason) {
+			reasons[path] = append(reasons[path], reason)
+		}
+		if severityRank[cardSeverity[path]] < severityRank[severity] {
+			cardSeverity[path] = severity
+		}
+	}
+	for i := range b.result.Findings {
+		f := &b.result.Findings[i]
+		switch {
+		case f.RuleID == "android.profile.encrypted_asset_installer":
+			addCard("engine/encrypted-dropper-chain", f.Severity, f.Title)
+		case f.RuleID == "android.archive.extraction_anomalies":
+			addCard("engine/archive-anti-analysis", f.Severity, f.Title)
+		case strings.Contains(f.Title, "fill-array-data payload"):
+			addCard("engine/hidden-array-strings", f.Severity, f.Title)
+		}
+	}
+	views := make([]ArtifactFindingView, 0, len(order))
+	for _, path := range order {
+		severity := cardSeverity[path]
+		if severity == "" {
+			severity = "info"
+		}
+		views = append(views, ArtifactFindingView{
+			Path:     path,
+			Severity: severity,
+			Reason:   strings.Join(reasons[path], "; "),
+			Stages:   []string{engineStageLabel(path)},
+		})
+	}
+	return views
+}
+
+func engineStageLabel(path string) string {
+	switch path {
+	case "engine/encrypted-dropper-chain":
+		return "engine: dropper chain (asset → AES → PackageInstaller)"
+	case "engine/archive-anti-analysis":
+		return "engine: anti-analysis ZIP layout (resources.arsc overlap)"
+	case "engine/hidden-array-strings":
+		return "engine: strings hidden in fill-array-data (UTF-16 payload)"
+	default:
+		return "engine: static source→sink data-flow"
 	}
 }
 
@@ -122,8 +196,7 @@ outer:
 			continue
 		}
 
-		matches := make([]types.Match, len(analysis.Matches))
-		copy(matches, analysis.Matches)
+		matches := displayNetworkMatches(analysis)
 		sort.Slice(matches, func(i, j int) bool {
 			if matches[i].Line != matches[j].Line {
 				return matches[i].Line < matches[j].Line
@@ -148,7 +221,7 @@ outer:
 
 			before, matched, after := b.buildContextLines(lines, m, matchLine, opts.ContextLinesBefore, opts.ContextLinesAfter)
 
-			info := types.GetCategoryInfo(m.Category)
+			info := types.GetCategoryInfo(reportMatchCategory(m))
 			matchID++
 			views = append(views, HTMLMatchView{
 				DetectionItem: DetectionItem{
@@ -157,9 +230,9 @@ outer:
 					Pattern:  firstNonEmpty(m.Pattern, m.Text),
 					File:     normalizePath(fileRef),
 					Line:     matched.Number,
-					Critical: m.IsCritical,
+					Critical: b.isPriorityMatch(m, path),
 				},
-				CategoryKey:   string(m.Category),
+				CategoryKey:   string(reportMatchCategory(m)),
 				Group:         info.Group,
 				MatchID:       fmt.Sprintf("match-%d", matchID),
 				SnippetBefore: before,
@@ -350,14 +423,13 @@ func (b *ViewBuilder) buildMeta() MetaView {
 			targetName = name
 		}
 	}
-	// Coverage/limitation text is intentionally not rendered in the
-	// human-facing reports anymore: the banner had no styling of its own
-	// (white strip on the dark theme) and repeated the data-flow budget
-	// notice twice. Run status and limitations remain available in
-	// analysis.json for tooling.
 	artifactSHA := ""
+	var signing *types.APKSigningInfo
+	var reputation []types.HashReputation
 	if b.result.Run != nil {
 		artifactSHA = b.result.Run.ArtifactSHA256
+		signing = b.result.Run.APKSigning
+		reputation = b.result.Run.HashReputation
 	}
 	return MetaView{
 		EngineVersion:  b.opts.EngineVersion,
@@ -369,6 +441,8 @@ func (b *ViewBuilder) buildMeta() MetaView {
 		TargetName:     targetName,
 		AppPackage:     b.result.AppPackage,
 		ArtifactSHA256: artifactSHA,
+		APKSigning:     signing,
+		HashReputation: reputation,
 	}
 }
 
@@ -401,6 +475,13 @@ func (b *ViewBuilder) buildSummary() SummaryView {
 	// Риск
 	summary.RiskLevel = b.calculateRiskLevel(summary)
 	summary.RiskEmoji = summary.RiskLevel.Emoji()
+	summary.RiskLabel = summary.RiskLevel.String()
+	if score := SuspicionScore(b.result); score.Profile != nil {
+		if score.Profile.OverallLevel == "UNKNOWN" || score.Profile.OverallLevel == "REVIEW" {
+			summary.RiskLabel = score.Profile.OverallLevel
+			summary.RiskEmoji = "❓"
+		}
+	}
 
 	// Топ категории
 	summary.TopCategories = b.buildTopCategories(5)
@@ -468,6 +549,12 @@ func (b *ViewBuilder) buildTopCategories(limit int) []CategorySummary {
 }
 
 func (b *ViewBuilder) buildVerdict(s SummaryView) string {
+	if s.RiskLabel == "REVIEW" {
+		return "No scored actionable findings. Behavioral candidates require context review; application safety is not established."
+	}
+	if s.RiskLabel == "UNKNOWN" {
+		return "Embedded code remains unresolved. The analyzed shell cannot establish application safety."
+	}
 	if len(b.result.Findings) > 0 {
 		switch s.RiskLevel {
 		case types.RiskCritical:
@@ -529,11 +616,32 @@ func (b *ViewBuilder) buildStats() StatsView {
 		CacheMisses:       b.result.Cache.MethodMisses,
 		CacheHitRate:      b.result.Cache.HitRate,
 		DataFlowFindings:  b.result.DataFlowStats.Findings,
+
+		SkippedAPKResources: b.result.Coverage.SkippedAPKResources,
+	}
+	for _, item := range b.actionableFindings() {
+		if item.Severity == "high" || item.Severity == "critical" {
+			stats.PriorityFindings++
+		}
 	}
 
-	for _, a := range b.result.Files {
+	seenABI := make(map[string]bool)
+	for _, path := range sortedFilePaths(b.result.Files) {
+		a := b.result.Files[path]
 		if a == nil {
 			continue
+		}
+		for _, m := range a.Matches {
+			if key := m.NativeABIObservationKey(path); key != "" {
+				if seenABI[key] {
+					continue
+				}
+				seenABI[key] = true
+			}
+			stats.PatternMatches++
+			if b.isPriorityMatch(m, path) {
+				stats.PatternFlags++
+			}
 		}
 		for _, dp := range a.DecisionPoints {
 			if isNoisyStatsDecisionPoint(a, dp) {
@@ -579,31 +687,54 @@ func (b *ViewBuilder) buildStats() StatsView {
 }
 
 func (b *ViewBuilder) buildTypedFindings() []TypedFindingView {
-	if b.result == nil || len(b.result.Findings) == 0 {
+	if b.result == nil || len(b.result.Findings) == 0 && len(b.result.MachineCodeReports) == 0 {
 		return nil
 	}
 	result := make([]TypedFindingView, 0, len(b.result.Findings))
-	for _, item := range b.result.Findings {
+	covered := newAccessibilityCompositeCoverage(b.result)
+	for _, item := range finding.GroupNativeABI(b.result.Findings) {
+		if item.RuleID == finding.RuleRecoveredComponent || covered.hides(b.result, item) {
+			continue
+		}
+		if item.Kind == finding.KindInventory && item.Title == "Manifest permission profile" {
+			// A rule combination of declarations is supporting inventory, not
+			// another permission use. Individual declarations remain below.
+			continue
+		}
 		view := TypedFindingView{
-			ID: item.ID, Locations: item.Locations,
+			sourceEvidence:     item.Evidence,
+			ABIs:               item.ABIs,
+			Reachability:       item.Reachability,
+			SupportingFindings: item.SupportingFindings,
+			ID:                 item.ID, Locations: item.Locations,
 			Kind: string(item.Kind), RuleID: item.RuleID, Category: item.Category,
 			Title: item.Title, Severity: item.Severity, Confidence: item.Confidence,
 			CWE: strings.Join(item.CWE, ", "), MASVS: strings.Join(item.MASVS, ", "),
 			Fingerprint: item.Fingerprint,
-			Description: explanationPreview(item.Description), EvidenceItems: item.Evidence, Explanation: item.Explanation,
+			Description: explanationPreview(item.Description), EvidenceItems: displayEvidence(item.Evidence), Explanation: item.Explanation,
 		}
 		if len(item.Locations) > 0 {
 			view.File = normalizePath(item.Locations[0].File)
 			view.Line = item.Locations[0].Line
 		}
-		if len(item.Evidence) > 0 {
-			view.Evidence = explanationPreview(item.Evidence[0].Snippet)
+		if label := finding.NativeLibraryLabel(item); label != "" {
+			view.File = label
+			view.EvidenceItems = nativeDisplayEvidence(item.Evidence, label)
+		}
+		if len(view.EvidenceItems) > 0 {
+			view.Evidence = explanationPreview(view.EvidenceItems[0].Snippet)
 		}
 		if len(item.Provenance) > 0 {
 			view.Detector = item.Provenance[0].Detector
 		}
 		result = append(result, view)
 	}
+	// Native scanner findings live in MachineCodeReports rather than the
+	// canonical DEX/manifest finding slice. Surface high-risk native behavior
+	// in Finding details as well, so headline findings are not hidden in the
+	// lower-level Binary analysis section.
+	result = append(result, highSeverityMachineCodeFindings(b.result, result)...)
+	disambiguateStaticPathTitles(result)
 	sort.SliceStable(result, func(i, j int) bool {
 		a, z := result[i], result[j]
 		if findingDisplayGroup(a.Kind) != findingDisplayGroup(z.Kind) {
@@ -620,7 +751,180 @@ func (b *ViewBuilder) buildTypedFindings() []TypedFindingView {
 		}
 		return a.Fingerprint < z.Fingerprint
 	})
-	return result
+	return b.groupDeviceObservations(result)
+}
+
+func highSeverityMachineCodeFindings(analysis *types.AnalysisResult, existing []TypedFindingView) []TypedFindingView {
+	var out []TypedFindingView
+	var nativeItems []finding.Finding
+	if analysis == nil {
+		return out
+	}
+	seen := make(map[string]bool, len(existing))
+	for _, item := range existing {
+		seen[normalizedFindingIdentity(item.File, item.Title)] = true
+		for _, location := range item.Locations {
+			seen[normalizedFindingIdentity(location.File, item.Title)] = true
+		}
+	}
+	for _, report := range analysis.MachineCodeReports {
+		file := normalizePath(report.Target)
+		for _, item := range report.Findings {
+			severity := strings.ToLower(strings.TrimSpace(item.Severity))
+			if severity != "high" && severity != "critical" {
+				continue
+			}
+			key := normalizedFindingIdentity(file, item.Title)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+
+			evidence := finding.NewEvidence("native_binary_analysis", item.Description, item.Evidence, finding.Location{File: file})
+			cwe := ""
+			if item.CWE != nil {
+				cwe = *item.CWE
+			}
+			ruleID := item.RuleID
+			if ruleID == "" {
+				// Imported reports may predate stable native IDs. A category
+				// such as "import" spans several independent rules.
+				ruleID = "native." + finding.RuleID(item.Category, item.Title)
+			}
+			nativeItem := finding.FromLegacy(finding.LegacyInput{
+				RuleID: ruleID, Kind: finding.Kind(nativeTypedFindingKind(analysis.Files[report.Target], item.Title)),
+				Category: item.Category, Title: item.Title, Description: item.Description,
+				Severity: severity, Confidence: nativeConfidence(item.Confidence), Evidence: item.Evidence,
+				EvidenceType: evidence.Type, Location: evidence.Location,
+			})
+			if cwe != "" {
+				nativeItem.CWE = []string{cwe}
+			}
+			nativeItems = append(nativeItems, nativeItem)
+		}
+	}
+	for _, item := range finding.Dedupe(nativeItems) {
+		file := item.Locations[0].File
+		evidence := item.Evidence
+		if label := finding.NativeLibraryLabel(item); label != "" {
+			file, evidence = label, nativeDisplayEvidence(evidence, label)
+		}
+		out = append(out, TypedFindingView{
+			sourceEvidence: item.Evidence,
+			ID:             item.ID, Fingerprint: item.Fingerprint, ABIs: item.ABIs, Locations: item.Locations,
+			Kind: string(item.Kind), RuleID: item.RuleID,
+			Category: item.Category, Title: item.Title, Severity: item.Severity,
+			Confidence: item.Confidence, CWE: strings.Join(item.CWE, ", "),
+			File: file, Description: explanationPreview(item.Description),
+			Evidence: explanationPreview(item.Evidence[0].Snippet), EvidenceItems: evidence,
+		})
+	}
+	return out
+}
+
+func nativeTypedFindingKind(file *types.FileAnalysis, title string) string {
+	if file != nil {
+		for _, match := range file.Matches {
+			if match.Context != title && match.Metadata["title"] != title {
+				continue
+			}
+			switch match.Metadata["finding_kind"] {
+			case string(finding.KindMalware):
+				return string(finding.KindMalware)
+			case string(finding.KindInventory):
+				return string(finding.KindInventory)
+			case string(finding.KindHardening):
+				return string(finding.KindHardening)
+			case string(finding.KindVulnerability):
+				return string(finding.KindVulnerability)
+			}
+		}
+	}
+	// Machine-code reports may be imported without their companion per-file
+	// match. Keep an actionable security default without claiming malware.
+	return string(finding.KindVulnerability)
+}
+
+func normalizedFindingIdentity(file, title string) string {
+	return strings.ToLower(normalizePath(file) + "\x00" + strings.TrimSpace(title))
+}
+
+func nativeConfidence(value string) float64 {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "high":
+		return 0.9
+	case "medium":
+		return 0.7
+	case "low":
+		return 0.5
+	default:
+		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed >= 0 && parsed <= 1 {
+			return parsed
+		}
+		return 0
+	}
+}
+
+// Different sinks can share an exploit-chain label. Show the retained source
+// location in repeated headers so opening a detail card is not needed to tell
+// them apart. Original finding titles and all data-flow records stay intact.
+func disambiguateStaticPathTitles(items []TypedFindingView) {
+	counts := make(map[string]int)
+	for _, item := range items {
+		if strings.HasPrefix(item.Title, "Static path: ") {
+			counts[item.Title]++
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if counts[item.Title] > 1 && item.File != "" {
+			item.Title += " · " + recoveredCodeLocation(*item)
+		}
+	}
+}
+
+// Group the built-in lexical hints by file as one capability observation.
+// User keyword lists, actionable findings and all original JSON evidence stay
+// intact. References in different methods do not establish a common data flow.
+func (b *ViewBuilder) groupDeviceObservations(items []TypedFindingView) []TypedFindingView {
+	builtin := map[string]bool{}
+	custom := map[string]bool{}
+	for path, file := range b.result.Files {
+		if file == nil {
+			continue
+		}
+		for _, m := range file.Matches {
+			key := fmt.Sprintf("%s:%d", normalizePath(firstNonEmpty(m.File, path)), m.Line)
+			if m.Metadata["keyword_source"] == "builtin_default" && m.Metadata["keyword_tag"] == "device" {
+				builtin[key] = true
+			} else if m.Metadata["keyword_tag"] == "device" {
+				custom[key] = true
+			}
+		}
+	}
+	grouped := make([]TypedFindingView, 0, len(items))
+	byFile := map[string]int{}
+	for _, item := range items {
+		key := fmt.Sprintf("%s:%d", item.File, item.Line)
+		if item.Kind != "inventory" || item.Title != "Custom keyword [device]" || !builtin[key] || custom[key] {
+			grouped = append(grouped, item)
+			continue
+		}
+		if index, ok := byFile[item.File]; ok {
+			grouped[index].Locations = append(grouped[index].Locations, item.Locations...)
+			grouped[index].EvidenceItems = append(grouped[index].EvidenceItems, item.EvidenceItems...)
+			continue
+		}
+		item.Title = "Device identifier API references"
+		item.RuleID = "inventory.device_identifier_apis"
+		item.Description = "Built-in keyword references to device identifiers in this file. Inspect the cited methods for collection and use; a string or API reference does not establish execution, transmission or an independent incident."
+		item.Explanation = nil
+		item.Locations = append([]finding.Location(nil), item.Locations...)
+		item.EvidenceItems = append([]finding.Evidence(nil), item.EvidenceItems...)
+		byFile[item.File] = len(grouped)
+		grouped = append(grouped, item)
+	}
+	return grouped
 }
 
 func findingDisplayGroup(kind string) int {
@@ -743,12 +1047,12 @@ func (b *ViewBuilder) visibleCategoryCounts() map[types.Category]int {
 				continue
 			}
 			file := firstNonEmpty(m.File, analysis.Path)
-			key := fmt.Sprintf("%s|%s|%d|%s", file, m.Category, m.Line, firstNonEmpty(m.Pattern, m.Text))
+			key := reportMatchKey(m, file)
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			counts[m.Category]++
+			counts[reportMatchCategory(m)]++
 		}
 	}
 	return counts
@@ -826,7 +1130,7 @@ func (b *ViewBuilder) buildDetectionGroup(groupName, icon string, categories []t
 		// DEX files (classes2.dex, classes3.dex) are exempt because they
 		// represent the merged bytecode pool and are always relevant.
 		// Known libraries stay excluded regardless of their file type.
-		if analysis.IsLibrary {
+		if analysis == nil || analysis.IsLibrary {
 			continue
 		}
 		if !analysis.IsAppCode && analysis.Type != types.FileTypeDex {
@@ -834,8 +1138,7 @@ func (b *ViewBuilder) buildDetectionGroup(groupName, icon string, categories []t
 		}
 
 		// ← ДОБАВЛЯЕМ СОРТИРОВКУ MATCHES ЗДЕСЬ!
-		matches := make([]types.Match, len(analysis.Matches))
-		copy(matches, analysis.Matches)
+		matches := displayNetworkMatches(analysis)
 		sort.Slice(matches, func(i, j int) bool {
 			if matches[i].Category != matches[j].Category {
 				return matches[i].Category < matches[j].Category
@@ -847,14 +1150,14 @@ func (b *ViewBuilder) buildDetectionGroup(groupName, icon string, categories []t
 		})
 
 		for _, m := range matches { // ← теперь используем отсортированные
-			if _, ok := catSet[m.Category]; !ok {
+			if _, ok := catSet[reportMatchCategory(m)]; !ok {
 				continue
 			}
 			if isNoisyDetectionItem(analysis, m) {
 				continue
 			}
 			file := firstNonEmpty(m.File, analysis.Path)
-			key := fmt.Sprintf("%s|%s|%d|%s", file, m.Category, m.Line, firstNonEmpty(m.Pattern, m.Text))
+			key := reportMatchKey(m, file)
 			if seen[key] {
 				continue
 			}
@@ -862,14 +1165,14 @@ func (b *ViewBuilder) buildDetectionGroup(groupName, icon string, categories []t
 			visibleCount++
 
 			if b.opts.MaxDetections <= 0 || len(items) < b.opts.MaxDetections {
-				info := types.GetCategoryInfo(m.Category)
+				info := types.GetCategoryInfo(reportMatchCategory(m))
 				items = append(items, DetectionItem{
 					Category: info.Name,
 					Emoji:    info.Icon,
 					Pattern:  firstNonEmpty(m.Pattern, m.Text),
 					File:     normalizePath(file),
 					Line:     m.Line,
-					Critical: m.IsCritical,
+					Critical: b.isPriorityMatch(m, path),
 				})
 			}
 		}
@@ -892,10 +1195,10 @@ func isNoisyDetectionItem(analysis *types.FileAnalysis, m types.Match) bool {
 	if info.Group == types.GroupAnalytics || info.Group == types.GroupCrashReport {
 		return true
 	}
-	// Custom keywords are too generic (debug, setaccessible, evaluatejavascript)
-	// and produce excessive noise without actionable security value.
+	// Built-in device references remain visible as a neutral capability, while
+	// unrelated broad keyword matches stay outside app pattern groups.
 	if m.Category == types.CategoryCustomKeyword {
-		return true
+		return reportMatchCategory(m) != types.CategoryDeviceIdentifierObservation
 	}
 	if isSDKPresenceCategory(m.Category) && containsKnownSDKReference(m) {
 		return true
@@ -904,6 +1207,20 @@ func isNoisyDetectionItem(analysis *types.FileAnalysis, m types.Match) bool {
 		return true
 	}
 	return false
+}
+
+func reportMatchCategory(m types.Match) types.Category {
+	if m.Category == types.CategoryCustomKeyword && m.Metadata["keyword_source"] == "builtin_default" && m.Metadata["keyword_tag"] == "device" {
+		return types.CategoryDeviceIdentifierObservation
+	}
+	return m.Category
+}
+
+func reportMatchKey(m types.Match, file string) string {
+	if key := m.NativeABIObservationKey(file); key != "" {
+		return key
+	}
+	return fmt.Sprintf("%s|%s|%d|%s", normalizePath(file), m.Category, m.Line, firstNonEmpty(m.Pattern, m.Text))
 }
 
 func isSDKPresenceCategory(category types.Category) bool {
@@ -1054,10 +1371,20 @@ func (b *ViewBuilder) buildPiracyView() PiracyView {
 // HOTSPOTS
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// recoveredSourceIndex lazily resolves recovered_code hash keys to original
+// source paths for display names; nil when no registry is available.
+func (b *ViewBuilder) recoveredSourceIndex() map[string]string {
+	if b.result == nil || b.result.CodeRecovery == nil {
+		return nil
+	}
+	return recoveredSourcePaths(b.result.CodeRecovery.Artifacts)
+}
+
 func (b *ViewBuilder) buildHotspots() []HotspotView {
-	visibleHotspots := b.visibleHotspots()
+	visibleHotspots, variants := reviewHotspotsByABI(b.visibleHotspots())
 	limit := limitN(b.opts.MaxHotspots, len(visibleHotspots))
 	views := make([]HotspotView, 0, limit)
+	recovered := b.recoveredSourceIndex()
 
 	for i := 0; i < limit; i++ {
 		hs := visibleHotspots[i]
@@ -1078,7 +1405,8 @@ func (b *ViewBuilder) buildHotspots() []HotspotView {
 			CategoryEmoji:  catInfo.Icon,
 			Path:           normalizePath(hs.Path),
 			PathShort:      normalizePath(pathShort),
-			FileName:       filepath.Base(hs.Path),
+			FileName:       friendlyFileName(recovered, hs.Path),
+			ABIVariants:    strings.Join(variants[hs.Path], ", "),
 			Reasons:        reasons,
 			Confidence:     estimateConfidence(hs),
 			MatchCount:     hs.MatchCount,
@@ -1092,6 +1420,25 @@ func (b *ViewBuilder) buildHotspots() []HotspotView {
 	return views
 }
 
+func reviewHotspotsByABI(hotspots []types.Hotspot) ([]types.Hotspot, map[string][]string) {
+	visible := make([]types.Hotspot, 0, len(hotspots))
+	reviewPaths := make(map[string]string)
+	variants := make(map[string][]string)
+	for _, hs := range hotspots {
+		family, abi := types.AndroidLibraryABI(hs.Path)
+		if family != "" && hs.ActionableCount == 0 {
+			if primary, found := reviewPaths[family]; found {
+				variants[primary] = append(variants[primary], abi)
+				continue
+			}
+			reviewPaths[family] = hs.Path
+			variants[hs.Path] = []string{abi}
+		}
+		visible = append(visible, hs)
+	}
+	return visible, variants
+}
+
 func (b *ViewBuilder) buildHotspotDetails() []HotspotDetailView {
 	if !b.opts.ShowDetails {
 		return nil
@@ -1100,6 +1447,7 @@ func (b *ViewBuilder) buildHotspotDetails() []HotspotDetailView {
 	visibleHotspots := b.visibleHotspots()
 	limit := limitN(b.opts.MaxHotspotDetails, len(visibleHotspots))
 	views := make([]HotspotDetailView, 0, limit)
+	recovered := b.recoveredSourceIndex()
 
 	for i := 0; i < limit; i++ {
 		hs := visibleHotspots[i]
@@ -1136,7 +1484,7 @@ func (b *ViewBuilder) buildHotspotDetails() []HotspotDetailView {
 		views = append(views, HotspotDetailView{
 			Rank:       i + 1,
 			Path:       normalizePath(hs.Path),
-			FileName:   filepath.Base(hs.Path),
+			FileName:   friendlyFileName(recovered, hs.Path),
 			Score:      hs.Score,
 			Risk:       scoreToRisk(hs.Score),
 			Confidence: estimateConfidence(hs),
@@ -1230,10 +1578,9 @@ func (b *ViewBuilder) buildRiskSummary() RiskSummaryView {
 		if profile.Inconclusive {
 			summary.Inconclusive = true
 			summary.InconclusiveReason = profile.InconclusiveReason
-			if summary.OverallRisk == types.RiskCritical {
-				// Keep the displayed risk consistent with the capped score.
-				summary.OverallRisk = types.RiskHigh
-			}
+			// Partial coverage qualifies the retained verdict; its evidence-aware
+			// cap can still be CRITICAL when confirmed critical malware remains.
+			summary.OverallRisk = profileScoreToRisk(profile.OverallScore)
 		}
 		for _, key := range []string{
 			rating.CatMalware, rating.CatPiracy, rating.CatCrackPoint,
@@ -1241,7 +1588,7 @@ func (b *ViewBuilder) buildRiskSummary() RiskSummaryView {
 		} {
 			if cat, present := profile.Categories[key]; present && (cat.Count > 0 || cat.Score > 0) {
 				summary.Breakdown = append(summary.Breakdown, ScoreBreakdownView{
-					Name: cat.Name, Score: cat.Score, Level: cat.Level,
+					Name: cat.Name, Score: cat.ScoreOutOf100(), Level: cat.Level,
 					Findings: cat.Count, MaxScore: cat.MaxScore,
 				})
 			}
@@ -1287,41 +1634,70 @@ func (b *ViewBuilder) calculateConfidence() float64 {
 }
 
 func (b *ViewBuilder) buildRiskByCategory() []RiskCategoryView {
-	type catRisk struct {
-		maxScore float64
-		topFile  string
-	}
-	catMap := make(map[types.Category]catRisk)
-	visibleCounts := b.visibleCategoryCounts()
-
-	for _, hs := range b.result.Hotspots {
-		for _, cat := range hs.Categories {
-			if visibleCounts[cat] == 0 {
-				continue
-			}
-			if existing := catMap[cat]; hs.Score > existing.maxScore {
-				catMap[cat] = catRisk{maxScore: hs.Score, topFile: hs.Path}
-			}
+	// Risk comes from actionable findings, never category priorities or raw
+	// occurrence counts. Inventory such as MD5 usage and mutable PendingIntent
+	// surfaces must not regain vulnerability status in a secondary chart.
+	catMap := make(map[types.Category]RiskCategoryView)
+	for _, item := range b.actionableFindings() {
+		category := types.Category(item.Category)
+		if category == "" {
+			category = types.Category(item.Kind)
 		}
+		row := catMap[category]
+		row.Category = types.GetCategoryInfo(category).Name
+		row.Indicators++
+		risk := findingSeverityRisk(item.Severity)
+		file := ""
+		if len(item.Locations) > 0 {
+			file = normalizePath(filepath.Base(item.Locations[0].File))
+		}
+		if risk > row.Risk || (risk == row.Risk && (row.TopFile == "" || file != "" && file < row.TopFile)) {
+			row.Risk, row.TopFile = risk, file
+		}
+		catMap[category] = row
 	}
 
 	result := make([]RiskCategoryView, 0, len(catMap))
-	for cat, data := range catMap {
-		info := types.GetCategoryInfo(cat)
-		count := visibleCounts[cat]
-		result = append(result, RiskCategoryView{
-			Category: info.Name,
-			// Risk here should reflect the category itself (not the hottest file that happened to include it).
-			Risk:       categoryToRisk(info, count),
-			Indicators: count,
-			TopFile:    normalizePath(filepath.Base(data.topFile)),
-		})
+	for _, row := range catMap {
+		result = append(result, row)
 	}
 
 	sort.Slice(result, func(i, j int) bool {
-		return result[i].Risk > result[j].Risk
+		if result[i].Risk != result[j].Risk {
+			return result[i].Risk > result[j].Risk
+		}
+		return result[i].Category < result[j].Category
 	})
 	return result
+}
+
+func (b *ViewBuilder) actionableFindings() []finding.Finding {
+	if b.result == nil {
+		return nil
+	}
+	var result []finding.Finding
+	for _, item := range finding.Dedupe(b.result.Findings) {
+		if item.Kind != finding.KindMalware && item.Kind != finding.KindVulnerability || findingSeverityRisk(item.Severity) == types.RiskNone {
+			continue
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+func findingSeverityRisk(severity string) types.RiskLevel {
+	switch strings.ToLower(severity) {
+	case "critical":
+		return types.RiskCritical
+	case "high":
+		return types.RiskHigh
+	case "medium":
+		return types.RiskMedium
+	case "low":
+		return types.RiskLow
+	default:
+		return types.RiskNone
+	}
 }
 
 func categoryToRisk(info types.CategoryInfo, count int) types.RiskLevel {
@@ -1359,32 +1735,40 @@ func categoryToRisk(info types.CategoryInfo, count int) types.RiskLevel {
 
 func (b *ViewBuilder) extractKeyFindings() []string {
 	var findings []string
-	visibleCounts := b.visibleCategoryCounts()
-
-	for i, hs := range b.result.Hotspots {
-		if i >= 3 || hs.Score < 40 {
+	items := b.actionableFindings()
+	selected := append([]finding.Finding(nil), items[:min(5, len(items))]...)
+	// Keep one manifest/code consistency signal visible alongside the most
+	// severe code findings; lower severity must not bury packaging context.
+	for _, item := range items[min(5, len(items)):] {
+		if item.RuleID == "android.manifest.phantom_components" {
+			selected = append(selected, item)
 			break
 		}
-		findings = append(findings,
-			fmt.Sprintf("High-score hotspot: %s (%.1f)", filepath.Base(hs.Path), hs.Score))
 	}
-
-	for cat, count := range visibleCounts {
-		if count >= 10 && cat.Priority() >= 7 {
-			info := types.GetCategoryInfo(cat)
-			findings = append(findings,
-				fmt.Sprintf("%s Multiple %s patterns (%d occurrences)", info.Icon, info.Name, count))
+	for _, item := range selected {
+		title := strings.TrimSpace(item.Title)
+		if title == "" {
+			title = item.RuleID
 		}
+		text := strings.ToUpper(item.Severity) + ": " + title
+		if len(item.Locations) > 0 {
+			location := item.Locations[0]
+			text += " — " + normalizePath(location.File)
+			if location.Line > 0 {
+				text += fmt.Sprintf(":%d", location.Line)
+			}
+		}
+		findings = append(findings, text)
 	}
 	return findings
 }
 
 func (b *ViewBuilder) identifyAttackSurface() []string {
 	groupLabels := map[string]string{
-		types.GroupLicense:  "License validation entry points",
-		types.GroupBilling:  "Billing/IAP verification flows",
-		types.GroupSecurity: "Integrity check mechanisms",
-		types.GroupPremium:  "Premium/Pro feature gates",
+		types.GroupLicense:  "License-related references",
+		types.GroupBilling:  "Billing/IAP references",
+		types.GroupSecurity: "Security-related operations and configuration",
+		types.GroupPremium:  "Premium/Pro references",
 	}
 
 	// Сначала собираем найденные группы
@@ -1458,13 +1842,16 @@ func (b *ViewBuilder) buildRecommendations() []RecommendationView {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func (b *ViewBuilder) buildRuleFindings() []RuleFindingView {
-	if b.result == nil || len(b.result.RuleMatches) == 0 {
+	if b.result == nil || len(b.result.RuleMatches) == 0 && len(b.result.Findings) == 0 {
 		return nil
 	}
 
 	views := make([]RuleFindingView, 0, len(b.result.RuleMatches))
 	for _, m := range b.result.RuleMatches {
 		meta := m.Metadata
+		if meta["finding_kind"] == "inventory" || meta["finding_kind"] == "hardening" {
+			continue // full rule diagnostics remain in analysis.json
+		}
 		name := firstNonEmpty(meta["rule_name"], firstNonEmpty(m.Text, m.Pattern))
 		ruleSet := ruleSetLabel(firstNonEmpty(meta["rule_set"], meta["rule_category"]))
 		if b.isNoisyRuleFinding(ruleSet, name, meta) {
@@ -1490,10 +1877,37 @@ func (b *ViewBuilder) buildRuleFindings() []RuleFindingView {
 			RuleSet:     ruleSet,
 			Severity:    severity,
 			Score:       score,
+			HasScore:    true,
 			Description: desc,
 			References:  meta["references"],
 			Tags:        meta["tags"],
 		})
+	}
+
+	// These app-behavior correlations are emitted as canonical typed findings,
+	// not legacy RuleMatches. Project their HIGH summaries into the same
+	// report sections, while keeping the underlying finding as the source of
+	// truth and avoiding duplicate cards when a legacy rule also exists.
+	projected := make(map[string]bool, len(views))
+	for _, view := range views {
+		projected[view.RuleID] = true
+	}
+	for _, item := range b.result.Findings {
+		if !highSummaryRuleIDs[item.RuleID] || !strings.EqualFold(item.Severity, "high") || item.Kind != finding.KindMalware || projected[item.RuleID] {
+			continue
+		}
+		ruleSet := "Rule Findings"
+		if item.RuleID == "android.phishing.targeted_password_overlay_injection" ||
+			item.RuleID == "android.otp.notification_content_suppression" {
+			ruleSet = "Banking Threats"
+		}
+		references, tags := androidBehaviorRuleMetadata(item.RuleID)
+		views = append(views, RuleFindingView{
+			RuleID: item.RuleID, Name: item.Title, RuleSet: ruleSet,
+			Severity: item.Severity, Description: item.Description,
+			References: references, Tags: tags,
+		})
+		projected[item.RuleID] = true
 	}
 
 	sort.Slice(views, func(i, j int) bool {
@@ -1509,6 +1923,62 @@ func (b *ViewBuilder) buildRuleFindings() []RuleFindingView {
 	})
 
 	return views
+}
+
+var highSummaryRuleIDs = map[string]bool{
+	"android.phishing.targeted_password_overlay_injection": true,
+	"android.rat.network_command_dispatcher":               true,
+	"android.credential.device_lock_capture_upload":        true,
+	"android.persistence.device_admin_removal_resistance":  true,
+	"android.otp.notification_content_suppression":         true,
+	"android.dropper.remote_native_payload_staging":        true,
+	"android.control.wireless_adb_spake2_tls_pairing":      true,
+	"android.evasion.activity_alias_identity_switching":    true,
+}
+
+// androidBehaviorRuleMetadata adds stable ATT&CK references and descriptive
+// tags to findings that are projected from typed behavior correlations rather
+// than legacy rules. Scores remain absent because these typed correlations do
+// not produce a numeric rule score.
+func androidBehaviorRuleMetadata(ruleID string) (references, tags string) {
+	metadata := map[string][2]string{
+		"android.phishing.targeted_password_overlay_injection": {
+			"MITRE ATT&CK Mobile T1417.002 (GUI Input Capture)",
+			"phishing, credential-prompt, overlay, webview",
+		},
+		"android.rat.network_command_dispatcher": {
+			"MITRE ATT&CK Mobile T1437.001 (Web Protocols)",
+			"command-and-control, websocket, remote-control",
+		},
+		"android.credential.device_lock_capture_upload": {
+			"MITRE ATT&CK Mobile T1417 (Input Capture)",
+			"credential-capture, device-lock, upload",
+		},
+		"android.persistence.device_admin_removal_resistance": {
+			"MITRE ATT&CK Mobile T1626.001 (Device Administrator Permissions); T1629.002 (Device Lockout)",
+			"device-administrator, device-lock, removal-resistance",
+		},
+		"android.otp.notification_content_suppression": {
+			"MITRE ATT&CK Mobile T1517 (Access Notifications)",
+			"otp, notification-content, notification-suppression",
+		},
+		"android.dropper.remote_native_payload_staging": {
+			"MITRE ATT&CK Mobile T1407 (Download New Code)",
+			"dropper, remote-download, native-staging",
+		},
+		"android.control.wireless_adb_spake2_tls_pairing": {
+			"Android wireless debugging / ADB pairing",
+			"wireless-debugging, adb, spake2, tls, pairing",
+		},
+		"android.evasion.activity_alias_identity_switching": {
+			"Android activity-alias identity and icon switching",
+			"activity-alias, identity-switching, icon-switching, concealment",
+		},
+	}
+	if values, ok := metadata[ruleID]; ok {
+		return values[0], values[1]
+	}
+	return "", ""
 }
 
 func (b *ViewBuilder) isNoisyRuleFinding(ruleSet, name string, meta map[string]string) bool {
@@ -1632,25 +2102,28 @@ func estimateConfidence(hs types.Hotspot) float64 {
 }
 
 func explainWhyRisky(hs types.Hotspot) string {
+	if hs.ActionableCount > 0 {
+		return fmt.Sprintf("%d unique actionable finding(s); strongest severity %s. Verify the cited evidence and remaining conditions. Repeated pattern references do not set severity.", hs.ActionableCount, hs.StrongestSeverity)
+	}
 	var parts []string
 
 	if hs.Score >= 50 {
-		parts = append(parts, "Very high concentration of protection indicators")
+		parts = append(parts, "Very high concentration of pattern matches")
 	} else if hs.Score >= 30 {
-		parts = append(parts, "Significant protection patterns detected")
+		parts = append(parts, "Significant concentration of pattern matches")
 	}
 	if hs.MatchCount > 5 {
-		parts = append(parts, fmt.Sprintf("%d distinct matches found", hs.MatchCount))
+		parts = append(parts, fmt.Sprintf("%d pattern matches found; they may overlap", hs.MatchCount))
 	}
 	if hs.CriticalCount > 0 {
-		parts = append(parts, fmt.Sprintf("%d critical indicators", hs.CriticalCount))
+		parts = append(parts, fmt.Sprintf("%d priority flags", hs.CriticalCount))
 	}
 
 	// Группы из категорий
 	groupLabels := map[string]string{
-		types.GroupLicense:  "Contains license validation logic",
-		types.GroupBilling:  "Interacts with billing system",
-		types.GroupSecurity: "Includes integrity/tamper checks",
+		types.GroupLicense:  "Contains license-related references",
+		types.GroupBilling:  "Contains billing-related references",
+		types.GroupSecurity: "Contains security-related references; inspect the operation before assigning a threat",
 	}
 	seenGroups := make(map[string]bool)
 	for _, cat := range hs.Categories {
@@ -2067,8 +2540,12 @@ func (b *ViewBuilder) buildArtifactFindings() []ArtifactFindingView {
 
 	views := make([]ArtifactFindingView, 0, len(b.result.ArtifactFindings))
 	for _, f := range b.result.ArtifactFindings {
+		file := normalizePath(f.Path)
+		if len(f.ABIs) > 0 {
+			file = filepath.Base(strings.ReplaceAll(f.Path, "\\", "/")) + " (" + strings.Join(f.ABIs, ", ") + ")"
+		}
 		views = append(views, ArtifactFindingView{
-			Path:     normalizePath(f.Path),
+			Path:     file,
 			Severity: f.Severity.String(),
 			Emoji:    f.Severity.Emoji(),
 			Reason:   f.Reason,
@@ -2083,6 +2560,7 @@ func (b *ViewBuilder) buildMachineCodeReports() []MachineCodeReportView {
 	if b.result == nil || len(b.result.MachineCodeReports) == 0 {
 		return nil
 	}
+	recovered := b.recoveredSourceIndex()
 
 	boolStatus := func(bv *bool) string {
 		if bv == nil {
@@ -2151,8 +2629,18 @@ func (b *ViewBuilder) buildMachineCodeReports() []MachineCodeReportView {
 			})
 		}
 
+		// Recovered payloads are keyed by hash on disk; reports show the
+		// original name with the ABI so two ABIs of one library stay
+		// distinguishable (libkeepalive_engine.so (arm64) / (arm)).
+		target := filepath.Base(r.Target)
+		if source, ok := recovered[strings.ReplaceAll(filepath.ToSlash(r.Target), "\\", "/")]; ok {
+			target = filepath.Base(source)
+		}
+		if r.Arch != "" {
+			target += " (" + r.Arch + ")"
+		}
 		views = append(views, MachineCodeReportView{
-			Target:        filepath.Base(r.Target),
+			Target:        target,
 			Format:        emptyDash(r.Format),
 			Arch:          emptyDash(r.Arch),
 			Score:         r.Score,
@@ -2180,10 +2668,25 @@ func (b *ViewBuilder) buildMachineCodeReports() []MachineCodeReportView {
 
 func (b *ViewBuilder) buildMediaReports() []MediaReportView {
 	var views []MediaReportView
+	shardPaths := map[string]bool{}
+	for _, assembly := range recoveredMediaAssemblies(b.result.CodeRecovery) {
+		for _, file := range assembly.sources {
+			shardPaths[file] = true
+		}
+	}
 	paths := sortedFilePaths(b.result.Files)
 	for _, path := range paths {
 		analysis := b.result.Files[path]
-		if analysis == nil || analysis.MediaData == nil {
+		if analysis == nil {
+			continue
+		}
+		name := normalizePath(analysis.Path)
+		shard := shardPaths[name]
+		delete(shardPaths, name)
+		if analysis.MediaData == nil {
+			if shard {
+				views = append(views, MediaReportView{Path: name, Size: analysis.Size, SeverityClass: "info"})
+			}
 			continue
 		}
 
@@ -2201,7 +2704,7 @@ func (b *ViewBuilder) buildMediaReports() []MediaReportView {
 		hasInterestingMeta := interestingRecovered ||
 			(extra != nil && (len(extra.AllTags) > 0 || extra.TrailingData != nil || len(extra.PNGTextChunks) > 0 || len(extra.XMP) > 0))
 
-		if md.RiskScore == 0 && !hasInterestingMeta {
+		if md.RiskScore == 0 && !hasInterestingMeta && !shard {
 			continue
 		}
 
@@ -2255,7 +2758,9 @@ func (b *ViewBuilder) buildMediaReports() []MediaReportView {
 		}
 
 		views = append(views, MediaReportView{
-			Path:             normalizePath(analysis.Path),
+			Path:             name,
+			Size:             analysis.Size,
+			HasMediaData:     true,
 			RiskScore:        int(md.RiskScore),
 			SeverityClass:    sevClass,
 			IsPolyglot:       md.Classification.IsPolyglot,
@@ -2268,5 +2773,9 @@ func (b *ViewBuilder) buildMediaReports() []MediaReportView {
 			NoImageBlur:      b.opts.Artifacts.NoImageBlur,
 		})
 	}
+	for file := range shardPaths {
+		views = append(views, MediaReportView{Path: file, SeverityClass: "info"})
+	}
+	sort.SliceStable(views, func(i, j int) bool { return views[i].Path < views[j].Path })
 	return views
 }

@@ -3,6 +3,7 @@ package types
 import (
 	"strconv"
 	"time"
+	"unicode/utf8"
 )
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -55,7 +56,13 @@ func TruncateString(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen-3] + "..."
+	end := maxLen - 3
+	// Match context is measured in bytes, but a clipped UTF-8 rune must not
+	// turn otherwise textual smali into binary evidence in the report.
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "..."
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

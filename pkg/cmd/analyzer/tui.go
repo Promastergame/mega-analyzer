@@ -391,11 +391,19 @@ func (t *tuiState) baseRows() []menuRow {
 		},
 		{
 			label:   "json report",
-			hint:    "generate analysis.json",
+			hint:    "generate analysis.json (off by default; -json-export=compact|app|full)",
 			kind:    "bool",
-			value:   func() string { return onOff(!t.opts.NoJSON) },
-			getBool: func() bool { return !t.opts.NoJSON },
-			setBool: func(v bool) { t.opts.NoJSON = !v },
+			value:   func() string { return onOff(t.opts.JSONExportMode() != "") },
+			getBool: func() bool { return t.opts.JSONExportMode() != "" },
+			setBool: func(v bool) {
+				t.opts.NoJSON = !v
+				if v && t.opts.JSONExportMode() == "" {
+					t.opts.JSONExport = "full"
+				}
+				if !v {
+					t.opts.JSONExport, t.opts.JSONCompact = "", false
+				}
+			},
 		},
 		{
 			label:   "clean output",

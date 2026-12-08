@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -262,11 +263,11 @@ var knownLibEntries = []knownLibEntry{
 	// ═══════════════════════════════════════════════════════════════
 	{prefix: "smali/android/", category: "sdk"},
 	{prefix: "smali/androidx/", category: "sdk"},
+	{prefix: "smali/org/chromium/support_lib_boundary/", category: "sdk"},
+	{prefix: "smali/j$/", category: "sdk"}, // desugared Java library
 	{prefix: "smali/com/android/internal/", category: "sdk"},
-	// APK signing library (v1/v2/v3 signature verification helpers). Vendored
-	// by build tools into otherwise unrelated apps; its verifyIntegrity* chunk
-	// helpers are signing plumbing, not app anti-tamper protection.
-	{prefix: "smali/com/android/apksig/", category: "sdk"},
+	// NB: smali/com/android/apksig/ is deliberately NOT whitelisted — see
+	// defaultStandardLibraries() for the on-device-resigning rationale.
 
 	// ═══════════════════════════════════════════════════════════════
 	// GOOGLE — специфичные ПЕРЕД общими!
@@ -274,6 +275,9 @@ var knownLibEntries = []knownLibEntry{
 	{prefix: "smali/com/google/android/gms/internal/play_billing/", category: "billing_lib"}, // billing internal
 	{prefix: "smali/com/google/android/gms/ads/", category: "ads_sdk"},                       // AdMob
 	{prefix: "smali/com/google/android/gms/internal/ads/", category: "ads_sdk"},              // AdMob internal
+	{prefix: "smali/com/google/ads/interactivemedia/", category: "ads_sdk"},                  // Google IMA
+	{prefix: "smali/com/google/android/exoplayer2/", category: "media"},                      // ExoPlayer (before Media3)
+	{prefix: "smali/com/arthenica/", category: "media"},                                      // FFmpegKit / MobileFFmpeg
 	{prefix: "smali/com/google/android/gms/", category: "google"},                            // GMS общий
 	{prefix: "smali/com/google/android/material/", category: "google"},
 	{prefix: "smali/com/google/firebase/", category: "google"},
@@ -281,6 +285,8 @@ var knownLibEntries = []knownLibEntry{
 	{prefix: "smali/com/google/android/ump/", category: "google"},
 	{prefix: "smali/com/google/android/datatransport/", category: "google"},
 	{prefix: "smali/com/google/protobuf/", category: "google"},
+	{prefix: "smali/com/google/rpc/", category: "google"},
+	{prefix: "smali/org/checkerframework/", category: "annotations"},
 	{prefix: "smali/com/google/gson/", category: "google"},
 	{prefix: "smali/com/google/common/", category: "google"},
 
@@ -331,6 +337,9 @@ var knownLibEntries = []knownLibEntry{
 	// COMMON LIBRARIES
 	// ═══════════════════════════════════════════════════════════════
 	{prefix: "smali/com/fasterxml/", category: "common"},
+	{prefix: "smali/com/thoughtworks/xstream/", category: "common"},
+	{prefix: "smali/io/github/xstream/mxparser/", category: "common"},
+	{prefix: "smali/com/sensorsdata/analytics/", category: "analytics"},
 	{prefix: "smali/com/bumptech/glide/", category: "common"},
 	{prefix: "smali/com/airbnb/", category: "common"},
 	{prefix: "smali/dagger/", category: "common"},
@@ -358,6 +367,7 @@ var knownLibEntries = []knownLibEntry{
 	// ═══════════════════════════════════════════════════════════════
 	{prefix: "smali/com/unity3d/player/", category: "engine"},
 	{prefix: "smali/com/unity3d/services/", category: "engine"},
+	{prefix: "smali/com/unity3d/", category: "engine"},
 	{prefix: "smali/bitter/jnibridge/", category: "engine"},
 	{prefix: "smali/org/cocos2dx/", category: "engine"},
 	{prefix: "smali/org/libsdl/", category: "engine"},
@@ -1026,4 +1036,27 @@ func formatSummary(result *ClassificationResult) string {
 	}
 
 	return sb.String()
+}
+
+// EmbeddedClassificationPath reduces a virtual file path to the
+// container-relative path the SDK/library classifier understands.
+// Embedded-container classes carry recovery provenance in front of the real
+// in-container path ("assets/eHBGlxrFwX (staged-stream-recovered)#code/
+// androidx/core/..."); without this normalization neither the classifier nor
+// the FP filter's SDK detector can see the androidx/kotlin prefix, so an
+// entire recovered library tree is scored as application code.
+func EmbeddedClassificationPath(rel string) string {
+	slash := strings.ReplaceAll(filepath.ToSlash(rel), "\\", "/")
+	archive := strings.LastIndex(slash, "!/")
+	if idx := strings.LastIndex(slash, "#code/"); idx >= 0 && idx > archive {
+		tail := slash[idx+len("#code/"):]
+		if !strings.HasPrefix(tail, "smali") {
+			tail = "smali/" + tail
+		}
+		return tail
+	}
+	if archive >= 0 {
+		return slash[archive+2:]
+	}
+	return rel
 }

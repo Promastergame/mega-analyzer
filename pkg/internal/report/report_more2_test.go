@@ -15,8 +15,8 @@ func TestFullReportOptions(t *testing.T) {
 	if opts.MaxHotspots != 100 {
 		t.Errorf("MaxHotspots = %d, want 100", opts.MaxHotspots)
 	}
-	if !opts.ShowEmptyGroups {
-		t.Error("ShowEmptyGroups should be true in full report")
+	if opts.ShowEmptyGroups {
+		t.Error("full report should omit unrelated empty groups")
 	}
 	if opts.MaxPathLen != 0 {
 		t.Errorf("MaxPathLen should be 0 (unlimited) in full report, got %d", opts.MaxPathLen)
@@ -31,8 +31,8 @@ func TestAllReportOptions(t *testing.T) {
 	if opts.MaxDetections != 0 {
 		t.Errorf("MaxDetections should be 0, got %d", opts.MaxDetections)
 	}
-	if !opts.ShowEmptyGroups {
-		t.Error("ShowEmptyGroups should be true in all-options report")
+	if opts.ShowEmptyGroups {
+		t.Error("all-options report should omit unrelated empty groups")
 	}
 }
 

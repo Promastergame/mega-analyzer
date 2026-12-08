@@ -3,17 +3,18 @@ package types
 // Bundle counters are separate from the DEX/Smali pipeline: no fabricated
 // application classes or inferred risk verdict from a zero-file core scan.
 type BundleAnalysisSummary struct {
-	Standalone      bool    `json:"standalone"`
-	Status          string  `json:"status"`
-	Files           int     `json:"files"`
-	StringsTotal    int     `json:"strings_total"`
-	StringsScanned  int     `json:"strings_scanned"`
-	Observations    int     `json:"observations"`
-	RiskSignals     int     `json:"risk_signals"`
-	ScanSeconds     float64 `json:"scan_seconds"`
-	ElapsedSeconds  float64 `json:"elapsed_seconds"`
-	PipelineSeconds float64 `json:"pipeline_seconds"`
-	Verdict         string  `json:"verdict"`
+	Standalone      bool     `json:"standalone"`
+	Status          string   `json:"status"`
+	Files           int      `json:"files"`
+	Kinds           []string `json:"kinds,omitempty"`
+	StringsTotal    int      `json:"strings_total"`
+	StringsScanned  int      `json:"strings_scanned"`
+	Observations    int      `json:"observations"`
+	RiskSignals     int      `json:"risk_signals"`
+	ScanSeconds     float64  `json:"scan_seconds"`
+	ElapsedSeconds  float64  `json:"elapsed_seconds"`
+	PipelineSeconds float64  `json:"pipeline_seconds"`
+	Verdict         string   `json:"verdict"`
 }
 
 type HermesExportCoverage struct {

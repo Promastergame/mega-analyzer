@@ -1,6 +1,7 @@
 package sastrules
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -82,9 +83,22 @@ func TestDetect_GoogleAPIKey(t *testing.T) {
 }
 
 func TestDetect_PrivateKeyBlock(t *testing.T) {
-	ids := scanSnippet(t, `String pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow...";`)
+	body := base64.StdEncoding.EncodeToString(make([]byte, 64))
+	ids := scanSnippet(t, `String pem = "-----BEGIN RSA PRIVATE KEY-----\n`+body+`\n-----END RSA PRIVATE KEY-----";`)
 	if !ids["secret_private_key_block"] {
 		t.Fatalf("expected secret_private_key_block, got %v", ids)
+	}
+}
+
+func TestDetect_PrivateKeyParserDelimitersAreNotKeys(t *testing.T) {
+	for _, src := range []string{
+		`String begin = "-----BEGIN RSA PRIVATE KEY-----"; String end = "-----END PRIVATE KEY-----";`,
+		`String pem = "-----BEGIN PRIVATE KEY-----\nMIIEow...";`,
+		`String pem = "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----";`,
+	} {
+		if scanSnippet(t, src)["secret_private_key_block"] {
+			t.Fatalf("parser delimiter was reported as a private key: %s", src)
+		}
 	}
 }
 
@@ -155,7 +169,7 @@ func TestAllEmbeddedRulesCompile(t *testing.T) {
 }
 
 func TestDetect_IPDisclosure_Revived(t *testing.T) {
-	ids := scanSnippet(t, `String host = "192.168.1.100";`)
+	ids := scanSnippet(t, `String host = "185.220.101.34";`)
 	if !ids["android_ip_disclosure"] {
 		t.Fatalf("expected android_ip_disclosure, got %v", ids)
 	}

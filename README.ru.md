@@ -370,7 +370,7 @@ node bot.mjs --account guest --backend http://localhost:9340   # tier=premium
 analysis_output/
 ├── REPORT.html                 # интерактивный отчёт (открывай первым)
 ├── REPORT.md                   # Markdown для issues и вики
-├── analysis.json               # находки в машиночитаемом виде
+├── analysis.json               # по флагу -json-export=compact|app|full: находки в машиночитаемом виде
 ├── analysis.sarif              # по флагу -sarif: GitHub и GitLab code scanning
 ├── PATCHES.md                  # предложенные патчи
 ├── PATCHES_WITH_FIX.md         # патчи с применённым исправлением

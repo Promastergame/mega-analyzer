@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
+	"mega-analyzer/pkg/internal/filter"
 	"mega-analyzer/pkg/internal/types"
 	"mega-analyzer/pkg/logger"
 )
@@ -24,6 +27,10 @@ import (
 
 // MaxAnalysisSize — максимальный размер файла для анализа (защита от OOM).
 const MaxAnalysisSize = 10 * 1024 * 1024 // 10 MB
+
+// Reuse the same ownership classifier as the rest of the Android pipeline.
+// Its path cache is concurrency safe and also handles recovered DEX origins.
+var sdkOwnership = filter.NewFilter()
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SCOPE BITSET — замена линейного поиска по []PatternScope
@@ -171,9 +178,11 @@ type analysisContext struct {
 	contentLower []byte
 	lineOffsets  *types.LineOffsets
 
-	fileType   types.FileType
-	isTextFile bool
-	isResource bool
+	fileType       types.FileType
+	isTextFile     bool
+	isResource     bool
+	isLibrary      bool
+	ownershipKnown bool
 
 	// Дедупликация
 	seenFindings map[string]struct{}
@@ -219,6 +228,14 @@ func newAnalysisContext(
 	}
 
 	return actx
+}
+
+func (c *analysisContext) isSDKCode() bool {
+	if !c.ownershipKnown {
+		c.ownershipKnown = true
+		c.isLibrary = c.fileType == types.FileTypeSmali && sdkOwnership.ClassifyForPipeline(filter.CanonicalSmaliPath(c.path)).IsLibrary
+	}
+	return c.isLibrary
 }
 
 // findingKey возвращает уникальный ключ для дедупликации.
@@ -677,6 +694,17 @@ func (d *Detector) analyzeSitePatterns(
 			}
 
 			idx := d.findPatternIndex(cp, actx.contentLower)
+			for idx >= 0 && isNonDistributionSiteReference(site, actx, idx) {
+				next := idx + 1
+				if next >= len(actx.content) {
+					idx = -1
+					break
+				}
+				idx = d.findPatternIndex(cp, actx.contentLower[next:])
+				if idx >= 0 {
+					idx += next
+				}
+			}
 			if idx < 0 {
 				continue
 			}
@@ -757,6 +785,17 @@ func (d *Detector) analyzeSitePatterns(
 			}
 
 			loc := prefilter.findRegexIndex(i, j, re, actx.content)
+			for loc != nil && isNonDistributionSiteReference(site, actx, loc[0]) {
+				next := loc[1]
+				if next >= len(actx.content) {
+					loc = nil
+					break
+				}
+				loc = re.FindIndex(actx.content[next:])
+				if loc != nil {
+					loc[0], loc[1] = loc[0]+next, loc[1]+next
+				}
+			}
 			if loc == nil {
 				continue
 			}
@@ -823,6 +862,111 @@ func (d *Detector) analyzeSitePatterns(
 	return nil
 }
 
+var smaliPackageLiteral = regexp.MustCompile(`^(android|app|com|dev|io|me|net|org)\.[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*$`)
+
+// A symbol namespace is attribution inventory, not evidence of distribution.
+// Builders can copy brand namespaces into generated classes. A package ID in
+// a const-string can likewise be an app lookup or blocklist entry. Actual
+// distribution URLs and user-visible brand references still reach the rules.
+func isNonDistributionSiteReference(site *Site, actx *analysisContext, matchOffset int) bool {
+	if actx.isSDKCode() {
+		// A library's diagnostics and symbols (e.g. Guava's "nulled") do
+		// not identify a distribution site. Keep concrete domain witnesses,
+		// including a URL injected into a class under an SDK namespace.
+		start, end := lineBoundsAt(actx.content, matchOffset)
+		line := actx.contentLower[start:end]
+		concreteDomain := false
+		for _, domains := range [][]string{site.Domains, site.HistoricalDomains} {
+			for _, domain := range domains {
+				if domain != "" && bytes.Contains(line, []byte(strings.ToLower(domain))) {
+					concreteDomain = true
+					break
+				}
+			}
+		}
+		if !concreteDomain {
+			return true
+		}
+	}
+	if strings.EqualFold(site.Name, "Baidu") && bytes.HasPrefix(actx.content[matchOffset:], []byte("百度地图")) {
+		return true // Baidu Maps is a separate product from Baidu's APK store.
+	}
+	if actx.fileType != types.FileTypeSmali {
+		return false
+	}
+	start, end := lineBoundsAt(actx.content, matchOffset)
+	line := actx.contentLower[start:end]
+	// Match must lie inside a complete DEX class descriptor, not an URL
+	// or arbitrary literal elsewhere on the same source line.
+	for offset := 0; offset < len(line); {
+		l := bytes.IndexByte(line[offset:], 'l')
+		if l < 0 {
+			break
+		}
+		l += offset
+		if l > 0 && !bytes.ContainsRune([]byte(" \t\"'({:[,"), rune(line[l-1])) {
+			offset = l + 1
+			continue
+		}
+		r := bytes.IndexByte(line[l:], ';')
+		if r < 0 {
+			break
+		}
+		r += l
+		candidate := line[l+1 : r]
+		if start+l < matchOffset && matchOffset < start+r && bytes.ContainsRune(candidate, '/') &&
+			!bytes.ContainsAny(candidate, " \t\"'():{}") && !bytes.Contains(candidate, []byte("://")) {
+			return true
+		}
+		offset = l + 1
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(line), []byte("const-string ")) &&
+		!bytes.HasPrefix(bytes.TrimSpace(line), []byte("const-string/jumbo ")) {
+		return false
+	}
+	quote := bytes.IndexByte(line, '"')
+	if quote < 0 || matchOffset <= start+quote {
+		return false
+	}
+	literal := line[quote+1:]
+	closeQuote := bytes.IndexByte(literal, '"')
+	if closeQuote < 0 || matchOffset >= start+quote+1+closeQuote {
+		return false
+	}
+	literal = literal[:closeQuote]
+	return smaliPackageLiteral.Match(literal) && !slices.Contains(site.Domains, string(literal))
+}
+
+// insideAndroidSystemConstant reports whether the byte at idx sits inside an
+// android.intent.action.* / android.permission.* platform constant: a MOD
+// substring like "_unlocked" inside ACTION_USER_UNLOCKED is the platform
+// action name, not a mod badge (observed on a decoded inner manifest).
+func insideAndroidSystemConstant(content []byte, idx int) bool {
+	start := idx
+	for start > 0 {
+		c := content[start-1]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' {
+			start--
+			continue
+		}
+		break
+	}
+	end := idx
+	for end < len(content) {
+		c := content[end]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' {
+			end++
+			continue
+		}
+		break
+	}
+	token := strings.ToLower(string(content[start:end]))
+	return strings.HasPrefix(token, "android.intent.action.") ||
+		strings.HasPrefix(token, "android.permission.") ||
+		strings.HasPrefix(token, "android.content.action.") ||
+		token == "lock_mode_unlocked"
+}
+
 // analyzeModPatterns — поиск модификационных индикаторов.
 func (d *Detector) analyzeModPatterns(
 	ctx context.Context,
@@ -840,8 +984,31 @@ func (d *Detector) analyzeModPatterns(
 			continue
 		}
 
-		idx := d.findPatternIndex(cp, actx.contentLower)
+		idx := -1
+		for offset := 0; offset < len(actx.contentLower); {
+			next := d.findPatternIndex(cp, actx.contentLower[offset:])
+			if next < 0 {
+				break
+			}
+			idx = offset + next
+			if !insideAndroidSystemConstant(actx.contentLower, idx) {
+				break
+			}
+			result.Observations = append(result.Observations, Finding{
+				Type: "mod", Source: "platform_constant", Pattern: cp.Original,
+				Location: actx.path, Line: actx.lineAt(idx), Confidence: 1,
+				Description: "Android platform/DrawerLayout unlock constant; excluded from piracy evidence",
+			})
+			offset = idx + len(cp.Original)
+			idx = -1
+		}
 		if idx < 0 {
+			continue
+		}
+		if isCatchAllPattern(cp.Original) && actx.isSDKCode() {
+			// Coroutine/locking internals contain _unlocked state names.
+			// Keep specific premium flags or patch evidence even when an
+			// application has placed them inside a library namespace.
 			continue
 		}
 
@@ -891,6 +1058,11 @@ func (d *Detector) analyzeCrackPatterns(
 	hits []bool,
 	result *Result,
 ) error {
+	// Cryptographic SDKs use names such as KeyPairGenerator and keygen in
+	// ordinary implementation code. Treat their vendor namespaces as library
+	// inventory; piracy indicators still run for app-owned wrappers that call
+	// into the SDK.
+	skipCryptoKeygen := isKnownCryptoLibraryPath(actx.path)
 	for i, cp := range config.CrackCompiled {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -898,8 +1070,20 @@ func (d *Detector) analyzeCrackPatterns(
 		if prefilter != nil && anchorMiss(hits, anchorAt(prefilter.crack, i)) {
 			continue
 		}
+		if skipCryptoKeygen && strings.EqualFold(cp.Original, "keygen") {
+			continue
+		}
 
 		idx := d.findPatternIndex(cp, actx.contentLower)
+		if strings.EqualFold(cp.Original, "keygen") {
+			for idx >= 0 && isJCAKeyGenerationReference(actx.contentLower, idx) {
+				next := idx + len(cp.Lower)
+				idx = d.findPatternIndex(cp, actx.contentLower[next:])
+				if idx >= 0 {
+					idx += next
+				}
+			}
+		}
 		if idx < 0 {
 			continue
 		}
@@ -929,6 +1113,23 @@ func (d *Detector) analyzeCrackPatterns(
 		actx.riskTags["crack"] = struct{}{}
 	}
 	return nil
+}
+
+func isKnownCryptoLibraryPath(path string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
+	return strings.Contains(lower, "/org/bouncycastle/") ||
+		strings.Contains(lower, "org/bouncycastle/")
+}
+
+func isJCAKeyGenerationReference(content []byte, offset int) bool {
+	// Kotlin runtime diagnostics preserve expressions such as
+	// "keyGen.generateKeyPair()". They are not activation-key generators.
+	for _, operation := range []string{"keygen.generatekeypair(", "keygen.generatekey("} {
+		if bytes.HasPrefix(content[offset:], []byte(operation)) {
+			return true
+		}
+	}
+	return false
 }
 
 // analyzeObfuscatedURLs turns successfully decoded references to known piracy

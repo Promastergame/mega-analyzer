@@ -5,6 +5,7 @@ package report
 // ═══════════════════════════════════════════════════════════════════════════════
 
 type MarkdownOptions struct {
+	Language Language
 	// Лимиты
 	MaxHotspots        int
 	MaxHotspotDetails  int
@@ -128,7 +129,7 @@ func FullReportOptions() MarkdownOptions {
 	// 0 means "no truncation / unlimited" (see builder helpers).
 	opts.MaxPathLen = 0
 	opts.MaxReasonLen = 0
-	opts.ShowEmptyGroups = true
+	opts.ShowEmptyGroups = false
 	return opts
 }
 
@@ -143,7 +144,7 @@ func AllReportOptions() MarkdownOptions {
 	opts.MaxRecommendations = 0
 	opts.MaxDetections = 0
 	opts.MaxPiracyFindings = 0
-	opts.ShowEmptyGroups = true
+	opts.ShowEmptyGroups = false
 	return opts
 }
 

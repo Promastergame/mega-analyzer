@@ -1,6 +1,7 @@
 package manifestaudit
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -43,6 +44,22 @@ func Audit(target string, m *axml.Manifest) *Report {
 	checkApplicationFlags(r, m)
 	checkSDKConfig(r, m)
 	checkSharedUserID(r, m)
+	r.DeepLinks = collectCustomDeepLinks(m)
+	r.Issues = append(r.Issues, secretDialerCodeIssues(m)...)
+	if role := DetectDefaultSMSAppRole(m); role != nil {
+		r.Issues = append(r.Issues, role.issue())
+	}
+	r.Issues = append(r.Issues, versionNameIssues(r.VersionName)...)
+
+	// Resolved application label + its Unicode-masking audit. The manifest
+	// carries "@string/app_name"; the deception lives in resources.arsc.
+	r.AppLabel = resolveAppLabel(target, m)
+	r.Issues = append(r.Issues, appLabelIssues(r.AppLabel)...)
+	r.Issues = append(r.Issues, intentPriorityIssues(map[string][]axml.Component{
+		"receivers":  m.Receivers,
+		"activities": m.Activities,
+		"services":   m.Services,
+	})...)
 
 	exported := collectExported(r, m)
 	r.ExportedComponents = exported
@@ -483,6 +500,18 @@ func isSystemReceiver(ec ExportedComponent) bool {
 			"android.intent.action.MY_PACKAGE_REPLACED",
 			"android.intent.action.PACKAGE_REPLACED",
 			"android.intent.action.LOCKED_BOOT_COMPLETED",
+			"android.provider.Telephony.SMS_RECEIVED",
+			"android.provider.Telephony.SMS_DELIVER",
+			"android.provider.Telephony.WAP_PUSH_RECEIVED",
+			"android.provider.Telephony.WAP_PUSH_DELIVER",
+			"android.intent.action.PHONE_STATE",
+			"android.intent.action.NEW_OUTGOING_CALL",
+			"android.intent.action.USER_PRESENT",
+			"android.intent.action.USER_UNLOCKED",
+			"android.intent.action.ACTION_POWER_CONNECTED",
+			"android.intent.action.ACTION_POWER_DISCONNECTED",
+			"android.intent.action.BATTERY_LOW",
+			"android.intent.action.BATTERY_OKAY",
 			"android.intent.action.TIME_SET",
 			"android.intent.action.TIMEZONE_CHANGED":
 			continue
@@ -570,7 +599,46 @@ func checkSharedUserID(r *Report, m *axml.Manifest) {
 	})
 }
 
+// versionNameIssues flags machine-generated versionName values. A packer that
+// randomizes the package id and class names usually randomizes the version
+// too (observed: "32904238.21267919.884095.89523569" — four numeric segments
+// far beyond any real versioning scheme). Informational: it corroborates a
+// randomized build identity, it is not a defect on its own.
+func versionNameIssues(version string) []Issue {
+	v := strings.TrimSpace(version)
+	if v == "" || len(v) < 15 {
+		return nil
+	}
+	segments := strings.Split(v, ".")
+	if len(segments) < 3 {
+		return nil
+	}
+	for _, s := range segments {
+		if !isAllDigits(s) || len(s) == 0 {
+			return nil // mixed schemes like "2.4.1" stay out
+		}
+	}
+	return []Issue{{
+		ID:          "anomalous_version_name",
+		Title:       "Anomalous machine-generated versionName",
+		Description: fmt.Sprintf("versionName=\"%s\" is a numeric blob of %d segments; a build with a randomized identity (random package, random class names) usually randomizes the version string the same way.", v, len(segments)),
+		Severity:    SevInfo,
+		Score:       0,
+		Reference:   "packer fingerprint",
+	}}
+}
+
+func isAllDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 func finalizeIssues(r *Report) {
+	dedupeIssues(r)
 	// Stable severity-then-score order, then count per severity.
 	sort.SliceStable(r.Issues, func(i, j int) bool {
 		if r.Issues[i].Severity != r.Issues[j].Severity {
@@ -595,6 +663,35 @@ func finalizeIssues(r *Report) {
 			r.Counts.Info++
 		}
 	}
+}
+
+// dedupeIssues collapses repeated reports for the same manifest object while
+// preserving findings for distinct components that share an issue ID. If
+// duplicates disagree, keep the stronger assessment.
+func dedupeIssues(r *Report) {
+	if r == nil || len(r.Issues) < 2 {
+		return
+	}
+	type issueKey struct {
+		id, component string
+		kind          ComponentKind
+	}
+	indices := make(map[issueKey]int, len(r.Issues))
+	unique := make([]Issue, 0, len(r.Issues))
+	for _, item := range r.Issues {
+		key := issueKey{id: item.ID, kind: item.ComponentKind, component: item.Component}
+		if index, exists := indices[key]; exists {
+			kept := unique[index]
+			if severityRank(item.Severity) > severityRank(kept.Severity) ||
+				(severityRank(item.Severity) == severityRank(kept.Severity) && item.Score > kept.Score) {
+				unique[index] = item
+			}
+			continue
+		}
+		indices[key] = len(unique)
+		unique = append(unique, item)
+	}
+	r.Issues = unique
 }
 
 func severityRank(s Severity) int {

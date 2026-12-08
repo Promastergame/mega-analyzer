@@ -2,6 +2,8 @@ package rating
 
 import (
 	"encoding/json"
+	"maps"
+	"math"
 	"strings"
 
 	"mega-analyzer/pkg/internal/finding"
@@ -19,21 +21,61 @@ func ResultProfile(result *types.AnalysisResult) (RiskProfile, bool) {
 	}
 	switch profile := result.RiskProfile.(type) {
 	case RiskProfile:
+		profile.Categories = maps.Clone(profile.Categories)
+		normalizeSavedCategoryScores(&profile)
+		if unresolvedEmbeddedCode(result) {
+			applyEvidenceLimits(result, &profile)
+		}
 		return profile, true
 	case *RiskProfile:
 		if profile != nil {
-			return *profile, true
+			copy := *profile
+			copy.Categories = maps.Clone(copy.Categories)
+			normalizeSavedCategoryScores(&copy)
+			if unresolvedEmbeddedCode(result) {
+				applyEvidenceLimits(result, &copy)
+			}
+			return copy, true
 		}
 	case map[string]interface{}:
 		if _, ok := profile["overall_score"]; ok {
 			data, err := json.Marshal(profile)
 			var decoded RiskProfile
 			if err == nil && json.Unmarshal(data, &decoded) == nil {
+				normalizeSavedCategoryScores(&decoded)
+				if unresolvedEmbeddedCode(result) {
+					applyEvidenceLimits(result, &decoded)
+				}
 				return decoded, true
 			}
 		}
 	}
+	if unresolvedEmbeddedCode(result) {
+		return ComputeResultProfile(result), true
+	}
 	return RiskProfile{}, false
+}
+
+func normalizeSavedCategoryScores(profile *RiskProfile) {
+	for key, cat := range profile.Categories {
+		if cat.Score100 != 0 || cat.Score == 0 {
+			continue
+		}
+		score := cat.ScoreOutOf100()
+		// Legacy partial profiles hard-capped all categories at 8/HIGH even
+		// when their confirmed critical malware supported an overall 92.
+		// Restore that category from its retained count and strongest finding.
+		if profile.Inconclusive && profile.OverallScore >= 85 && cat.Score == 8 && cat.MaxScore >= 90 && cat.Count > 0 {
+			raw := int(math.Min(10, math.Round(math.Min(10, cat.MaxScore/10)+2.5*math.Log10(float64(cat.Count))))) * 10
+			score = min(profile.OverallScore, raw)
+		}
+		cat.Score100, cat.Score, cat.Level = score, (score+5)/10, LevelForScore(score)
+		profile.Categories[key] = cat
+	}
+}
+
+func unresolvedEmbeddedCode(result *types.AnalysisResult) bool {
+	return result != nil && result.CodeRecovery != nil && (result.CodeRecovery.Status == "incomplete" || result.CodeRecovery.UnresolvedSources > 0 || result.CodeRecovery.Budgeted > 0)
 }
 
 // ComputeResultProfile scores actionable typed findings. Inventory and
@@ -41,13 +83,14 @@ func ResultProfile(result *types.AnalysisResult) (RiskProfile, bool) {
 // Raw match counts and repeated translations must not increase their risk.
 func ComputeResultProfile(result *types.AnalysisResult) RiskProfile {
 	var classified []types.ClassifiedFinding
+	var malware, vulnerabilities []types.ClassifiedFinding
 	if result != nil {
 		items := finding.Dedupe(result.Findings)
 		for _, item := range items {
 			if item.Kind != finding.KindMalware && item.Kind != finding.KindVulnerability {
 				continue
 			}
-			score := findingSeverityScore(item.Severity)
+			score := findingSeverityScoreForKind(item.Kind, item.Severity)
 			if score == 0 {
 				continue
 			}
@@ -55,7 +98,7 @@ func ComputeResultProfile(result *types.AnalysisResult) RiskProfile {
 			if item.Kind == finding.KindMalware && MapCategory(category) == CatSecurity {
 				category = types.CategoryMalware
 			}
-			classified = append(classified, types.ClassifiedFinding{
+			entry := types.ClassifiedFinding{
 				Verdict:    types.VerdictConfirmedAppRisk,
 				FinalScore: score,
 				Original: &types.Match{
@@ -63,34 +106,105 @@ func ComputeResultProfile(result *types.AnalysisResult) RiskProfile {
 					SourceLocation: types.SourceLocation{File: item.Fingerprint},
 					Pattern:        item.RuleID,
 				},
-			})
+			}
+			classified = append(classified, entry)
+			if item.Kind == finding.KindMalware {
+				malware = append(malware, entry)
+			} else {
+				vulnerabilities = append(vulnerabilities, entry)
+			}
 		}
 	}
 	profile := ComputeProfile(classified)
 	if result != nil {
 		applyEvidenceLimits(result, &profile)
+		// Apply the same severity, duplicate and partial-coverage rules within each domain.
+		domainScore := func(entries []types.ClassifiedFinding) int {
+			if len(entries) == 0 {
+				return 0
+			}
+			domain := ComputeProfile(entries)
+			applyEvidenceLimits(result, &domain)
+			return domain.OverallScore
+		}
+		profile.Scores = &DomainScores{Vulnerabilities: domainScore(vulnerabilities), Malware: domainScore(malware)}
+		// No scored defect is not a safety verdict while a source-backed
+		// behavioral candidate still needs its origin or data use checked.
+		if profile.OverallScore == 0 && !profile.Inconclusive && contextualInventory(result) {
+			profile.OverallLevel = "REVIEW"
+			profile.PrimaryRisk = "Unresolved behavioral context"
+		}
 	}
 	return profile
 }
 
+// Vulnerability findings use an exploitability-weighted scale. Manifest
+// hygiene issues such as cleartext traffic and an exported receiver are real
+// defects, but two MEDIUM platform findings should not look like a HIGH-risk
+// application. Malware and high-impact vulnerability severities retain the
+// common 0-100 evidence scale.
+func findingSeverityScoreForKind(kind finding.Kind, severity string) float64 {
+	if kind == finding.KindVulnerability && strings.EqualFold(strings.TrimSpace(severity), "medium") {
+		return 10
+	}
+	return findingSeverityScore(severity)
+}
+
+func contextualInventory(result *types.AnalysisResult) bool {
+	for _, item := range result.Findings {
+		if item.Kind != finding.KindInventory || item.Explanation == nil ||
+			(item.Explanation.Status != "needs_context" && item.Explanation.Status != "candidate") {
+			continue
+		}
+		for _, evidence := range item.Evidence {
+			if evidence.Location.File != "" && evidence.Location.Line > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // inconclusiveScoreCap is the highest score an inconclusive run may report.
-// 84 is the top of the HIGH band: evidence that is incomplete or weakly
-// corroborated can still say "HIGH risk", never an unconditional CRITICAL.
+// 84 is the top of the HIGH band: incomplete analysis can still say "HIGH
+// risk", never an unconditional CRITICAL.
 const inconclusiveScoreCap = 84
 
-// applyEvidenceLimits reconciles the score with its own evidence quality.
-// Two conditions make a verdict inconclusive:
-//   - the run hit a coverage or data-flow budget, so unanalyzed code could
-//     change the answer ("315 analyzed of 313 total" and truncated slicing
-//     must not be reported as a final CRITICAL);
-//   - the mean hotspot confidence is very low while the score claims the
-//     maximum — "Risk 100/100 at Confidence 12%" is a contradiction, so the
-//     score is capped at the HIGH band and the profile is flagged.
+// inconclusiveScoreCapCritical is the ceiling for inconclusive runs whose
+// confirmed findings include a CRITICAL malware verdict. An incomplete
+// recovery must not read as "less severe" when the recovered evidence itself
+// carries the strongest rating (observed: a double-CRITICAL RAT dropper
+// reported 84/100 — the inconclusive cap — while the aggregation engine
+// had produced two independent critical verdicts).
+const inconclusiveScoreCapCritical = 92
+
+// evidenceCap picks the inconclusive ceiling from the strongest confirmed
+// finding: CRITICAL evidence earns the higher cap, everything else stays at
+// the conservative default.
+func evidenceCap(result *types.AnalysisResult) int {
+	if result == nil {
+		return inconclusiveScoreCap
+	}
+	for i := range result.Findings {
+		if result.Findings[i].Kind == finding.KindMalware && result.Findings[i].Severity == "critical" {
+			return inconclusiveScoreCapCritical
+		}
+	}
+	return inconclusiveScoreCap
+}
+
+// applyEvidenceLimits marks incomplete coverage, recovery and data-flow as
+// provisional. Hotspot prioritization and an optional licensing/protection
+// classifier are not confidence estimates for the retained static findings.
 func applyEvidenceLimits(result *types.AnalysisResult, profile *RiskProfile) {
 	if profile == nil {
 		return
 	}
 	var reasons []string
+	unresolvedCode := unresolvedEmbeddedCode(result)
+	if unresolvedCode {
+		reasons = append(reasons, "embedded code could not be fully recovered or scanned; the visible shell does not establish application safety")
+	}
 
 	if result.DataFlowStats.SliceLimitReached || result.DataFlowStats.Cancelled ||
 		result.DataFlowStats.LimitReached || result.DataFlowStats.SlicesTruncated > 0 {
@@ -101,50 +215,56 @@ func applyEvidenceLimits(result *types.AnalysisResult, profile *RiskProfile) {
 		reasons = append(reasons,
 			"file coverage limit reached; parts of the archive were not analyzed")
 	}
+	if result.Coverage.ParseFailed > 0 || result.Coverage.FilesFailed > 0 ||
+		result.Coverage.SkippedBySize > 0 || result.Coverage.SkippedByLimit > 0 {
+		reasons = append(reasons,
+			"some archive entries were skipped or could not be analyzed")
+	}
 	if result.Run != nil && result.Run.Status == "incomplete" {
-		reasons = append(reasons,
-			"run stopped before full coverage ("+result.Run.StopReason+")")
-	}
-	// The neuroclassifier is the confirmation layer: with it unavailable the
-	// static score carries the whole verdict, so flag the degradation.
-	if result.GNNDiagnostics != nil && result.GNNDiagnostics.Status == "unavailable" {
-		reasons = append(reasons,
-			"neuroclassifier (GNN) unavailable; ML confirmation did not run")
-	}
-	// Only compare confidence against the score when hotspots exist: an
-	// empty hotspot list means "confidence not measured", not "weak
-	// evidence" (typed-finding-only results, legacy and unit-test paths).
-	if len(result.Hotspots) > 0 {
-		confidence := MeanHotspotConfidence(result.Hotspots)
-		if confidence < 0.25 && profile.OverallScore >= 85 {
-			reasons = append(reasons,
-				"evidence confidence is low relative to the claimed score")
+		switch result.Run.StopReason {
+		case "gnn_unavailable":
+			// Optional protection predictions have their own run diagnostic.
+			// Static coverage and recovery limitations are evaluated above.
+		case "timeout":
+			reasons = append(reasons, "analysis timed out before completing all requested stages")
+		case "cancelled":
+			reasons = append(reasons, "analysis was cancelled before completing all requested stages")
+		case "pipeline_error":
+			reasons = append(reasons, "analysis pipeline stopped after an internal error")
+		default:
+			// More specific data-flow, file-coverage and recovery limits are
+			// already reported above. Avoid implying the archive walk stopped.
+			if len(reasons) == 0 {
+				reasons = append(reasons, "analysis was marked incomplete; inspect the run limitations")
+			}
 		}
 	}
-
 	if len(reasons) == 0 {
 		return
 	}
 	profile.Inconclusive = true
 	profile.InconclusiveReason = strings.Join(reasons, "; ")
-	if profile.OverallScore > inconclusiveScoreCap {
-		profile.OverallScore = inconclusiveScoreCap
+	if unresolvedCode && profile.OverallScore == 0 {
+		profile.OverallLevel = "UNKNOWN"
+	}
+	capScore := evidenceCap(result)
+	if profile.OverallScore > capScore {
+		profile.OverallScore = capScore
 		profile.OverallLevel = LevelForScore(profile.OverallScore)
-		for key, cat := range profile.Categories {
-			// A capped overall verdict cannot keep CRITICAL category levels.
-			if cat.Score > 8 {
-				cat.Score = 8
-				cat.Level = "HIGH"
-				profile.Categories[key] = cat
-			}
+	}
+	for key, cat := range profile.Categories {
+		if score := cat.ScoreOutOf100(); score > capScore {
+			cat.Score100 = capScore
+			cat.Score = (capScore + 5) / 10
+			cat.Level = LevelForScore(capScore)
+			profile.Categories[key] = cat
 		}
 	}
 }
 
-// MeanHotspotConfidence is the report-side evidence-confidence metric
+// MeanHotspotConfidence is the report-side hotspot prioritization heuristic
 // (mean over hotspots of decision-point confidence, or critical-ratio and
-// score blend), shared with rating so score and confidence can never be
-// computed from different rules.
+// score blend). It is not calibrated confidence in the application verdict.
 func MeanHotspotConfidence(hotspots []types.Hotspot) float64 {
 	if len(hotspots) == 0 {
 		return 0

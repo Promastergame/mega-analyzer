@@ -34,6 +34,13 @@ func extractInventory(root string) (*Report, error) {
 			r.Warnings = append(r.Warnings, filepath.ToSlash(path)+": "+reason)
 		}
 	}
+	reject := func(path string) {
+		r.Incomplete = true
+		r.RejectedMetadata++
+		if len(r.RejectedMetadataNames) < maxRejectedNames {
+			r.RejectedMetadataNames = append(r.RejectedMetadataNames, rejectedMetadataName(path))
+		}
+	}
 	entries := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -52,11 +59,12 @@ func extractInventory(root string) (*Report, error) {
 			return nil
 		}
 		name := d.Name()
-		if !strings.HasSuffix(name, ".version") && name != "go.mod" && name != "pom.properties" {
-			return nil
-		}
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
+		rootProperties := !strings.Contains(rel, "/") && strings.HasSuffix(name, ".properties")
+		if !strings.HasSuffix(name, ".version") && name != "go.mod" && name != "pom.properties" && !rootProperties {
+			return nil
+		}
 		if !d.Type().IsRegular() {
 			warn(rel, "non-regular metadata skipped")
 			return nil
@@ -66,13 +74,31 @@ func extractInventory(root string) (*Report, error) {
 			warn(rel, "metadata could not be read")
 			return nil
 		}
-		data, err := io.ReadAll(io.LimitReader(f, maxMetadataBytes+1))
+		limit := maxMarkerMetadataBytes
+		if name == "go.mod" {
+			limit = maxMetadataBytes
+		}
+		data, err := io.ReadAll(io.LimitReader(f, int64(limit+1)))
 		f.Close()
-		if err != nil || len(data) > maxMetadataBytes {
-			warn(rel, "metadata unreadable or exceeds 256 KiB")
+		if err != nil {
+			warn(rel, "metadata could not be read")
+			return nil
+		}
+		if len(data) > limit {
+			if name == "go.mod" {
+				warn(rel, "module metadata exceeds 256 KiB")
+			} else if strings.HasSuffix(name, ".version") || name == "pom.properties" || sdkPropertiesFilename(name) {
+				reject(rel)
+			}
 			return nil
 		}
 		text := strings.TrimPrefix(string(data), "\ufeff")
+		if !printableMetadata(text) {
+			if name == "go.mod" || strings.HasSuffix(name, ".version") || name == "pom.properties" || sdkPropertiesFilename(name) {
+				reject(rel)
+			}
+			return nil
+		}
 		switch {
 		case name == "go.mod":
 			deps, complete := parseGoRequirements(text)
@@ -82,26 +108,19 @@ func extractInventory(root string) (*Report, error) {
 			for _, dep := range deps {
 				add(dep, rel)
 			}
-		case name == "pom.properties":
-			values := make(map[string]string)
-			for _, line := range strings.Split(text, "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
-					continue
-				}
-				if key, value, ok := strings.Cut(line, "="); ok {
-					values[strings.TrimSpace(key)] = strings.TrimSpace(value)
-				}
-			}
-			if values["artifactId"] != "" {
-				add(javaDependency(values["groupId"], values["artifactId"], values["version"]), rel)
+		case name == "pom.properties" || rootProperties:
+			if dep, ok, invalid := inspectDependencyProperties(name, text); ok {
+				add(dep, rel)
+			} else if invalid {
+				reject(rel)
 			}
 		default:
-			version := strings.TrimSpace(text)
-			if strings.HasPrefix(version, "task") {
-				version = "dynamic"
-			}
+			version, valid := metadataVersion(text)
 			group, name := getGroupName(strings.TrimSuffix(name, ".version"))
+			if !valid || !metadataCoordinate(name) || (group != "" && !metadataCoordinate(group)) {
+				reject(rel)
+				return nil
+			}
 			add(javaDependency(group, name, version), rel)
 		}
 		return nil

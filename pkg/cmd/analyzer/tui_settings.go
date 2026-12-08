@@ -58,7 +58,7 @@ func (t *tuiState) allRows() []menuRow {
 	flags := map[string]string{
 		"target": "target", "output": "output", "profile": "profile", "workers": "workers", "timeout": "timeout", "max-files": "max-files", "report": "report",
 		"callgraph": "callgraph", "correlations": "correlations", "deep scan": "deep-scan", "artifacts": "artifacts", "machine code": "scan-native",
-		"obb scan": "obb-scan", "cache scan": "cache-scan", "ml cache script": "ml-cache-script", "dex only": "dex-only", "html report": "no-html", "json report": "no-json",
+		"obb scan": "obb-scan", "cache scan": "cache-scan", "ml cache script": "ml-cache-script", "dex only": "dex-only", "html report": "no-html", "json report": "json-export",
 		"clean output": "clean-output", "ml patcher": "ml-patch", "make-server": "make-server", "jni bridge": "jni-bridge", "privacy": "privacy", "graph explorer": "graph-explorer", "firmware / IoT": "firmware",
 		"mobsf all": "mobsf-all", "sast rules": "sast-rules", "trackers (Exodus)": "trackers", "nsc audit": "nsc-audit", "manifest audit": "manifest-audit", "apkid": "apkid",
 		"medium all": "medium-all", "playstore": "playstore", "sbom": "sbom", "permmap": "permmap", "cert audit": "cert-audit", "malware domains": "malware-domains", "niap": "niap",

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	httppprof "net/http/pprof"
 	"os"
+	"path/filepath"
 	"runtime/pprof"
 	"time"
 )
@@ -19,6 +20,7 @@ import (
 // Profiler manages pprof HTTP server for runtime profiling
 type Profiler struct {
 	server    *http.Server
+	listener  net.Listener
 	addr      string
 	cpuFile   *os.File
 	cpuOutput string
@@ -65,6 +67,7 @@ func (p *Profiler) Start() error {
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s: %w", p.addr, err)
 	}
+	p.listener = listener
 
 	go func() {
 		if err := p.server.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -72,7 +75,7 @@ func (p *Profiler) Start() error {
 		}
 	}()
 
-	fmt.Fprintf(os.Stderr, "pprof server started on http://%s\n", p.addr)
+	fmt.Fprintf(os.Stderr, "pprof server started on http://%s\n", listener.Addr())
 	return nil
 }
 
@@ -88,6 +91,7 @@ func (p *Profiler) Stop() error {
 	if err := p.server.Shutdown(ctx); err != nil {
 		return fmt.Errorf("failed to shutdown pprof server: %w", err)
 	}
+	p.listener = nil
 
 	fmt.Fprintf(os.Stderr, "pprof server stopped\n")
 	return nil
@@ -101,6 +105,15 @@ func (p *Profiler) Enable() {
 // IsEnabled returns true if profiler is enabled
 func (p *Profiler) IsEnabled() bool {
 	return p.enabled
+}
+
+// Addr returns the bound pprof address, including an OS-assigned port when
+// the server was started with :0.
+func (p *Profiler) Addr() string {
+	if p != nil && p.listener != nil {
+		return p.listener.Addr().String()
+	}
+	return ""
 }
 
 // StartCPUProfile starts CPU profiling to a file
@@ -118,6 +131,11 @@ func (p *Profiler) startCPUProfile(filename string, staged bool) error {
 	if staged {
 		f, err = os.CreateTemp("", "mega-analyzer-cpu-*.pprof")
 	} else {
+		if dir := filepath.Dir(filename); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("failed to create profile directory: %w", err)
+			}
+		}
 		f, err = os.Create(filename)
 	}
 	if err != nil {
@@ -183,6 +201,11 @@ func (p *Profiler) WriteHeapProfile(filename string) error {
 		return nil
 	}
 
+	if dir := filepath.Dir(filename); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("failed to create profile directory: %w", err)
+		}
+	}
 	f, err := os.Create(filename)
 	if err != nil {
 		return fmt.Errorf("failed to create heap profile file: %w", err)

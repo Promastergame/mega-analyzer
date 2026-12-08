@@ -9,8 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"mega-analyzer/pkg/internal/filter"
+	"mega-analyzer/pkg/internal/precisiongate"
 )
 
 const (
@@ -65,9 +69,10 @@ func isCodeFile(name string) bool {
 }
 
 type compiledPattern struct {
-	re      *regexp.Regexp
-	matched bool
-	file    string
+	re       *regexp.Regexp
+	matched  bool
+	file     string
+	location Location
 }
 
 type compiledRule struct {
@@ -81,6 +86,7 @@ type compiledRule struct {
 type patternRef struct {
 	p        *compiledPattern
 	excludes []*regexp.Regexp
+	rule     Rule
 }
 
 func compileRules(rules []Rule) []*compiledRule {
@@ -126,17 +132,77 @@ func lineExcluded(line string, excludes []*regexp.Regexp) bool {
 // matchText scans one file's text line by line against not-yet-matched
 // patterns. Files are processed one at a time; nothing is retained.
 func matchText(text, file string, refs []*patternRef) {
-	for _, line := range strings.Split(text, "\n") {
+	matchSourceText(text, file, refs, false)
+}
+
+func matchSourceText(text, file string, refs []*patternRef, library bool) {
+	className, method := "", ""
+	registers := map[string]string{}
+	for lineNumber, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, ".class ") {
+			parts := strings.Fields(trimmed)
+			className = parts[len(parts)-1]
+		}
+		if strings.HasPrefix(trimmed, ".method ") {
+			parts := strings.Fields(trimmed)
+			method = parts[len(parts)-1]
+			registers = map[string]string{}
+		}
+		if strings.HasPrefix(trimmed, ".end method") {
+			method = ""
+		}
+		if m := smaliStringAssignment.FindStringSubmatch(trimmed); m != nil {
+			delete(registers, m[1])
+			if value, err := strconv.Unquote(m[2]); err == nil {
+				registers[m[1]] = value
+			}
+		} else if m := smaliRegisterAssignment.FindStringSubmatch(trimmed); m != nil {
+			delete(registers, m[1])
+		}
 		for _, ref := range refs {
-			if ref.p.matched {
+			if ref.p.matched || (library && !sdkControlActionable(ref.rule.ID)) {
 				continue
 			}
-			if ref.p.re.MatchString(line) && !lineExcluded(line, ref.excludes) {
+			loc := ref.p.re.FindStringIndex(line)
+			if strings.HasSuffix(ref.rule.ID, "-plaintext-secrets") && smaliSecretPreferenceWrite(line, registers) {
+				loc = []int{0, len(line)}
+			}
+			if loc != nil && !lineExcluded(line, ref.excludes) {
+				if !precisiongate.Evaluate(precisiongate.Candidate{Category: "niap", Keyword: line[loc[0]:loc[1]], FilePath: file, Context: precisiongate.CodeCtx, Line: line}).Keep {
+					continue
+				}
 				ref.p.matched = true
 				ref.p.file = file
+				ref.p.location = Location{File: file, Line: lineNumber + 1, Class: className, Method: method, Snippet: strings.TrimSpace(line), IsLibrary: library}
 			}
 		}
 	}
+}
+
+var smaliStringAssignment = regexp.MustCompile(`^const-string(?:/jumbo)?\s+([vp]\d+),\s*("(?:[^"\\]|\\.)*")`)
+var smaliRegisterAssignment = regexp.MustCompile(`^(?:const(?:/[a-z0-9]+)?|move[-a-z/]*|[is]get[-a-z/]*|aget[-a-z/]*|new-instance|new-array)\s+([vp]\d+)`)
+var credentialKey = regexp.MustCompile(`(?i)password|passwd|pwd|secret|token|api_?key`)
+
+// Match the actual SharedPreferences editor invocation and its key register,
+// rather than treating any string mentioning a token as a credential write.
+func smaliSecretPreferenceWrite(line string, registers map[string]string) bool {
+	if !strings.Contains(line, "Landroid/content/SharedPreferences$Editor;->putString(") {
+		return false
+	}
+	begin, end := strings.Index(line, "{"), strings.Index(line, "}")
+	if begin < 0 || end <= begin {
+		return false
+	}
+	args := strings.Split(line[begin+1:end], ",")
+	if len(args) != 3 {
+		return false
+	}
+	return credentialKey.MatchString(registers[strings.TrimSpace(args[1])])
+}
+
+func sdkControlActionable(id string) bool {
+	return strings.HasSuffix(id, "-tls-bypass") || strings.HasSuffix(id, "-plaintext-secrets")
 }
 
 func allMatched(refs []*patternRef) bool {
@@ -183,7 +249,7 @@ func AnalyzeWithRules(target string, rules []Rule) (*Report, error) {
 		}
 		for _, g := range cr.groups {
 			for _, p := range g {
-				ref := &patternRef{p: p, excludes: cr.excludes}
+				ref := &patternRef{p: p, excludes: cr.excludes, rule: cr.rule}
 				if cr.rule.Type == "manifest" {
 					manifestRefs = append(manifestRefs, ref)
 				} else {
@@ -195,6 +261,17 @@ func AnalyzeWithRules(target string, rules []Rule) (*Report, error) {
 
 	manifestSeen := false
 	manifestBinary := false
+	sourceFilter := filter.NewFilter()
+	scanCode := func(data []byte, name string) {
+		name = filepath.ToSlash(name)
+		library := sourceFilter.ClassifyForPipeline(name).IsLibrary
+		if library {
+			rep.SDKFilesSkipped++
+		} else {
+			rep.CodeFilesScanned++
+		}
+		matchSourceText(string(data), name, codeRefs, library)
+	}
 
 	if info.IsDir() {
 		walkErr := filepath.WalkDir(target, func(path string, d fs.DirEntry, err error) error {
@@ -234,8 +311,7 @@ func AnalyzeWithRules(target string, rules []Rule) (*Report, error) {
 				}
 				return nil
 			}
-			rep.CodeFilesScanned++
-			matchText(string(data), rel, codeRefs)
+			scanCode(data, rel)
 			if allMatched(codeRefs) && allMatched(manifestRefs) {
 				return fs.SkipAll // everything found; stop early
 			}
@@ -284,14 +360,13 @@ func AnalyzeWithRules(target string, rules []Rule) (*Report, error) {
 				}
 				continue
 			}
-			rep.CodeFilesScanned++
-			matchText(string(data), f.Name, codeRefs)
+			scanCode(data, f.Name)
 		}
 	}
 
 	score := 0
 	for _, cr := range crs {
-		m := Match{RuleID: cr.rule.ID, Message: cr.rule.Message, Type: cr.rule.Type}
+		m := Match{RuleID: cr.rule.ID, Message: cr.rule.Message, Type: cr.rule.Type, Weight: cr.rule.Severity}
 		switch {
 		case cr.rule.Manual || !cr.valid || len(cr.groups) == 0:
 			m.Status = StatusManual
@@ -304,6 +379,7 @@ func AnalyzeWithRules(target string, rules []Rule) (*Report, error) {
 			rep.ManualReview++
 		case cr.rule.Type == "manifest" && (!manifestSeen || manifestBinary):
 			m.Status = StatusManual
+			m.Message = "Manifest permission declaration could not be evaluated"
 			if manifestBinary {
 				m.Evidence = "binary (AXML) AndroidManifest.xml; decode with apktool first"
 			} else {
@@ -314,6 +390,9 @@ func AnalyzeWithRules(target string, rules []Rule) (*Report, error) {
 			matched, evidence := evalRule(cr)
 			m.Matched = matched
 			m.Evidence = evidence
+			if matched {
+				m.Locations = matchedLocations(cr)
+			}
 			if cr.rule.Type != "manifest" && !matched &&
 				(rep.CodeFilesScanned == 0 || rep.CodeFilesSkipped > 0 || rep.UnsupportedCode > 0) {
 				m.Status = StatusManual
@@ -355,8 +434,7 @@ func AnalyzeWithRules(target string, rules []Rule) (*Report, error) {
 	// Counting fails instead meant a single TLS bypass scored "mostly
 	// compliant" and four weight-1 misses scored "non-compliant".
 	switch {
-	case score == 0 && rep.ManualReview > 0 &&
-		(rep.CodeFilesScanned == 0 || rep.CodeFilesSkipped > 0 || rep.UnsupportedCode > 0):
+	case score == 0 && rep.ManualReview > 0:
 		rep.Verdict = "unknown"
 	case score == 0:
 		rep.Verdict = "compliant"
@@ -396,7 +474,7 @@ func evalRule(cr *compiledRule) (bool, string) {
 		if gm {
 			for _, p := range g {
 				if len(evidence) < maxEvidence {
-					evidence = append(evidence, p.file+": "+p.re.String())
+					evidence = append(evidence, fmt.Sprintf("%s:%d: %s", p.file, p.location.Line, p.location.Snippet))
 				}
 			}
 		}
@@ -407,4 +485,30 @@ func evalRule(cr *compiledRule) (bool, string) {
 		}
 	}
 	return matched, strings.Join(evidence, "; ")
+}
+
+// matchedLocations includes evidence only from completed AND groups.
+func matchedLocations(cr *compiledRule) []Location {
+	var locations []Location
+	seen := map[string]bool{}
+	for _, group := range cr.groups {
+		complete := true
+		for _, p := range group {
+			if !p.matched {
+				complete = false
+				break
+			}
+		}
+		if !complete {
+			continue
+		}
+		for _, p := range group {
+			key := fmt.Sprintf("%s:%d", p.location.File, p.location.Line)
+			if !seen[key] && len(locations) < maxEvidence {
+				locations = append(locations, p.location)
+				seen[key] = true
+			}
+		}
+	}
+	return locations
 }

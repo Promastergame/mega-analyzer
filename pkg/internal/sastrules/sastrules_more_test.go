@@ -3,6 +3,8 @@ package sastrules
 import (
 	"strings"
 	"testing"
+
+	"mega-analyzer/pkg/internal/scanbus"
 )
 
 func TestNormalizeSeverity(t *testing.T) {
@@ -52,11 +54,27 @@ func TestInterestingPath(t *testing.T) {
 			t.Errorf("interestingPath(%q) = false, want true", p)
 		}
 	}
-	no := []string{"image.png", "binary.so", "README.md", "data.bin"}
+	no := []string{"image.png", "binary.so", "README.md", "data.bin", "classes.dex"}
 	for _, p := range no {
 		if interestingPath(p) {
 			t.Errorf("interestingPath(%q) = true, want false", p)
 		}
+	}
+}
+
+func TestScanFilesSkipsRawBinaryEntries(t *testing.T) {
+	eng := NewEngineFromRuleSets([]RuleSet{{Name: "test", Rules: []Rule{
+		{ID: "integrity", Title: "integrity", Severity: "high", PatternType: PatRegex, Pattern: `getCertificateFingerprint`},
+	}}})
+	files := make(chan scanbus.File, 1)
+	files <- scanbus.File{Path: "classes5.dex", Data: []byte("getCertificateFingerprint")}
+	close(files)
+	rep, err := eng.ScanFiles("app.apk", files)
+	if err != nil {
+		t.Fatalf("ScanFiles: %v", err)
+	}
+	if rep.FilesScanned != 0 || len(rep.Matches) != 0 {
+		t.Fatalf("raw DEX must be skipped by text SAST scanner: files=%d matches=%#v", rep.FilesScanned, rep.Matches)
 	}
 }
 

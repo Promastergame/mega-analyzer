@@ -7,3 +7,6 @@ edition = "2021"
 omnisec-cfg = { path = "../omnisec-cfg" }
 omnisec-ir = { path = "../omnisec-ir" }
 omnisec-core = { path = "../omnisec-core" }
+
+[lints]
+workspace = true

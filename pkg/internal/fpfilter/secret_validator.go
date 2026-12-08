@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"mega-analyzer/pkg/internal/secrets"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -38,7 +39,7 @@ func NewSecretValidator() *SecretValidator {
 			{"anthropic_key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`), 0.95},
 			{"slack_token", regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{10,}\b`), 0.96},
 			{"stripe_key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b`), 0.96},
-			{"private_key_block", regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----`), 0.99},
+			{"private_key_block", regexp.MustCompile(secrets.PEMPrivateKeyPattern), 0.99},
 			{"firebase_db_url", regexp.MustCompile(`https://[a-z0-9\-]+\.firebaseio\.com`), 0.7},
 		},
 		// Common non-secret placeholders that masquerade as keys.
@@ -78,6 +79,9 @@ func (v *SecretValidator) Validate(match *types.Match) SecretVerdict {
 	// regardless of entropy (some are structured, not high-entropy).
 	for _, f := range v.formats {
 		if f.re.MatchString(hay) {
+			if f.name == "private_key_block" && len(secrets.PrivateKeyBlocks(hay, 100)) == 0 {
+				continue
+			}
 			return SecretVerdict{
 				IsReal:     true,
 				Confidence: f.confidence,
@@ -86,6 +90,9 @@ func (v *SecretValidator) Validate(match *types.Match) SecretVerdict {
 				Reason:     "matches known credential format: " + f.name,
 			}
 		}
+	}
+	if strings.Contains(hay, "-----BEGIN ") && strings.Contains(hay, "PRIVATE KEY-----") {
+		return SecretVerdict{Confidence: 0.1, Reason: "PEM parser delimiter without private-key material"}
 	}
 
 	// 2. Extract the most secret-like token and score its entropy.

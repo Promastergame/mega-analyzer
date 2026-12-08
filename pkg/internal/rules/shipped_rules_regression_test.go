@@ -119,8 +119,10 @@ func TestShippedRulesStillCatchRealThreatContexts(t *testing.T) {
 		APICalls: []string{"listFiles", "setDoOutput"},
 	}
 	rat.Build()
-	if _, ok := firedRuleIDs(t, e, rat)["rat_file_manager"]; !ok {
+	if result, ok := firedRuleIDs(t, e, rat)["rat_file_manager"]; !ok {
 		t.Error("RAT context did not fire rat_file_manager")
+	} else if result.Severity != "info" || result.Score != 0 || result.FindingKind != "inventory" {
+		t.Errorf("API co-occurrence was promoted to a RAT finding without file-to-network flow: %+v", result)
 	}
 
 	// Banking app probe: intent resolution + installed-app enumeration.
@@ -250,7 +252,12 @@ func TestShippedRulesStaySilentOnCallerIDAppContext(t *testing.T) {
 		Strings:     []string{"**21*attacker_number#"},
 	}
 	ussd.Build()
+	if _, ok := firedRuleIDs(t, e, ussd)["bank_call_forward_ussd"]; ok {
+		t.Error("unlinked forwarding code and API must not establish activation capability")
+	}
+	ussd.Facts = map[string]bool{"linked.ussd_call_forwarding": true}
+	ussd.Build()
 	if _, ok := firedRuleIDs(t, e, ussd)["bank_call_forward_ussd"]; !ok {
-		t.Error("forwarding-code context did not fire bank_call_forward_ussd")
+		t.Error("linked forwarding-code and sink context did not fire bank_call_forward_ussd")
 	}
 }

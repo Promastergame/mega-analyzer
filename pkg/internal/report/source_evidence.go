@@ -48,11 +48,11 @@ func (r *MarkdownReporter) writeEvidenceDiagnostics(w io.Writer) error {
 	if d := r.result.GNNDiagnostics; d != nil {
 		fmt.Fprintf(&b, "\n## GNN coverage\n\nStatus: %s. Visible methods: %d. Inferred: %d; skipped: %d; failed: %d; not processed: %d.\n\n",
 			d.Status, d.MethodsDiscovered, d.MethodsInferred, d.MethodsSkipped, d.MethodsFailed, d.MethodsNotProcessed)
-		b.WriteString("Model scope: licensing and protection patterns in retained method graphs. Hidden code and malware-family behavior remain unresolved.\n\n")
+		b.WriteString("Model scope: licensing and protection patterns in retained method graphs. The model class benign is a negative protection-pattern class, not a malware-safety verdict. Hidden code and malware-family behavior remain unresolved.\n\n")
 		fmt.Fprintf(&b, "Model: %s. SHA-256: %s. Calibration metadata present: %v.\n\n", evidenceMDCell(d.Model.TrainerVersion), evidenceMDCell(d.Model.SHA256), d.Model.HasCalibrationMetadata)
 		b.WriteString("| Class | Method predictions |\n| --- | ---: |\n")
 		for _, class := range d.Model.Taxonomy {
-			fmt.Fprintf(&b, "| %s | %d |\n", evidenceMDCell(class), d.PredictionsByClass[class])
+			fmt.Fprintf(&b, "| %s | %d |\n", evidenceMDCell(gnnPredictionLabel(class)), d.PredictionsByClass[class])
 		}
 		b.WriteString("\nFull predictions and skip reasons: [GNN_DIAGNOSTICS.json](GNN_DIAGNOSTICS.json).\n")
 	}

@@ -84,9 +84,12 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 	p.fs.BoolVar(&opts.NoProfile, "no-profile", false, "Do not load settings from profile files")
 	p.fs.BoolVar(&opts.JSON, "json", false, "Output as JSON to stdout")
 	p.fs.BoolVar(&opts.NoHTML, "no-html", false, "Skip HTML report generation")
-	p.fs.BoolVar(&opts.NoJSON, "no-json", false, "Skip JSON report generation")
+	p.fs.BoolVar(&opts.NoJSON, "no-json", false,
+		"Accepted for compatibility: analysis.json is off unless -json-export opts in")
+	p.fs.StringVar(&opts.JSONExport, "json-export", "",
+		"Write analysis.json: compact (no decompiled classes), app (bodies of application classes only) or full; off by default")
 	p.fs.BoolVar(&opts.JSONCompact, "json-compact", false,
-		"Write analysis.json without smali method bodies (compact daily-view export; matches and evidence are kept)")
+		"Shorthand for -json-export=compact: analysis.json without smali method bodies (matches and evidence are kept)")
 	p.fs.BoolVar(&opts.SARIF, "sarif", false, "Write analysis.sarif for GitHub/GitLab/Sonar-style code scanning")
 	p.fs.BoolVar(&opts.ExitCodes, "exit-codes", false,
 		"CI exit codes: 0 clean, 1 findings at -fail-on level, 2 one level below, 3 error, 4 incomplete analysis (parse failures, limits, degraded rules)")
@@ -143,6 +146,7 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 		"Delete output dir contents before writing reports")
 
 	// Report
+	p.fs.StringVar(&opts.ReportLang, "report-lang", "en", "HTML report and executive summary language: en|ru")
 	p.fs.StringVar(&opts.Report, "report", "", "Report preset: short|default|full|all")
 	p.fs.BoolVar(&opts.FPStrict, "fp-strict", false, "Suppress anything not confirmed as app/SDK risk")
 	p.fs.BoolVar(&opts.FPShowSuppressed, "fp-show-suppressed", false, "Keep the full suppressed-noise log in JSON/HTML/SARIF triage data")
@@ -198,14 +202,18 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 		"Run Firmware / IoT analyzer for a firmware image, archive, or rootfs")
 
 	// MOBSF-DERIVED ANALYZERS
-	p.fs.BoolVar(&opts.EnableMobSFAll, "mobsf-all", false,
-		"Enable all MobSF-derived analyzers (SAST rules + trackers + NSC + manifest audit + apkid)")
+	// Enabled by default: these are cheap local static passes (Aho-Corasick
+	// scans, manifest/NSC parsing, ZIP central-directory fingerprints) that
+	// surface trackers, packers and manifest issues on every scan. Disable
+	// selectively with -mobsf-all=false or the individual flags.
+	p.fs.BoolVar(&opts.EnableMobSFAll, "mobsf-all", true,
+		"Enable all MobSF-derived analyzers by default (SAST rules + trackers + NSC + manifest audit + apkid); -mobsf-all=false to disable")
 	p.fs.BoolVar(&opts.EnableSASTRules, "sast-rules", false,
 		"Run MobSF-derived regex SAST rule scanner (OWASP / MASVS / CWE-tagged)")
 	p.fs.BoolVar(&opts.EnableTrackers, "trackers", false,
 		"Run Exodus-style ad/analytics tracker detection")
 	p.fs.BoolVar(&opts.EnableNSCAudit, "nsc-audit", false,
-		"Audit res/xml/network_security_config.xml")
+		"Audit the manifest-selected Android network security policy")
 	p.fs.BoolVar(&opts.EnableManifestAudit, "manifest-audit", false,
 		"Deep manifest audit: exported components, deep links, debuggable / allowBackup, sharedUserId")
 	p.fs.BoolVar(&opts.EnableAPKID, "apkid", false,
@@ -216,14 +224,14 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 		"Enable all medium-priority analyzers (playstore + sbom + permmap + cert-audit + malware-domains + niap)")
 	p.fs.BoolVar(&opts.EnablePlayStore, "playstore", false,
 		"Lookup Play Store metadata by package name")
-	p.fs.BoolVar(&opts.EnableSBOM, "sbom", false,
-		"Extract SBOM from Kotlin/Java .version files")
+	p.fs.BoolVar(&opts.EnableSBOM, "sbom", true,
+		"Extract SBOM from Kotlin/Java .version files (enabled by default; -sbom=false to disable)")
 	p.fs.BoolVar(&opts.EnablePermMap, "permmap", false,
 		"Map declared permissions to actual code usage")
-	p.fs.BoolVar(&opts.EnableCertAudit, "cert-audit", false,
-		"Deep certificate analysis (expiry, debug key, signing scheme)")
-	p.fs.BoolVar(&opts.EnableMalwareDomains, "malware-domains", false,
-		"Check extracted URLs against malware domain blacklist")
+	p.fs.BoolVar(&opts.EnableCertAudit, "cert-audit", true,
+		"Deep certificate analysis (expiry, debug key, signing scheme; enabled by default; -cert-audit=false to disable)")
+	p.fs.BoolVar(&opts.EnableMalwareDomains, "malware-domains", true,
+		"Check extracted URLs against the local malware domain blacklist (enabled by default; -malware-domains=false to disable)")
 	p.fs.BoolVar(&opts.EnableNIAP, "niap", false,
 		"Run NIAP compliance rule scanner")
 
@@ -441,6 +449,7 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 	p.fs.BoolVar(&opts.MLSuggest, "suggest", false, "Run ML suggester for rule optimization")
 	p.fs.StringVar(&opts.GNNModelPath, "gnn-model", "", "Path to GNN weights JSON (empty = auto-discover ~/.analyzer/models/gnn_weights.json and skip GNN when absent; __dummy__ = random test weights)")
 	p.fs.BoolVar(&opts.SkipGNN, "skip-gnn", false, "Skip optional GNN classification even when model weights are available")
+	p.fs.BoolVar(&opts.SkipGNNDataset, "skip-gnn-dataset", false, "Disable GNN training-example collection while retaining classification")
 	p.fs.StringVar(&opts.ProGuardMap, "proguard-map", "", "Path to ProGuard/R8 mapping.txt for name recovery")
 	p.fs.BoolVar(&opts.MLSuggest, "ml", false, "ML suggester (shorthand)")
 	p.fs.BoolVar(&opts.MLHistory, "history", false, "Show analysis history")
@@ -597,6 +606,9 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 	p.fs.IntVar(&opts.CachePruneDays, "cache-prune-days", 7, "Prune files older than N days (default: 7)")
 
 	// Profiling
+	p.fs.BoolVar(&opts.DebugProfile, "debug-profile", opts.DebugProfile, "Capture CPU, heap, RSS, goroutine and stage diagnostics")
+	p.fs.IntVar(&opts.GCPercent, "gc-percent", opts.GCPercent, "GC target heap percent vs live heap (unset: 50 on hosts with at most 16 GB RAM, else the Go default; bare flag = 200 trades ~2x heap RSS for less GC CPU)")
+	p.fs.IntVar(&opts.MemLimitMB, "mem-limit-mb", opts.MemLimitMB, "Soft heap memory limit in MiB; GC works harder near the cap (0 = unlimited)")
 	p.fs.StringVar(&opts.PprofAddr, "pprof", "", "Enable pprof HTTP server (default: localhost:6060)")
 	p.fs.StringVar(&opts.CPUProfile, "cpu-profile", "", "Write CPU profile to file")
 	p.fs.StringVar(&opts.MemProfile, "mem-profile", "", "Write heap profile to file")

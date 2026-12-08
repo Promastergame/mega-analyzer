@@ -44,7 +44,7 @@
     </a>
     <nav class="nav" id="nav" aria-label="Tools"></nav>
     <div class="side-foot">
-      <div class="maker"><span class="maker-mark" aria-hidden="true">P</span><span>By Promaster<small class="foot-v" id="appVersion">v1.0.0-beta.2</small></span><a class="maker-support" id="supportLink" href="https://www.donationalerts.com/r/promastergame" target="_blank" rel="noopener noreferrer" title="Support the project" aria-label="Support the project on DonationAlerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg></a><a class="maker-src" href="https://mrbeast.art" target="_blank" rel="noopener noreferrer" title="Source code — mrbeast.art" aria-label="Source code: mrbeast.art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></svg></a></div>
+      <div class="maker"><a class="maker-mark" href="https://mrbeast.art/projects/mega-analyzer/" target="_blank" rel="noopener noreferrer" title="Mega Analyzer on mrbeast.art" aria-label="Mega Analyzer on mrbeast.art"><img src="/static/mrbeast-mark.webp" width="32" height="32" alt=""></a><span>By Promaster<small class="foot-v" id="appVersion">v1.0.0-beta.3</small></span><a class="maker-support" id="supportLink" href="https://www.donationalerts.com/r/promastergame" target="_blank" rel="noopener noreferrer" title="Support the project" aria-label="Support the project on DonationAlerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg></a><a class="maker-src" href="https://mrbeast.art" target="_blank" rel="noopener noreferrer" title="Source code — mrbeast.art" aria-label="Source code: mrbeast.art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></svg></a></div>
     </div>
   </aside>
 
@@ -58,7 +58,7 @@
         <svg class="workspace-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
         <span class="workspace-name">Workspace</span><span class="breadcrumb-divider" aria-hidden="true">/</span><span id="toolCrumb">Static analysis</span>
       </div>
-      <span style="display:flex;gap:8px;flex-shrink:0"><button class="appearance-btn lang-btn" id="langBtn" type="button" onclick="cycleLang()" aria-label="Interface language"><span id="langLabel">EN</span></button>
+      <span style="display:flex;gap:8px;flex-shrink:0"><button class="appearance-btn lang-btn" id="langBtn" type="button" onclick="cycleLang()" aria-label="Interface language"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-2.5 2.4-3.5 5.3-3.5 9s1 6.6 3.5 9m0-18c2.5 2.4 3.5 5.3 3.5 9s-1 6.6-3.5 9"/></svg><span id="langLabel">EN</span></button>
       <button class="appearance-btn" id="appearanceBtn" type="button" onclick="cycleAppearance()" aria-label="Appearance: system. Switch to light.">
         <svg viewBox="0 0 24 24" aria-hidden="true" id="appearanceIcon"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span id="appearanceLabel">System</span>
       </button></span>
@@ -439,7 +439,8 @@
         <div class="sc">
           <div class="sc-hdr"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span class="sc-hdr-t" data-i18n="mobsfT">MobSF Suite</span></div>
           <div class="sc-body">
-                        <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-sast-rules"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl">SAST Rules <span class="tbg" id="sastCount"></span></span><span class="tr-desc" data-i18n="mSastD">CWE / OWASP / MASVS findings</span></span></label>
+                        <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-mobsf-all" checked><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mAll">Enable All MobSF</span><span class="tr-desc" data-i18n="mAllD">Turns on the 5 modules below</span></span></label>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-sast-rules"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl">SAST Rules <span class="tbg" id="sastCount"></span></span><span class="tr-desc" data-i18n="mSastD">CWE / OWASP / MASVS findings</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-trackers"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl">Trackers <span class="tbg2" id="trackerCount"></span></span><span class="tr-desc" data-i18n="mTrackD">Exodus Privacy database</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-nsc-audit"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mNsc">NSC Audit</span><span class="tr-desc">network_security_config.xml</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-manifest-audit"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mManifest">Manifest Audit</span><span class="tr-desc" data-i18n="mManifestD">Exported components, debuggable</span></span></label>

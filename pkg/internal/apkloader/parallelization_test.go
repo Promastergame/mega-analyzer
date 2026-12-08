@@ -2,6 +2,7 @@ package apkloader
 
 import (
 	"runtime"
+	"runtime/debug"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -212,6 +213,29 @@ func TestMemoryOptimizer_IsMemoryAvailable(t *testing.T) {
 
 	if !available {
 		t.Error("Expected memory to be available")
+	}
+}
+
+// TestDefaultConfigDoesNotCapHeap pins the absence of an implicit soft heap
+// limit: a fixed cap turns into a GC death spiral once the live heap of a
+// large sample passes it, and it silently overrode -mem-limit-mb.
+func TestDefaultConfigDoesNotCapHeap(t *testing.T) {
+	if got := DefaultParallelConfig().MemoryLimitMB; got != 0 {
+		t.Fatalf("DefaultParallelConfig().MemoryLimitMB = %d, want 0", got)
+	}
+	if got := DefaultPipelineConfig().ParallelConfig.MemoryLimitMB; got != 0 {
+		t.Fatalf("DefaultPipelineConfig().ParallelConfig.MemoryLimitMB = %d, want 0", got)
+	}
+	if optimizer := NewMemoryOptimizer(0); !optimizer.IsMemoryAvailable(1<<40) {
+		t.Fatal("memory guard without a limit must never report pressure")
+	}
+
+	before := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	NewOptimizationCoordinator(nil)
+	NewDeobfuscationPipeline(nil)
+	if after := debug.SetMemoryLimit(-1); after != before {
+		t.Fatalf("default pipeline changed the runtime memory limit from %d to %d", before, after)
 	}
 }
 

@@ -518,9 +518,7 @@
       "ref": "https://github.com/MobSF/owasp-mstg/blob/master/Document/0x05d-Testing-Data-Storage.md#testing-local-storage-for-sensitive-data-mstg-storage-1-and-mstg-storage-2",
       "pattern_type": "regex_or",
       "patterns": [
-        "MODE_WORLD_WRITABLE",
-        "\\.getSharedPreferences\\(.{0,50}?2\\)",
-        "openFileOutput\\(\\s*\".{1,48}\"\\s*,\\s*2\\s*\\)"
+        "MODE_WORLD_WRITABLE"
       ]
     },
     {
@@ -534,9 +532,7 @@
       "ref": "https://github.com/MobSF/owasp-mstg/blob/master/Document/0x05d-Testing-Data-Storage.md#testing-local-storage-for-sensitive-data-mstg-storage-1-and-mstg-storage-2",
       "pattern_type": "regex_or",
       "patterns": [
-        "MODE_WORLD_READABLE",
-        "\\.getSharedPreferences\\(.{0,50}?1\\)",
-        "openFileOutput\\(\\s*\".{1,48}\"\\s*,\\s*1\\s*\\)"
+        "MODE_WORLD_READABLE"
       ]
     },
     {
@@ -549,7 +545,7 @@
       "masvs": "storage-2",
       "ref": "https://github.com/MobSF/owasp-mstg/blob/master/Document/0x05d-Testing-Data-Storage.md#testing-local-storage-for-sensitive-data-mstg-storage-1-and-mstg-storage-2",
       "pattern_type": "regex",
-      "pattern": "openFileOutput\\(\\s*\".{1,48}\"\\s*,\\s*3\\s*\\)"
+      "pattern": "MODE_WORLD_READABLE[\\s\\S]{0,64}MODE_WORLD_WRITABLE|MODE_WORLD_WRITABLE[\\s\\S]{0,64}MODE_WORLD_READABLE"
     },
     {
       "id": "android_weak_hash",

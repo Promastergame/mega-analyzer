@@ -24,6 +24,8 @@ func TestIsAppCode_MultidexKnownSDKs(t *testing.T) {
 		"smali_classes2/androidx/core/view/accessibility/AccessibilityNodeInfoCompat.smali",
 		"smali_classes3/com/google/android/gms/internal/measurement/zzab.smali",
 		"smali_classes2/kotlin/collections/CollectionsKt.smali",
+		"smali_classes5/org/brotli/dec/Dictionary$DataHolder2.smali",
+		"smali/com/apple/mediaservices/amskit/Bag.smali",
 	} {
 		if f.IsAppCode(path) {
 			t.Errorf("IsAppCode(%q) = true, want false (known SDK in multidex root)", path)

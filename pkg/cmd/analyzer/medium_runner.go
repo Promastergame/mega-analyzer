@@ -49,9 +49,6 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 	// 1. Play Store Metadata
 	if a.opts.EnableMediumAll || a.opts.EnablePlayStore {
 		pkg := result.AppPackage
-		if pkg == "" {
-			pkg = extractPackageNameFromTarget(target)
-		}
 		rep := playstore.Analyze(pkg)
 		_ = insights.WriteJSON(filepath.Join(mediumDir, "playstore.json"), rep)
 		_ = insights.WriteText(filepath.Join(mediumDir, "PLAYSTORE.md"), rep.RenderMarkdown())
@@ -75,16 +72,31 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 	if a.opts.EnableMediumAll || a.opts.EnableSBOM {
 		rep, err := sbom.Extract(target)
 		if err == nil {
+			rep.Target = sidecarTarget(target, originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(mediumDir, "sbom.json"), rep)
 			_ = insights.WriteText(filepath.Join(mediumDir, "SBOM.md"), rep.RenderMarkdown())
 			if cdx, cdxErr := sbom.ExportCycloneDX(rep); cdxErr == nil {
 				_ = insights.WriteText(filepath.Join(mediumDir, "sbom.cdx.json"), string(cdx))
 			}
-			for _, dep := range rep.Deps {
+			if len(rep.Deps) > 0 {
+				var examples []string
+				for i, dep := range rep.Deps {
+					if i >= 3 {
+						break
+					}
+					examples = append(examples, dep.Raw)
+				}
 				result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
-					Path:     "medium/SBOM.md",
-					Severity: types.SeverityInfo,
-					Reason:   fmt.Sprintf("SBOM dependency: %s", dep.Raw),
+					Path: "medium/SBOM.md", Title: "Dependency inventory", Severity: types.SeverityInfo,
+					Reason:  fmt.Sprintf("SBOM inventory: %d dependencies identified. Complete coordinates are listed in medium/SBOM.md.", rep.Count),
+					Payload: strings.Join(examples, "\n"),
+				})
+			}
+			if rep.RejectedMetadata > 0 {
+				result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
+					Path: "medium/SBOM.md", Title: "Invalid dependency metadata rejected", Severity: types.SeverityMedium,
+					Reason:  fmt.Sprintf("[SPOOFED_SBOM_METADATA] Rejected %d binary, malformed or oversized dependency metadata files. They were excluded from the dependency inventory.", rep.RejectedMetadata),
+					Payload: strings.Join(rep.RejectedMetadataNames, "\n"),
 				})
 			}
 			// Known-set PURL verdict (opt-in -known-set): bad = critical typed
@@ -98,6 +110,7 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 	// These are local, read-only analyzers and only run as part of -medium-all.
 	if a.opts.EnableMediumAll {
 		if rep, err := cicdaudit.Analyze(target); err == nil {
+			rep.Target = sidecarTarget(target, originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(mediumDir, "cicd_audit.json"), rep)
 			_ = insights.WriteText(filepath.Join(mediumDir, "CICD_AUDIT.md"), cicdaudit.RenderMarkdown(rep))
 			for _, issue := range rep.Issues {
@@ -109,6 +122,7 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 			a.output.Success("CI/CD audit: %d high-signal finding(s)", len(rep.Issues))
 		}
 		if rep, err := cloudaudit.Analyze(target); err == nil {
+			rep.Target = sidecarTarget(target, originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(mediumDir, "cloud_audit.json"), rep)
 			_ = insights.WriteText(filepath.Join(mediumDir, "CLOUD_AUDIT.md"), cloudaudit.RenderMarkdown(rep))
 			for _, issue := range rep.Issues {
@@ -137,6 +151,7 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 		declared := extractPermissions(result)
 		rep, err := permissionmap.Analyze(target, declared)
 		if err == nil {
+			rep.Target = sidecarTarget(target, originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(mediumDir, "permission_map.json"), rep)
 			_ = insights.WriteText(filepath.Join(mediumDir, "PERMISSION_MAP.md"), rep.RenderMarkdown())
 			for _, p := range rep.Permissions {
@@ -157,6 +172,7 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 	if (a.opts.EnableMediumAll || a.opts.EnableCertAudit) && originalAPKPath != "" && isAPK(originalAPKPath) {
 		rep, err := certaudit.AnalyzeAPK(originalAPKPath)
 		if err == nil {
+			rep.Target = sidecarTarget(target, originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(mediumDir, "cert_audit.json"), rep)
 			_ = insights.WriteText(filepath.Join(mediumDir, "CERT_AUDIT.md"), rep.RenderMarkdown())
 			for _, c := range rep.Certs {
@@ -201,6 +217,7 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 	if a.opts.EnableMediumAll || a.opts.EnableNIAP {
 		rep, err := niap.Analyze(target)
 		if err == nil {
+			rep.Target = sidecarTarget(target, originalAPKPath, result.AppPackage)
 			_ = insights.WriteJSON(filepath.Join(mediumDir, "niap.json"), rep)
 			_ = insights.WriteText(filepath.Join(mediumDir, "NIAP.md"), rep.RenderMarkdown())
 			for _, m := range rep.Matches {
@@ -208,35 +225,32 @@ func (a *App) runMediumModules(result *types.AnalysisResult, target, outputDir, 
 				if !ok {
 					continue
 				}
-				result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
-					Path:     "medium/NIAP.md",
-					Severity: sev,
-					Reason:   reason,
-				})
+				for _, location := range m.Locations {
+					result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
+						Path:     location.File,
+						Severity: sev,
+						Reason:   fmt.Sprintf("%s (%s:%d; method %s)", reason, location.File, location.Line, location.Method),
+						Payload:  location.Snippet,
+						Stages:   []string{"module: niap", "sidecar: medium/NIAP.md"},
+					})
+				}
 			}
 			a.output.Success("NIAP: %d passed, %d failed (%s)", rep.Passed, rep.Failed, rep.Verdict)
 		}
 	}
 }
 
-// niapFinding maps a NIAP match to a report finding. Only failed rules are
-// findings; manual-review rules are informational. Passed rules — including
-// clean negative rules whose anti-pattern was NOT found — produce nothing.
-// The old `!m.Matched` condition did the opposite: every clean app collected
-// a Medium finding per negative rule ("AES-ECB mode used", "TLS bypass", ...)
-// for patterns that never matched, while real hits stayed silent.
+// niapFinding exports observed negative controls only. Compliance gaps and
+// manual checklist items stay in the NIAP sidecar, without becoming findings.
 func niapFinding(m niap.Match) (types.Severity, string, bool) {
-	switch m.Status {
-	case niap.StatusFailed:
-		if !m.Matched {
-			return types.SeverityInfo, fmt.Sprintf("NIAP %s: expected evidence not found: %s", m.RuleID, m.Message), true
-		}
-		return types.SeverityMedium, fmt.Sprintf("NIAP %s: %s", m.RuleID, m.Message), true
-	case niap.StatusManual:
-		return types.SeverityInfo, fmt.Sprintf("NIAP %s needs manual review: %s", m.RuleID, m.Message), true
-	default:
+	if m.Status != niap.StatusFailed || !m.Matched || len(m.Locations) == 0 {
 		return 0, "", false
 	}
+	sev := types.SeverityMedium
+	if strings.HasSuffix(m.RuleID, "-tls-bypass") || strings.HasSuffix(m.RuleID, "-plaintext-secrets") {
+		sev = types.SeverityHigh
+	}
+	return sev, fmt.Sprintf("NIAP %s: %s; evidence: %s", m.RuleID, m.Message, m.Evidence), true
 }
 
 func modernAuditSeverity(value string) types.Severity {

@@ -10,3 +10,6 @@ omnisec-arm64-decode = { path = "../omnisec-arm64-decode" }
 
 [dev-dependencies]
 omnisec-disasm = { path = "../omnisec-disasm" }
+
+[lints]
+workspace = true

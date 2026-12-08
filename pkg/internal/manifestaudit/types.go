@@ -41,6 +41,9 @@ type Issue struct {
 	Component     string        `json:"component,omitempty"`
 	ComponentKind ComponentKind `json:"component_kind,omitempty"`
 	Reference     string        `json:"reference,omitempty"` // OWASP / CWE / MASVS
+	// Payload carries decoded evidence for artifact cards (e.g. the resolved
+	// app label with masking codepoints made visible).
+	Payload string `json:"payload,omitempty"`
 }
 
 // ExportedComponent is an enriched view of a manifest component
@@ -92,6 +95,9 @@ type Report struct {
 	VersionCode  uint32 `json:"version_code,omitempty"`
 	VersionName  string `json:"version_name,omitempty"`
 	SharedUserID string `json:"shared_user_id,omitempty"`
+	// AppLabel is the application label as the launcher would show it: the
+	// manifest reference ("@string/app_name") resolved against resources.arsc.
+	AppLabel string `json:"app_label,omitempty"`
 
 	// Application-level red flags.
 	Debuggable        bool              `json:"debuggable"`
@@ -103,6 +109,7 @@ type Report struct {
 
 	Issues              []Issue             `json:"issues"`
 	ExportedComponents  []ExportedComponent `json:"exported_components,omitempty"`
+	DeepLinks           []DeepLinkEntry     `json:"deep_links,omitempty"`
 	WorldAccessProvider []ExportedComponent `json:"world_access_providers,omitempty"`
 
 	Counts struct {

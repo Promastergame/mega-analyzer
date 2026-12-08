@@ -1,12 +1,14 @@
 package apkid
 
 import (
+	"bytes"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 // RulesVersion is the version tag of the built-in rule database.
-const RulesVersion = "2025-07"
+const RulesVersion = "2026-12-08"
 
 // ─── Scope ──────────────────────────────────────────────────────────────────
 
@@ -19,6 +21,7 @@ const (
 	ScopeSmali                       // *.smali text (apktool-extracted)
 	ScopeText                        // xml, json, properties, manifest, etc.
 	ScopeELF                         // *.so native libraries
+	ScopeApk                         // raw archive bytes (zip entry names, storage layout)
 )
 
 // ScopeAny means "match in any scope" (value 0).
@@ -35,6 +38,8 @@ func scopeOf(kind string) ScopeMask {
 		return ScopeText
 	case "elf":
 		return ScopeELF
+	case "apk":
+		return ScopeApk
 	}
 	return ScopeAny
 }
@@ -50,7 +55,15 @@ const (
 	KindContentLiteral MatcherKind = "content_literal"
 
 	// KindContentRegex runs a compiled regexp against file content.
+	// Reliable for ASCII-only patterns; RE2 is rune-based, so byte-exact
+	// binary patterns belong in KindContentHex instead.
 	KindContentRegex MatcherKind = "content_regex"
+
+	// KindContentHex matches a hex byte pattern with "??" wildcards against
+	// raw file content. Byte-exact, unlike RE2 which decodes runes — this is
+	// the portable way to host APKiD-style opcode signatures such as the
+	// DexGuard runtime-decryption method shape.
+	KindContentHex MatcherKind = "content_hex"
 
 	// KindEntryName matches the zip entry filename (case-insensitive contains).
 	// Works against the full slash-separated path inside the archive.
@@ -69,6 +82,11 @@ type Matcher struct {
 
 	// compiled is populated by compileMatchers; nil for non-regex kinds.
 	compiled *regexp.Regexp
+
+	// hexFixed/hexWild are populated by compileMatchers for KindContentHex:
+	// the byte values to compare and, per byte, whether it is a wildcard.
+	hexFixed []byte
+	hexWild  []bool
 }
 
 // ─── Logic ───────────────────────────────────────────────────────────────────
@@ -123,13 +141,95 @@ func entryName(s string) Matcher { return Matcher{Kind: KindEntryName, Pattern: 
 // dexStr creates a KindDexString matcher (DEX string pool search).
 func dexStr(s string) Matcher { return Matcher{Kind: KindDexString, Pattern: s} }
 
-// compileMatchers compiles regex patterns in-place.
+// hex creates a KindContentHex matcher. The pattern is whitespace-separated
+// hex byte tokens with "??" wildcards, e.g. "12 01 39 ?? ?? ?? 71 ?? ?? ?? ?? ??".
+func hex(pattern string) Matcher { return Matcher{Kind: KindContentHex, Pattern: pattern} }
+
+// compileHexPattern parses a hex/wildcard pattern into fixed bytes and a
+// per-byte wildcard mask. Malformed tokens are skipped instead of panicking
+// so a typo in a shipped rule degrades to a narrower signature rather than a
+// crash; a pattern with no fixed bytes yields nil (never matches).
+func compileHexPattern(pattern string) (fixed []byte, wild []bool) {
+	for _, tok := range strings.Fields(pattern) {
+		switch {
+		case tok == "??":
+			fixed = append(fixed, 0)
+			wild = append(wild, true)
+		case len(tok) == 2:
+			v, err := strconv.ParseUint(tok, 16, 8)
+			if err != nil {
+				continue
+			}
+			fixed = append(fixed, byte(v))
+			wild = append(wild, false)
+		}
+	}
+	if !hasFixedByte(wild) {
+		return nil, nil
+	}
+	return fixed, wild
+}
+
+func hasFixedByte(wild []bool) bool {
+	for _, w := range wild {
+		if !w {
+			return true
+		}
+	}
+	return false
+}
+
+// findHexPattern returns the offset of the first occurrence of the compiled
+// hex pattern in data, or -1. Scanning is anchored on the first fixed byte.
+func findHexPattern(data []byte, fixed []byte, wild []bool) int {
+	anchorIdx := -1
+	for i, w := range wild {
+		if !w {
+			anchorIdx = i
+			break
+		}
+	}
+	if anchorIdx < 0 || len(fixed) == 0 || len(data) < len(fixed) {
+		return -1
+	}
+	anchor := fixed[anchorIdx]
+	for off := 0; off+len(fixed) <= len(data); off++ {
+		j := bytes.IndexByte(data[off:], anchor)
+		if j < 0 {
+			return -1
+		}
+		start := off + j - anchorIdx
+		off += j
+		if start < 0 {
+			continue
+		}
+		if start+len(fixed) > len(data) {
+			return -1
+		}
+		match := true
+		for k := range fixed {
+			if !wild[k] && data[start+k] != fixed[k] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return start
+		}
+	}
+	return -1
+}
+
+// compileMatchers compiles regex and hex patterns in-place.
 func compileMatchers(rules []Rule) []Rule {
 	for ri := range rules {
 		for mi := range rules[ri].Matchers {
 			m := &rules[ri].Matchers[mi]
 			if m.Kind == KindContentRegex && m.compiled == nil {
 				m.compiled = regexp.MustCompile(m.Pattern)
+			}
+			if m.Kind == KindContentHex && m.hexFixed == nil {
+				m.hexFixed, m.hexWild = compileHexPattern(m.Pattern)
 			}
 		}
 		if rules[ri].Logic == "" {
@@ -186,6 +286,22 @@ var allRules = compileMatchers([]Rule{
 			lit("compiled by R8"),
 			dexStr("com.android.tools.r8"),
 		},
+	},
+	{
+		ID:          "compiler.dexlib1",
+		Name:        "dexlib 1.x",
+		Category:    CategoryCompiler,
+		Description: "DEX writer fingerprint from decreasing string_data offsets. Compatible with smali/apktool rebuilding; does not establish who rebuilt the APK or whether it is malicious.",
+		Confidence:  0.85,
+		Scopes:      ScopeDex,
+	},
+	{
+		ID:          "compiler.r8_no_marker",
+		Name:        "r8 without marker",
+		Category:    CategoryCompiler,
+		Description: "R8-compatible map layout with no D8/R8/L8 compiler marker found. Marker removal or rewriting is possible; repackaging and malicious intent are not established by this fingerprint.",
+		Confidence:  0.80,
+		Scopes:      ScopeDex,
 	},
 	{
 		ID:          "compiler.dexlib2",
@@ -261,7 +377,7 @@ var allRules = compileMatchers([]Rule{
 		Category:    CategoryObfuscator,
 		Description: "R8 in shrink+optimize mode — synthetic helper classes are visible in string pool.",
 		Confidence:  0.7,
-		Score:       4,
+		Score:       0, // Standard Android optimization is build inventory.
 		Scopes:      ScopeDex | ScopeSmali,
 		Logic:       AnyOf,
 		Matchers: []Matcher{
@@ -272,20 +388,64 @@ var allRules = compileMatchers([]Rule{
 		},
 	},
 	{
+		// Ported from APKiD (RedNaga, GPL-3.0) apkid/rules/dex/obfuscators.yara
+		// dexguard_c — runtime/tamper-class strings plus the classic runtime
+		// string-decryption opcode shape — and dexguard_b's Windows-reserved
+		// class-name markers (Lo/aux; / Lo/con;). The upstream dexguard_b
+		// "2 of 4 shapes / >=3 occurrences" counting and the dexguard_a
+		// opcode+reflection+zero-tail combination need occurrence semantics
+		// this rule engine does not have; the portable subset lives here.
 		ID:          "obfuscator.dexguard",
 		Name:        "DexGuard (commercial)",
 		Category:    CategoryObfuscator,
-		Description: "Commercial DexGuard from Guardsquare — string + control-flow obfuscation. Class path or runtime lib found in DEX string pool.",
-		References:  []string{"https://www.guardsquare.com/dexguard"},
-		Confidence:  0.95,
-		Score:       12,
-		Scopes:      ScopeDex | ScopeSmali,
-		Logic:       AnyOf,
+		Description: "Commercial DexGuard from Guardsquare — string + control-flow obfuscation. Runtime/tamper class, guardsquare package path, reserved-name class shape or decryption opcode shape found.",
+		References: []string{
+			"https://www.guardsquare.com/dexguard",
+			"https://github.com/rednaga/APKiD",
+		},
+		Confidence: 0.95,
+		Score:      12,
+		Scopes:     ScopeDex | ScopeSmali,
+		Logic:      AnyOf,
 		Matchers: []Matcher{
 			lit("com/guardsquare/dexguard"),
+			lit("com/guardsquare/dexguard/"),
+			lit("guardsquare/dexguard/runtime/"),
 			lit("dexguard.runtime"),
+			lit("Ldexguard/util/TamperDetection;"),
+			lit("Ldexguard/util/TamperDetector;"),
+			lit("Ldexguard/util/CertificateChecker;"),
 			dexStr("com/guardsquare/dexguard"),
 			dexStr("dexguard.runtime"),
+			// dexguard_c $decrypt_method — "runtime decryption method,
+			// signature a(IIZI[I[[I[I)V"; xor is fairly rare in legit code.
+			hex("12 01 39 ?? ?? ?? 71 ?? ?? ?? ?? ?? 01 10 35 ?? ?? ?? 44 ?? ?? ?? B7 ?? 71 ?? ?? ?? ?? ?? 0A ?? 97 ?? ?? ?? D8 00 00 01 01 ?? 28 F2 21 80 D8 00 00 FE 44 ?? ?? ?? B7 ?? 21 ?? D8 ?? ?? ?? 44 ?? ?? ?? B7 ??"),
+			// dexguard_b reserved-name classes: Lo/[Aa][Uu][Xx]; Lo/[Cc][Oo][Nn];
+			// other obfuscators use aux/con too, but not under Lo/.
+			re(`Lo/[Aa][Uu][Xx];\x00`),
+			re(`Lo/[Cc][Oo][Nn];\x00`),
+		},
+	},
+	{
+		// Structural heuristic for DexGuard-family builds that strip every
+		// runtime trace (no guardsquare strings, no Lo/ shape markers): the
+		// string-decryption chain still shows up as embedded fill-array-data
+		// char arrays + xor-int/2addr decode loops + AES round-trip. The
+		// combination also occurs in apps shipping custom crypto — treat a
+		// hit as protection evidence, not a product verdict.
+		ID:          "obfuscator.dexguard_strcrypt",
+		Name:        "DexGuard-style string encryption (heuristic)",
+		Category:    CategoryObfuscator,
+		Description: "Embedded fill-array-data char arrays, xor decode loops and AES/CBC/PKCS5Padding in one dex — typical of DexGuard string encryption; apps with custom crypto can match too.",
+		References:  []string{"https://github.com/rednaga/APKiD"},
+		Confidence:  0.55,
+		Score:       6,
+		Scopes:      ScopeDex,
+		Logic:       AllOf,
+		Matchers: []Matcher{
+			hex("00 03 02 ?? ??"), // fill-array-data payload, element width 2
+			hex("B7"),             // xor-int/2addr — rare in legit code
+			lit("AES/CBC/PKCS5Padding"),
 		},
 	},
 	{
@@ -342,6 +502,68 @@ var allRules = compileMatchers([]Rule{
 	// These rules now use BOTH content_literal (for smali/string-in-dex) AND
 	// entry_name (for the SO filename in the ZIP directory) — fixing the
 	// original bug where packer SO names were searched in file *content*.
+
+	{
+		// Ported from APKiD (RedNaga, GPL-3.0) apkid/rules/apk/packers.yara
+		// dexguard_packer (author FrenchYeti). Matches DexGuard's obfuscated
+		// zip-entry names in the raw archive bytes — the whole-APK scope the
+		// upstream rule uses (is_apk), because the markers span the central
+		// directory and local headers rather than any single entry.
+		ID:          "packer.dexguard",
+		Name:        "DexGuard",
+		Category:    CategoryPacker,
+		Description: "DexGuard resource/name obfuscation visible in raw archive layout (obfuscated zip entry names). The regex is loose: bytes inside stored encrypted blobs can collide with it, so cross-check the dex-level obfuscator heuristics before assigning the family.",
+		References: []string{
+			"https://www.guardsquare.com/en/products/dexguard",
+			"https://github.com/rednaga/APKiD",
+		},
+		Confidence: 0.65,
+		Score:      10,
+		Scopes:     ScopeApk,
+		Logic:      AnyOf,
+		Matchers: []Matcher{
+			re(`\x00[^\x00\x20]+/([a-z0-9]+/)*[a-zA-Z]{1,32}-\x00`),
+			re(`([a-z0-9]+/)+/[a-z0-9][a-z0-9]{0,32}-\x00`),
+			re(`assets/([a-z0-9]+/)*[a-z0-9][a-z0-9]{0,32}-\x00`),
+		},
+	},
+	{
+		// Ported from APKiD dex/anti-vm.yara checks_build_fingerprint (the
+		// upstream rule is uses_build_class AND the FINGERPRINT pool entry AND
+		// one known emulator fingerprint string; "1 of $str_*" is expressed as
+		// a single regex alternation here).
+		ID:          "anti_vm.build_fingerprint",
+		Name:        "Build.FINGERPRINT check",
+		Category:    CategoryAntiVM,
+		Description: "Reads Build.FINGERPRINT and compares against known emulator fingerprints (generic/unknown/vbox).",
+		References:  []string{"https://github.com/rednaga/APKiD"},
+		Confidence:  0.9,
+		Score:       8,
+		Scopes:      ScopeDex | ScopeSmali,
+		Logic:       AllOf,
+		Matchers: []Matcher{
+			lit("Landroid/os/Build;"),
+			lit("FINGERPRINT"),
+			re(`generic|unknown|sdk_gphone|google_sdk|[Gg]eny[Mm]otion|vbox`),
+		},
+	},
+	{
+		// Ported from APKiD dex/anti-vm.yara checks_build_manufacturer.
+		ID:          "anti_vm.build_manufacturer",
+		Name:        "Build.MANUFACTURER check",
+		Category:    CategoryAntiVM,
+		Description: "Reads Build.MANUFACTURER and compares against Genymotion or \"unknown\" markers.",
+		References:  []string{"https://github.com/rednaga/APKiD"},
+		Confidence:  0.9,
+		Score:       8,
+		Scopes:      ScopeDex | ScopeSmali,
+		Logic:       AllOf,
+		Matchers: []Matcher{
+			lit("Landroid/os/Build;"),
+			lit("MANUFACTURER"),
+			re(`[Gg]eny[Mm]otion|unknown`),
+		},
+	},
 
 	{
 		ID:          "packer.bangcle",

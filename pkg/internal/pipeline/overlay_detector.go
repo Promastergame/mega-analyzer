@@ -140,6 +140,20 @@ func (d *OverlayDetector) detectManifestOverlay(ctx *FileDetectContext, analysis
 // Оригинал проверял СОДЕРЖИМОЕ — ловил "login" в любом тексте XML (false positive).
 func (d *OverlayDetector) detectSuspiciousLayoutName(ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	pathLower := strings.ToLower(ctx.Path)
+	// Drawable animations and Material password-eye icons are not layouts.
+	// Match only an Android layout directory, including configuration variants.
+	parts := strings.Split(strings.ReplaceAll(pathLower, "\\", "/"), "/")
+	layout := false
+	for i := 1; i < len(parts); i++ {
+		if parts[i-1] == "res" && (parts[i] == "layout" || strings.HasPrefix(parts[i], "layout-")) {
+			layout = true
+			break
+		}
+	}
+	if !layout {
+		return
+	}
+	pathLower = parts[len(parts)-1]
 
 	suspiciousNames := [...]string{
 		"login", "bank", "payment", "password", "auth", "verify",
@@ -209,8 +223,8 @@ func (d *OverlayDetector) detectSmaliOverlay(ctx *FileDetectContext, analysis *t
 	d.detectBankingSpoofing(content, ctx, analysis, hasPkgEnumeration)
 
 	// 5️⃣ View manipulation — ✅ Fix #4: ТОЛЬКО при overlay-контексте.
-	// hasSystemAlertWindow может быть set из другого файла (кросс-файловый state).
-	if hasOverlayType || d.hasSystemAlertWindow {
+	// A manifest permission alone cannot turn ordinary UI operations into overlay evidence.
+	if hasOverlayType || (hasWindowManager && strings.Contains(content, "->addview(")) {
 		d.detectViewManipulation(content, ctx, analysis)
 	}
 }
@@ -307,13 +321,7 @@ func (d *OverlayDetector) detectBankingSpoofing(
 		name string
 	}
 	bankingPatterns := [...]bankPat{
-		{"com/android/vending", "Google Play"},
-		{"com/google/android/gms", "Google Services"},
 		{"com/paypal", "PayPal"},
-		{"com/spotify", "Spotify"},
-		{"com/whatsapp", "WhatsApp"},
-		{"com/facebook", "Facebook"},
-		{"com/instagram", "Instagram"},
 		{"com/sberbank", "Sberbank"},
 		{"com/alfabank", "Alfa-Bank"},
 		{"com/tinkoff", "Tinkoff"},

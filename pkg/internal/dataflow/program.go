@@ -92,6 +92,12 @@ func (p *Program) SetExportedComponents(set map[string]struct{}) {
 	p.mu.Unlock()
 }
 
+func (p *Program) SetManifestComponents(set map[string]struct{}) {
+	p.mu.Lock()
+	p.config.ManifestComponents = set
+	p.mu.Unlock()
+}
+
 // prioritizeSignatures returns signatures ordered app-package first, each
 // group alphabetically. A budget truncation then trims libraries, not app code.
 func prioritizeSignatures(signatures []string, appPackage string) []string {
@@ -111,15 +117,42 @@ func prioritizeSignatures(signatures []string, appPackage string) []string {
 	return append(appFirst, rest...)
 }
 
-func (p *Program) AddClass(path string, class *types.SmaliClass) {
-	if class == nil {
-		return
-	}
+// SetPriorityClasses affects scheduling only, never exported/IPC source labels.
+func (p *Program) SetPriorityClasses(priorities map[string]int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.config.PriorityClasses = priorities
+}
+
+// SetExcludedPaths removes verified SDK files reclassified after ingestion.
+func (p *Program) SetExcludedPaths(paths map[string]bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.config.ExcludedPaths = paths
+}
+
+func (p *Program) AddClass(path string, class *types.SmaliClass) {
+	p.AddPreparedClass(PrepareClass(path, class))
+}
+
+// PreparedClass is one class already normalized for the program. Preparation
+// reads the parsed class only, so classes can be prepared on worker threads
+// and committed in a fixed order.
+type PreparedClass struct {
+	name    string
+	data    classData
+	methods []methodData
+}
+
+// PrepareClass normalizes the hierarchy and the method bodies of one class
+// without touching the program. The zero value carries nothing to ingest.
+func PrepareClass(path string, class *types.SmaliClass) PreparedClass {
+	if class == nil {
+		return PreparedClass{}
+	}
 	className := normalizeClassDescriptor(class.Name)
 	if className == "" {
-		return
+		return PreparedClass{}
 	}
 	interfaces := make([]string, 0, len(class.Interfaces))
 	for _, iface := range class.Interfaces {
@@ -127,10 +160,10 @@ func (p *Program) AddClass(path string, class *types.SmaliClass) {
 			interfaces = append(interfaces, normalized)
 		}
 	}
-	p.classes[className] = classData{
+	prepared := PreparedClass{name: className, data: classData{
 		SuperClass: normalizeClassDescriptor(class.SuperClass),
 		Interfaces: interfaces,
-	}
+	}}
 	for i := range class.Methods {
 		method := &class.Methods[i]
 		native := method.Access.IsNative()
@@ -148,6 +181,20 @@ func (p *Program) AddClass(path string, class *types.SmaliClass) {
 		}
 		data.SourceBody = data.Body
 		data.Body = normalizeParameterAliases(data)
+		prepared.methods = append(prepared.methods, data)
+	}
+	return prepared
+}
+
+// AddPreparedClass merges a class produced by PrepareClass. Thread-safe.
+func (p *Program) AddPreparedClass(prepared PreparedClass) {
+	if prepared.name == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.classes[prepared.name] = prepared.data
+	for _, data := range prepared.methods {
 		existing, exists := p.methods[data.Signature]
 		if exists {
 			data.SourceAmbiguous = existing.SourceAmbiguous || !slices.Equal(existing.Body, data.Body) || existing.IsStatic != data.IsStatic || existing.IsNative != data.IsNative
@@ -171,7 +218,9 @@ func (p *Program) Analyze(ctx context.Context) Result {
 	p.mu.Lock()
 	methods := make(map[string]methodData, len(p.methods))
 	for signature, method := range p.methods {
-		methods[signature] = method
+		if !p.config.ExcludedPaths[method.Path] || directSecurityBoundary(method, p.config.ExportedComponents) {
+			methods[signature] = method
+		}
 	}
 	classes := make(map[string]classData, len(p.classes))
 	for name, class := range p.classes {
@@ -188,6 +237,9 @@ func (p *Program) Analyze(ctx context.Context) Result {
 	}
 	sort.Strings(signatures)
 	signatures = prioritizeSignatures(signatures, p.config.AppPackage)
+	sort.SliceStable(signatures, func(i, j int) bool {
+		return classPriority(methods[signatures[i]].Class, p.config) < classPriority(methods[signatures[j]].Class, p.config)
+	})
 	if len(signatures) > p.config.MaxMethods {
 		result.Stats.MethodsTruncated = len(signatures) - p.config.MaxMethods
 		result.Stats.LimitReached = true
@@ -342,7 +394,7 @@ func analyzeMethod(method methodData, summaries map[string]summary, fields map[s
 				registers[call.registers[0]] = receiver
 				pending = receiver
 			}
-			if strings.Contains(call.signature, "StringBuilder;->append") && len(call.registers) > 0 {
+			if modeledReceiverMutation(call) && !strings.Contains(call.signature, ";-><init>(") && len(call.registers) > 0 {
 				receiver := registers[call.registers[0]]
 				for _, arg := range args {
 					receiver = mergeFacts(receiver, arg)

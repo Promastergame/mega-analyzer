@@ -1139,8 +1139,14 @@ func defaultStandardLibraries() []LibraryPattern {
 		// Android SDK
 		{Pattern: "android/", MatchType: MatchPrefix, Category: "sdk", Description: "Android SDK"},
 		{Pattern: "androidx/", MatchType: MatchPrefix, Category: "sdk", Description: "AndroidX"},
+		{Pattern: "org/chromium/support_lib_boundary/", MatchType: MatchPrefix, Category: "sdk", Description: "Android WebView support library boundary interfaces"},
+		{Pattern: "j$/", MatchType: MatchPrefix, Category: "sdk", Description: "Desugared Java library"},
 		{Pattern: "com/android/internal/", MatchType: MatchPrefix, Category: "sdk", Description: "Android Internal"},
-		{Pattern: "com/android/apksig/", MatchType: MatchPrefix, Category: "sdk", Description: "APK signing library"},
+		// NB: com/android/apksig/ is deliberately NOT whitelisted. It is a
+		// build-tool signing library, and inside a normal consumer APK it
+		// means either signature verification or — bundled with
+		// REQUEST_INSTALL_PACKAGES / PackageInstaller — an on-device APK
+		// repacker. The module.on_device_apk_resigning combo raises it.
 
 		// Google Services
 		{
@@ -1149,6 +1155,9 @@ func defaultStandardLibraries() []LibraryPattern {
 			Exceptions: []string{"gms/ads/rewarded", "gms/ads/interstitial", "gms/ads/purchase"},
 		},
 		{Pattern: "com/google/android/play/", MatchType: MatchPrefix, Category: "google", Description: "Google Play Core"},
+		{Pattern: "com/google/ads/interactivemedia/", MatchType: MatchPrefix, Category: "ads_sdk", Description: "Google Interactive Media Ads SDK"},
+		{Pattern: "com/google/android/exoplayer2/", MatchType: MatchPrefix, Category: "media", Description: "ExoPlayer (legacy namespace)"},
+		{Pattern: "com/arthenica/", MatchType: MatchPrefix, Category: "media", Description: "FFmpegKit / MobileFFmpeg"},
 		// Google Play Billing is a vendored SDK. Without this entry its classes
 		// count as app code, so the payment detector reported the SDK's own
 		// Purchase/PurchaseToken fields as CRITICAL app findings.
@@ -1160,6 +1169,8 @@ func defaultStandardLibraries() []LibraryPattern {
 		{Pattern: "com/google/firebase/", MatchType: MatchPrefix, Category: "google", Description: "Firebase"},
 		{Pattern: "com/google/gson/", MatchType: MatchPrefix, Category: "google", Description: "Gson"},
 		{Pattern: "com/google/protobuf/", MatchType: MatchPrefix, Category: "google", Description: "Protobuf"},
+		{Pattern: "com/google/rpc/", MatchType: MatchPrefix, Category: "google", Description: "Google RPC protobuf types"},
+		{Pattern: "org/checkerframework/", MatchType: MatchPrefix, Category: "annotations", Description: "Checker Framework annotations"},
 		{Pattern: "com/google/common/", MatchType: MatchPrefix, Category: "google", Description: "Guava"},
 
 		// Kotlin
@@ -1191,6 +1202,9 @@ func defaultStandardLibraries() []LibraryPattern {
 
 		// Common libs
 		{Pattern: "com/fasterxml/", MatchType: MatchPrefix, Category: "common", Description: "Jackson"},
+		{Pattern: "com/thoughtworks/xstream/", MatchType: MatchPrefix, Category: "common", Description: "XStream XML serialization"},
+		{Pattern: "io/github/xstream/mxparser/", MatchType: MatchPrefix, Category: "common", Description: "XStream MXParser XML parser"},
+		{Pattern: "com/sensorsdata/analytics/", MatchType: MatchPrefix, Category: "analytics", Description: "SensorsData Analytics SDK"},
 		{Pattern: "com/bumptech/glide/", MatchType: MatchPrefix, Category: "common", Description: "Glide"},
 		{Pattern: "com/baseflow/permissionhandler/", MatchType: MatchPrefix, Category: "common", Description: "PermissionHandler Flutter plugin"},
 		{Pattern: "dagger/", MatchType: MatchPrefix, Category: "common", Description: "Dagger DI"},
@@ -1230,10 +1244,13 @@ func defaultStandardLibraries() []LibraryPattern {
 		// Crypto
 		{Pattern: "org/bouncycastle/", MatchType: MatchPrefix, Category: "crypto", Description: "BouncyCastle", Dampening: ptrFloat64(0.6)},
 		{Pattern: "org/conscrypt/", MatchType: MatchPrefix, Category: "crypto", Description: "Conscrypt", Dampening: ptrFloat64(0.6)},
+		{Pattern: "org/brotli/", MatchType: MatchPrefix, Category: "compression", Description: "Brotli decompression library"},
+		{Pattern: "com/apple/mediaservices/amskit/", MatchType: MatchPrefix, Category: "media", Description: "Apple Media Services SDK"},
 
 		// Game engines
 		{Pattern: "com/unity3d/player/", MatchType: MatchPrefix, Category: "engine", Description: "Unity Player"},
 		{Pattern: "com/unity3d/services/", MatchType: MatchPrefix, Category: "engine", Description: "Unity Services"},
+		{Pattern: "com/unity3d/", MatchType: MatchPrefix, Category: "engine", Description: "Unity SDK and mediation adapters"},
 
 		// Ad SDKs
 		{Pattern: "com/applovin/", MatchType: MatchPrefix, Category: "ads_sdk", Description: "AppLovin SDK"},

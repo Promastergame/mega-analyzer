@@ -53,6 +53,7 @@ type Match struct {
 	Severity Severity `json:"severity"`
 	Website  string   `json:"website,omitempty"`
 	Hits     []Hit    `json:"hits,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
 }
 
 // Hit is a piece of evidence that triggered the match.
@@ -66,11 +67,12 @@ type Hit struct {
 
 // Report aggregates all detected trackers.
 type Report struct {
-	GeneratedAt time.Time        `json:"generated_at"`
-	Target      string           `json:"target"`
-	Total       int              `json:"total"`
-	ByCategory  map[Category]int `json:"by_category,omitempty"`
-	Matches     []Match          `json:"matches,omitempty"`
+	GeneratedAt       time.Time        `json:"generated_at"`
+	Target            string           `json:"target"`
+	Total             int              `json:"total"`
+	ByCategory        map[Category]int `json:"by_category,omitempty"`
+	Matches           []Match          `json:"matches,omitempty"`
+	UnverifiedMatches []Match          `json:"unverified_matches,omitempty"`
 	// Score 0..100 where higher = more privacy-invasive bundle.
 	Score   int    `json:"score"`
 	Verdict string `json:"verdict,omitempty"` // "clean" | "minimal" | "moderate" | "heavy" | "extreme"

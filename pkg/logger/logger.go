@@ -147,6 +147,8 @@ type Logger struct {
 
 	mu      sync.Mutex
 	writers []io.Writer
+	// stripBuf scratches the color-free copy written to the log file.
+	stripBuf []byte
 
 	bufPool sync.Pool
 
@@ -383,10 +385,44 @@ func (l *Logger) log(level Level, msg string, kvs ...any) {
 func (l *Logger) writeAll(data []byte) {
 	l.mu.Lock()
 	l.rotateIfNeeded(data)
+	var plain []byte
+	if l.fileWriter != nil && bytes.IndexByte(data, 0x1b) >= 0 {
+		// The on-disk log stays plain text: ANSI colors are meaningless in a
+		// file and padded every line with ~40% of escape bytes.
+		l.stripBuf = stripANSI(l.stripBuf[:0], data)
+		plain = l.stripBuf
+	}
 	for _, w := range l.writers {
+		if plain != nil && w == io.Writer(l.fileWriter) {
+			_, _ = w.Write(plain)
+			continue
+		}
 		_, _ = w.Write(data)
 	}
 	l.mu.Unlock()
+}
+
+// stripANSI appends data to dst without CSI escape sequences (ESC '[' ... letter).
+func stripANSI(dst, data []byte) []byte {
+	for i := 0; i < len(data); {
+		if data[i] != 0x1b {
+			dst = append(dst, data[i])
+			i++
+			continue
+		}
+		j := i + 1
+		if j < len(data) && data[j] == '[' {
+			j++
+			for j < len(data) && (data[j] < 0x40 || data[j] > 0x7e) {
+				j++
+			}
+			if j < len(data) {
+				j++ // final byte of the sequence
+			}
+		}
+		i = j
+	}
+	return dst
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

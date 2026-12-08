@@ -104,12 +104,12 @@ func (a *App) runGNNClassification(ctx context.Context, result *types.AnalysisRe
 	// skipped — they were already recorded). Errors here are non-fatal: a
 	// broken writer must not abort an otherwise healthy scan.
 	var dsWriter *gnndataset.Writer
-	if dsDir := gnndataset.DefaultWriterDir(); dsDir != "" && runtime.GOOS != "js" {
+	if dsDir := gnndataset.DefaultWriterDir(); dsDir != "" && runtime.GOOS != "js" && !a.opts.SkipGNNDataset {
 		if dw, derr := gnndataset.Open(dsDir); derr == nil {
 			dsWriter = dw
 			defer dw.Close()
 		} else {
-			a.output.Warning("GNN dataset writer disabled: %v", derr)
+			a.output.Debug("GNN dataset writer disabled: %v", derr)
 		}
 	}
 
@@ -147,6 +147,12 @@ func (a *App) runGNNClassification(ctx context.Context, result *types.AnalysisRe
 	entries := make([]gnnMethodEntry, 0, len(result.Files))
 	for path, file := range result.Files {
 		if file == nil || file.SmaliClass == nil {
+			continue
+		}
+		// Library/SDK classes are excluded from scheduling the same way they
+		// are excluded from diagnostics collection — their graphs carry no
+		// app-owned protection signal and only burn worker FFI time.
+		if file.IsLibrary && !file.IsAppCode {
 			continue
 		}
 		for i := range file.SmaliClass.Methods {
@@ -326,7 +332,7 @@ func (a *App) runGNNClassification(ctx context.Context, result *types.AnalysisRe
 						// Previously an unobservable `continue`: a run could classify
 						// nothing at all and give no reason for it.
 						cfglessSkipped.Add(1)
-						diagnostic.Status, diagnostic.Reason = "skipped", "no_usable_graph"
+						diagnostic.Status, diagnostic.Reason = "skipped", "too_few_instructions_for_graph"
 						continue
 					}
 				}
@@ -625,10 +631,10 @@ func (a *App) runGNNClassification(ctx context.Context, result *types.AnalysisRe
 		)
 	}
 	if failures := datasetFailures.Load(); failures > 0 {
-		a.output.Warning("GNN dataset failed to store %d example(s)", failures)
+		a.output.Debug("GNN dataset failed to store %d example(s)", failures)
 	}
 	if datasetFull.Load() {
-		a.output.Warning("GNN dataset directory reached its size cap; new training examples are not recorded")
+		a.output.Debug("GNN dataset directory reached its size cap; new training examples are not recorded (disable collection with -skip-gnn-dataset)")
 	}
 	if fails := inferFails.Load(); fails > 0 {
 		a.output.Warning("GNN inference failed for %d method(s); their results are missing", fails)

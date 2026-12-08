@@ -72,3 +72,29 @@ func TestShippedKeywords_CrackToolPackages(t *testing.T) {
 		t.Errorf("clean smali fired piracy keywords: %v", tags)
 	}
 }
+
+func TestPiracySiteIgnoresPackageLookupsButKeepsDistributionURL(t *testing.T) {
+	detector := NewPiracyDetectorAdapter(loadPiracyDetector())
+	const path = "smali/example/PackageLookup.smali"
+	const references = `const-string v0, "com.gbwhatsapp"
+const-string/jumbo v1, "com.tencent.mm"`
+	for _, tc := range []struct {
+		code string
+		want bool
+	}{
+		{references, false},
+		{references + "\n" + `const-string v2, "https://gbwhatsapp.net/download"`, true},
+	} {
+		analysis := makeAnalysis(path)
+		ctx := makeKwCtx(path, tc.code, types.FileTypeSmali)
+		ctx.Ctx = t.Context()
+		detector.Detect(ctx, analysis)
+		found := false
+		for _, match := range analysis.Matches {
+			found = found || match.Category == types.CategoryPiracySite
+		}
+		if found != tc.want {
+			t.Fatalf("expected piracy site=%t, got %+v", tc.want, analysis.Matches)
+		}
+	}
+}

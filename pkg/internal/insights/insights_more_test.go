@@ -22,9 +22,11 @@ func TestBuildGraph_Empty(t *testing.T) {
 	if g.Target != "app.apk" {
 		t.Errorf("Target = %q, want app.apk", g.Target)
 	}
-	// only the root node should be present
-	if g.Summary.Nodes != 1 {
-		t.Errorf("nodes = %d, want 1", g.Summary.Nodes)
+	if g.Status != "skipped" || g.SkipReason == "" {
+		t.Fatalf("empty graph was reported as generated: %+v", g)
+	}
+	if g.Summary.Nodes != 0 {
+		t.Errorf("nodes = %d, want 0", g.Summary.Nodes)
 	}
 	if g.Summary.Edges != 0 {
 		t.Errorf("edges = %d, want 0", g.Summary.Edges)
@@ -61,8 +63,15 @@ func TestRenderGraphHTML_NonNil(t *testing.T) {
 	if !strings.Contains(html, "Graph Explorer") {
 		t.Errorf("expected 'Graph Explorer' in HTML output")
 	}
-	if !strings.Contains(html, "graph-data") {
-		t.Errorf("expected embedded JSON script tag")
+	if !strings.Contains(html, "Status: skipped") || strings.Contains(html, "graph-data") {
+		t.Errorf("empty graph should explain missing relationship evidence: %s", html)
+	}
+}
+
+func TestRenderGraphHTMLIncludesAvailableEvidence(t *testing.T) {
+	g := BuildGraph("test.apk", nil, &PrivacyReport{Permissions: []PrivacySignal{{Name: "android.permission.CAMERA"}}})
+	if g.Status != "complete" || g.Summary.Edges != 1 || !strings.Contains(RenderGraphHTML(g), "graph-data") {
+		t.Fatalf("available graph was suppressed: %+v", g)
 	}
 }
 

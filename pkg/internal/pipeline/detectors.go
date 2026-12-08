@@ -42,6 +42,11 @@ type FileDetectContext struct {
 	PiracyDuration       time.Duration
 	PrecomputedDetectors map[string]FileDetectorResult
 
+	// DeferOrderStateful leaves order-stateful detectors to the caller, which
+	// runs them per file in its own deterministic order
+	// (Pipeline.runDeferredDetectors).
+	DeferOrderStateful bool
+
 	// ── Кешированные вычисления (lazy) ───────────────────────────────────
 	hasDigits     *bool
 	hasDotClass   *bool
@@ -86,6 +91,15 @@ type FileDetector interface {
 type FileTypeAwareDetector interface {
 	FileDetector
 	SupportsFile(fileType types.FileType, path string) bool
+}
+
+// orderStatefulDetector marks a detector whose output for one file depends on
+// APK-wide state that earlier files built: first-seen flags and running
+// counters. Its result is only defined for a deterministic file order, so a
+// scan that visits files concurrently defers it to its commit step.
+type orderStatefulDetector interface {
+	FileDetector
+	orderStateful() bool
 }
 
 type ResettableDetector interface {
@@ -375,6 +389,7 @@ func NewBuiltinDetectors(piracyDet *piracy.Detector) []FileDetector {
 		NewVulnNetworkDetector(),           // cleartext HTTP, insecure TLS
 		NewVulnManifestDetector(),          // exported components, deep links, cleartext flag, StrandHogg
 		NewConveyorManifestDetector(),      // LEANBACK-only launcher, account authenticators, conveyor Svc-process template
+		NewDecoyProviderDetector(),         // decoy diagnostic with same-method stub-provider substitution context
 		NewVulnPendingIntentDetector(),     // mutable PendingIntent
 		NewVulnWebViewDetector(),           // addJavascriptInterface + JS + remote URL
 		NewSVGDetector(),                   // SVG scripts, event handlers and encoded payload indicators
@@ -396,10 +411,14 @@ func NewBuiltinDetectors(piracyDet *piracy.Detector) []FileDetector {
 		NewPaymentDetector(),
 		NewSubscriptionDetector(),
 		NewResourceDetector(),
+		smsRequestDetector{},
 		NewObfuscationDetector(),
 		NewCryptoDetector(),
 		NewEndpointDetector(),
+		NewHiddenArrayStringsDetector(),
+		NewAdvancedThreatDetector(),
 		NewManifestInfoDetector(),
+		&AndroidResourceCapabilitiesDetector{},
 		NewCustomKeywordDetector(),
 		threat,
 		NewAccessibilityAbuseDetector(),
@@ -513,6 +532,9 @@ func (d *AdsDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnalysi
 			}
 			e := &d.acKeywords.entries[patIdx]
 			idx := bytes.Index(ctx.ContentLower, e.patternLower)
+			if string(e.patternLower) == "adrequest" {
+				idx = adRequestTokenIndex(ctx.ContentLower)
+			}
 			if idx < 0 {
 				continue
 			}
@@ -529,6 +551,24 @@ func (d *AdsDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnalysi
 			}
 		}
 	}
+}
+
+func adRequestTokenIndex(content []byte) int {
+	needle := []byte("adrequest")
+	identifier := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' }
+	for offset := 0; offset < len(content); {
+		at := bytes.Index(content[offset:], needle)
+		if at < 0 {
+			return -1
+		}
+		at += offset
+		end := at + len(needle)
+		if (at == 0 || !identifier(content[at-1])) && (end == len(content) || !identifier(content[end])) {
+			return at
+		}
+		offset = at + 1
+	}
+	return -1
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -944,7 +984,7 @@ func NewObfuscationDetector() *ObfuscationDetector {
 		name     string
 		patterns []string
 	}{
-		{"Qihoo 360", []string{"libjiagu", "jiagu", "com.qihoo", "libprotectclass"}},
+		{"Qihoo 360", []string{"libjiagu", "com.qihoo.util.stubapp", "com/qihoo/util/stubapp", "libprotectclass"}},
 		{"Baidu", []string{"libbaiduprotect", "baiduprotect"}},
 		{"Bangcle/SecNeo", []string{"libsecexe", "libsecmain", "secneo", "bangcle"}},
 		{"Tencent Legu", []string{"liblbs"}},
@@ -1096,7 +1136,11 @@ func (d *CryptoDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnal
 	if isLocalizationAsset(ctx.Path) {
 		return
 	}
-	d.acAll.findMatches(ctx.ContentLower, ctx, analysis)
+	lower := ctx.ContentLower
+	if ctx.FileType == types.FileTypeNative {
+		lower = nativeCryptoSearchContent(ctx, analysis)
+	}
+	d.acAll.findMatches(lower, ctx, analysis)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1168,12 +1212,11 @@ func (d *ResourceDetector) Name() string { return "resource" }
 func (d *ResourceDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	pathLower := strings.ToLower(ctx.Path)
 
-	// 1. Path patterns. Library smali is skipped with the same convention as
-	// the payment/subscription detectors: "purchase" in the vendored
-	// com/android/billingclient/api/Purchase.smali filename produced a
-	// "Resource: Purchase resource" finding on the SDK's own class.
-	skipLibrarySmali := !ctx.IsAppCode && ctx.FileType == types.FileTypeSmali
-	if !skipLibrarySmali {
+	// 1. Resource filenames. Executable class names are not UI/resource
+	// evidence: JConfig$PRO_OPB and PRO_COL_CRASH do not establish a paid
+	// Pro tier, just as an SDK Purchase class is not a purchase resource.
+	isCode := ctx.FileType == types.FileTypeSmali || ctx.FileType == types.FileTypeDex || ctx.FileType == types.FileTypeNative
+	if !isCode {
 		for _, rp := range d.pathPatterns {
 			if strings.Contains(pathLower, rp.keyword) {
 				analysis.Matches = append(analysis.Matches, newMatch(

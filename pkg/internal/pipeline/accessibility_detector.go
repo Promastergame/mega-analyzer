@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"path"
 	"strings"
 	"sync"
 
@@ -533,8 +534,18 @@ func (d *AccessibilityAbuseDetector) buildPatterns() {
 // MAIN DETECT (thread-safe)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// orderStateful: API and gesture matches are emitted only once an
+// AccessibilityService subclass has been seen, and gesture criticality
+// follows the running click counter. Both depend on the files seen before.
+func (d *AccessibilityAbuseDetector) orderStateful() bool {
+	return true
+}
+
 func (d *AccessibilityAbuseDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	if ctx == nil || analysis == nil {
+		return
+	}
+	if ctx.FileType == types.FileTypeXML && isDecoyAccessibilityManifest(ctx, analysis) {
 		return
 	}
 	d.state.mu.Lock()
@@ -558,13 +569,34 @@ func (d *AccessibilityAbuseDetector) Detect(ctx *FileDetectContext, analysis *ty
 	}
 }
 
+// Android installs the root manifest of each APK, including recovered APKs.
+// A same-named file below an ordinary directory is packaging context, so it
+// must neither emit capability observations nor seed scan-wide permission state.
+func isDecoyAccessibilityManifest(ctx *FileDetectContext, analysis *types.FileAnalysis) bool {
+	p := firstNonEmpty(ctx.Job.RelPath, analysis.RelPath, ctx.Path, analysis.Path)
+	p = strings.ReplaceAll(p, "\\", "/")
+	if boundary := strings.LastIndex(p, "!/"); boundary >= 0 {
+		p = p[boundary+2:]
+	}
+	p = path.Clean(p)
+	return strings.EqualFold(path.Base(p), "AndroidManifest.xml") &&
+		!strings.EqualFold(p, "AndroidManifest.xml")
+}
+
 func calibrateAccessibilityMatches(analysis *types.FileAnalysis, first int, detector string) {
 	for i := first; i < len(analysis.Matches); i++ {
 		m := &analysis.Matches[i]
 		// API, permission and package references describe capabilities.
 		// Explicit malware categories retain their severity and evidence.
 		if m.Category == types.CategorySecurity {
-			m.Category = types.CategoryAccessibilityCapability
+			// Notification listener callbacks are their own capability.  Keeping
+			// them under Accessibility Capability obscures the four concrete
+			// interception sites in recovered banking stages.
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.Context)), "notification interception:") {
+				m.Category = types.CategoryNotificationInterception
+			} else {
+				m.Category = types.CategoryAccessibilityCapability
+			}
 			m.Severity = types.SeverityInfo
 			m.IsCritical = false
 			m.Score = 2
@@ -946,6 +978,11 @@ func (d *AccessibilityAbuseDetector) detectSmali(ctx *FileDetectContext, analysi
 	}
 	if hits, ok := scan.byCat[pcScreenCapture]; ok {
 		for _, hit := range hits {
+			// Media metadata enums such as ExoPlayer's SCREEN_CAPTURE are
+			// declarations of a source type, not calls that capture pixels.
+			if isConstantFieldLine(gestureHitLine(ctx.ContentLower, hit.offset)) {
+				continue
+			}
 			// VirtualDisplay is also used for benign rendering. Require a
 			// MediaProjection reference before treating it as capture.
 			if hit.tp.tag == "virtualdisplay" && !scan.hasTag["mediaprojection"] {

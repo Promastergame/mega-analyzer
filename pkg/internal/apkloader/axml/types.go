@@ -82,23 +82,24 @@ const (
 
 // Manifest is the structured view of AndroidManifest.xml.
 type Manifest struct {
-	Package       string            `json:"package,omitempty"`
-	VersionCode   uint32            `json:"versionCode,omitempty"`
-	VersionName   string            `json:"versionName,omitempty"`
-	MinSDK        uint32            `json:"minSdkVersion,omitempty"`
-	TargetSDK     uint32            `json:"targetSdkVersion,omitempty"`
-	CompileSDK    uint32            `json:"compileSdkVersion,omitempty"`
-	SharedUserID  string            `json:"sharedUserId,omitempty"`
-	Application   ApplicationInfo   `json:"application"`
-	Permissions   []string          `json:"usesPermissions,omitempty"`
-	OptionalPerms []string          `json:"optionalPermissions,omitempty"`
-	UsesFeatures  []FeatureInfo     `json:"usesFeatures,omitempty"`
-	Activities    []Component       `json:"activities,omitempty"`
-	Services      []Component       `json:"services,omitempty"`
-	Receivers     []Component       `json:"receivers,omitempty"`
-	Providers     []Component       `json:"providers,omitempty"`
-	MetaData      map[string]string `json:"metaData,omitempty"`
-	XMLBytes      []byte            `json:"-"`
+	InvalidAttributeNames int               `json:"invalidAttributeNames,omitempty"`
+	Package               string            `json:"package,omitempty"`
+	VersionCode           uint32            `json:"versionCode,omitempty"`
+	VersionName           string            `json:"versionName,omitempty"`
+	MinSDK                uint32            `json:"minSdkVersion,omitempty"`
+	TargetSDK             uint32            `json:"targetSdkVersion,omitempty"`
+	CompileSDK            uint32            `json:"compileSdkVersion,omitempty"`
+	SharedUserID          string            `json:"sharedUserId,omitempty"`
+	Application           ApplicationInfo   `json:"application"`
+	Permissions           []string          `json:"usesPermissions,omitempty"`
+	OptionalPerms         []string          `json:"optionalPermissions,omitempty"`
+	UsesFeatures          []FeatureInfo     `json:"usesFeatures,omitempty"`
+	Activities            []Component       `json:"activities,omitempty"`
+	Services              []Component       `json:"services,omitempty"`
+	Receivers             []Component       `json:"receivers,omitempty"`
+	Providers             []Component       `json:"providers,omitempty"`
+	MetaData              map[string]string `json:"metaData,omitempty"`
+	XMLBytes              []byte            `json:"-"`
 }
 
 // ApplicationInfo captures the <application> element.
@@ -169,7 +170,11 @@ type Component struct {
 	LaunchMode string `json:"launchMode,omitempty"`
 	// TaskAffinity is the raw android:taskAffinity value. A custom (non-empty,
 	// non-package) affinity is the deliberate config that enables task hijacking.
-	TaskAffinity string `json:"taskAffinity,omitempty"`
+	TaskAffinity         string `json:"taskAffinity,omitempty"`
+	TaskAffinityDeclared bool   `json:"taskAffinityDeclared,omitempty"`
+	ExcludeFromRecents   bool   `json:"excludeFromRecents,omitempty"`
+	NoHistory            bool   `json:"noHistory,omitempty"`
+	FinishOnTaskLaunch   bool   `json:"finishOnTaskLaunch,omitempty"`
 	// GrantUriPermissions reflects android:grantUriPermissions on a <provider>.
 	GrantUriPermissions *bool `json:"grantUriPermissions,omitempty"`
 	// AutoVerify reflects android:autoVerify declared on one of the
@@ -181,10 +186,14 @@ type Component struct {
 
 // IntentFilter is a flattened view of <intent-filter>.
 type IntentFilter struct {
-	Actions    []string `json:"actions,omitempty"`
-	Categories []string `json:"categories,omitempty"`
-	DataScheme []string `json:"schemes,omitempty"`
-	DataHost   []string `json:"hosts,omitempty"`
+	Priority        int32    `json:"priority,omitempty"`
+	Actions         []string `json:"actions,omitempty"`
+	Categories      []string `json:"categories,omitempty"`
+	DataScheme      []string `json:"schemes,omitempty"`
+	DataHost        []string `json:"hosts,omitempty"`
+	DataPath        []string `json:"paths,omitempty"`
+	DataPathPrefix  []string `json:"pathPrefixes,omitempty"`
+	DataPathPattern []string `json:"pathPatterns,omitempty"`
 }
 
 // FeatureInfo models <uses-feature>.

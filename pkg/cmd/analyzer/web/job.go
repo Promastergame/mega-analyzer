@@ -3,13 +3,17 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mega-analyzer/pkg/internal/androidsdk"
+	"mega-analyzer/pkg/internal/types"
 	"mega-analyzer/pkg/internal/vmware"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +61,66 @@ type scanJob struct {
 	cancel      context.CancelFunc // set for in-process modes (sandbox)
 	updated     chan struct{}      // closed + replaced whenever state changes
 	started     time.Time
+
+	// evidence is the provenance graph of the finished job's analysis.json,
+	// decoded by evidenceGraph on the first /api/evidence request. The file
+	// holds every match of the scan (tens of MB on a packed app); parsing all
+	// of it per request made the graph view as expensive as the report.
+	// Guarded by mu. evidenceLoaded distinguishes a cached "no graph".
+	evidence       *types.EvidenceGraph
+	evidenceLoaded bool
+}
+
+// evidenceGraph returns the job's cached provenance graph, reading and
+// decoding analysis.json once. A failed read is not cached: the file may
+// still be in flight on a first request.
+func (j *scanJob) evidenceGraph() (*types.EvidenceGraph, error) {
+	j.mu.Lock()
+	graph, loaded := j.evidence, j.evidenceLoaded
+	j.mu.Unlock()
+	if loaded {
+		return graph, nil
+	}
+	data, err := os.ReadFile(filepath.Join(j.outDir, "analysis.json"))
+	if err != nil {
+		return nil, err
+	}
+	graph, err = decodeEvidenceGraph(data)
+	if err != nil {
+		return nil, err
+	}
+	j.mu.Lock()
+	j.evidence, j.evidenceLoaded = graph, true
+	j.mu.Unlock()
+	return graph, nil
+}
+
+// decodeEvidenceGraph reads only the evidence_graph member of an
+// analysis.json document. The other top-level members are skipped as raw
+// bytes instead of being built into objects.
+func decodeEvidenceGraph(data []byte) (*types.EvidenceGraph, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, fmt.Errorf("invalid result")
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		if key, _ := token.(string); key == "evidence_graph" {
+			var graph *types.EvidenceGraph
+			if err := decoder.Decode(&graph); err != nil {
+				return nil, err
+			}
+			return graph, nil
+		}
+		var skip json.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 // newScanJob builds a job with its notification channel ready. Always use this

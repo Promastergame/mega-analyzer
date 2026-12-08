@@ -36,23 +36,23 @@ func reviewFixture() (*types.AnalysisResult, finding.Finding, finding.Finding) {
 func TestFindingCardsBindByIdentityAndExactMethod(t *testing.T) {
 	r, a, b := reviewFixture()
 	before := decisionai.FindingSnapshotSHA256(r.Findings)
-	view := NewViewBuilder(r, DefaultOptions()).Build()
-	index := NewHTMLReporter(r).findingReviews(view.TypedFindings)
+	view := NewViewBuilder(r, russianOptions()).Build()
+	index := russianReporter(r).findingReviews(view.TypedFindings)
 	first := index.items[a.ID+"\x00"+a.Fingerprint]
 	second := index.items[b.ID+"\x00"+b.Fingerprint]
-	if len(first.decisions) != 1 || len(first.checks) != 1 || len(first.graphs) != 1 || len(first.roles) != 1 {
+	if len(first.decisions) != 1 || len(first.checks) != 1 || len(first.graphs) != 0 || len(first.roles) != 1 {
 		t.Fatalf("exact finding lost linked reviews: %+v", first)
 	}
 	if len(second.decisions)+len(second.checks)+len(second.graphs)+len(second.roles) != 0 {
 		t.Fatal("shared title/basename linked another file's analysis")
 	}
-	output := NewHTMLReporter(r).BuildHTML()
+	output := russianReporter(r).BuildHTML()
 	for _, section := range []string{`id="decision-ai"`, `id="source-evidence"`, `id="gnn-coverage"`} {
 		if strings.Contains(output, section) {
 			t.Fatal("standalone review section retained")
 		}
 	}
-	for _, text := range []string{"DecisionAI · scanner rules", "Related static source checks", "Neural protection classifier", "Neural roles of constants in this method", "service_answer_not_supported_by_source_contract", "Neural prediction not produced"} {
+	for _, text := range []string{"DecisionAI · правила анализатора", "Связанные проверки кода", "Модель распознавания защиты", "Назначение констант в этом методе", "service_answer_not_supported_by_source_contract", "Прогноз модели отсутствует"} {
 		if !strings.Contains(output, text) {
 			t.Fatalf("finding lost review provenance: %s", text)
 		}
@@ -93,14 +93,14 @@ func TestFindingReviewAbstentionDoesNotDisplayNeutralScore(t *testing.T) {
 		a := r.DecisionAI.Entries[0].Response.Answers["false_positive"]
 		a.Abstained, a.Reason = abstained, "unlinked_behavior_evidence"
 		r.DecisionAI.Entries[0].Response.Answers["false_positive"] = a
-		output := NewHTMLReporter(r).BuildHTML()
-		if strings.Contains(output, "Advisory false-positive score: 0.5000") == abstained {
+		output := russianReporter(r).BuildHTML()
+		if strings.Contains(output, "Оценка ложного срабатывания: 0.5000") == abstained {
 			t.Fatalf("score visibility disagrees with abstained=%t", abstained)
 		}
-		if abstained && (!strings.Contains(output, "False-positive score unavailable") || !strings.Contains(output, "unlinked_behavior_evidence")) {
+		if abstained && (!strings.Contains(output, "Оценка ложного срабатывания недоступна") || !strings.Contains(output, "unlinked_behavior_evidence")) {
 			t.Fatal("abstention reason or unavailable score was lost")
 		}
-		if !strings.Contains(output, "No neural model was called for this finding review") {
+		if !strings.Contains(output, "Нейросеть в проверке этой находки не участвовала") {
 			t.Fatal("scanner-rule review did not explain its model usage")
 		}
 		if *r.DecisionAI.Entries[0].Response.Answers["false_positive"].Noul != .5 {

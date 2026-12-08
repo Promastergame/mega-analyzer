@@ -3,19 +3,34 @@ package pipeline
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"mega-analyzer/pkg/internal/dataflow"
 	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/piracy"
 	"mega-analyzer/pkg/internal/rating"
 	"mega-analyzer/pkg/internal/types"
 )
 
+const (
+	archiveMalformedZIP64RecoveryRule = "archive.malformed_zip64_extra_recovered"
+	archiveEmptyZIP64RecoveryRule     = "archive.empty_zip64_entries_recovered"
+)
+
 func (p *Pipeline) buildTypedFindings() {
 	if p.result == nil {
 		return
 	}
+	aggregatePostQuantumCryptoObservations(p.result)
+	normalizeRuntimeLoadingMatches(p.result)
+	filterLocaleRuleObservations(p.result)
+	normalizeSDKTransportRules(p.result)
+	removeRedundantNativeURLArtifacts(p.result)
+	filterVendoredSigningLibraryNoise(p.result)
+	privilegedOperations := p.privilegedOperationFindings()
 	paths := make([]string, 0, len(p.result.Files))
 	for path := range p.result.Files {
 		paths = append(paths, path)
@@ -33,6 +48,15 @@ func (p *Pipeline) buildTypedFindings() {
 			if file.Matches[i].Metadata["synthetic_dataflow"] == "true" {
 				// Projected into hotspots/heatmap only; the data-flow
 				// converter already emitted the typed finding for this sink.
+				continue
+			}
+			// Vendored library code inside recovered containers (and any
+			// classified library file) produces only category noise: piracy
+			// LOCK_MODE_UNLOCKED on DrawerLayout, root "isRooted" on
+			// kotlin.io.File, fingerprint maps on ContextCompat. Rule combos
+			// keep their annotated library path; legacy category matches are
+			// not findings of the analyzed app.
+			if file.IsLibrary && !file.IsAppCode && file.Matches[i].Metadata["finding_kind"] != "vulnerability" && file.Matches[i].Metadata["finding_kind"] != "malware" {
 				continue
 			}
 			item := typedFindingFromMatch(file.Matches[i], file.Hash)
@@ -55,28 +79,130 @@ func (p *Pipeline) buildTypedFindings() {
 	if observation := systemNamespaceObservation(p.result); observation != nil {
 		items = append(items, *observation)
 	}
-	// P23: the specialized zip-slip detector reports the exact write site;
-	// the generic path_traversal flow on the same file is the same defect at
-	// lower precision (see p4_path_fp.go).
-	zipSlipFiles := p.filesWithZipSlip()
+	if observation := dexNativeCoverage(p.result); observation != nil {
+		items = append(items, *observation)
+	}
+	items = append(items, apkSigningFindings(p.result)...)
+	items = append(items, nativeJNIPackageMismatchFindings(p.result)...)
+	items = append(items, brandDomainFindings(p.result)...)
+	items = append(items, apkArchiveObservations(p.result)...)
+	items = append(items, resourceSocialEngineeringFindings(p.result)...)
+	items = append(items, apkAssetEntropyFindings(p.result)...)
+	items = append(items, axmlChunkBombFindings(p.result)...)
+	items = append(items, phantomComponentFindings(p.result)...)
+	items = append(items, vpnBlackholeFinding(p.result)...)
+	items = append(items, fakePlayLureFinding(p.result)...)
+	items = append(items, onDeviceResigningFindings(p.result)...)
+	items = append(items, packedStubIndicators(p.result)...)
+	items = append(items, recoveredEndpointFindings(p.result)...)
+	items = append(items, bankUPICardPhishingFindings(p.result)...)
+	items = append(items, telegramBotC2Findings(p.result)...)
+	items = append(items, androidBankingBehaviorFindings(p.result)...)
+	items = append(items, androidControlTechniqueFindings(p.result)...)
+	items = append(items, privilegedOperations...)
+	// Deduplicate only archive flows covered by an actionable zip-slip finding
+	// in the same method; other paths in the file remain independent evidence.
 	gnnBenign := gnnBenignMethodDiagnostics(p.result.GNNDiagnostics)
 	for _, flow := range dedupeDataflows(p.result.DataFlows) {
-		if flow.Category == dataflowPathTraversalCategory && zipSlipFiles[flow.Location.File] {
+		if p.zipSlipCoversDataFlow(flow) {
 			continue
 		}
 		item := typedFindingFromDataFlow(flow, gnnBenign)
 		items = append(items, item)
 	}
-	for i := range p.result.ArtifactFindings {
-		items = append(items, typedFindingFromArtifact(p.result.ArtifactFindings[i]))
+	for _, artifact := range coalesceZIP64RecoveryArtifacts(p.result.ArtifactFindings) {
+		items = append(items, typedFindingFromArtifact(artifact))
 	}
+	items = append(items, opaquePayloadClusterFindings(p.result, items)...)
 
-	p.result.Findings = finding.Dedupe(items)
+	items = append(items, devicePostCandidates(p.result)...)
+	items = append(items, shortNameObservations(p.result)...)
+	linkSMSRequestEvidence(items)
+	enrichRuntimePayloadEvidence(p.result, items)
+	items = normalizeBehaviorObservations(items)
+	items = normalizeRootProfilingFindings(p.result, items)
+	if profiles := correlateAPKStaticProfiles(p.result, items); len(profiles) != 0 {
+		items = finding.Dedupe(append(items, profiles...))
+	}
+	if installer := encryptedAssetInstallerFinding(p.result, items); installer != nil {
+		escalateEncryptedDropper(installer, items)
+		items = append(items, *installer)
+	}
+	items = dedupeManifestCleartext(items)
+	items = dedupeAllowBackup(items)
+	items = dedupeLegacyNetworkCallSites(items)
+	downgradeTamperedPackerIndicator(p.result)
+	p.result.Findings = finding.GroupNativeABI(items)
+	if p.result.StaticReachability == nil {
+		p.result.StaticReachability = buildManifestReachability(p.result, p.androidCodeIndex)
+	}
+	annotateReachability(p.result)
 	p.result.FindingsByKind = make(map[finding.Kind]int, 4)
 	for _, item := range p.result.Findings {
 		p.result.FindingsByKind[item.Kind]++
 	}
 	p.result.RiskProfile = rating.ComputeResultProfile(p.result)
+	// buildManifestReachability above has consumed the auxiliary class index.
+	// It can contain files omitted from the public result, so retaining it only
+	// prolongs the lifetime of a second copy of the class metadata.
+	p.androidCodeIndex = nil
+}
+
+// dedupeManifestCleartext drops the legacy INFO review candidates that
+// duplicate the manifest-audit cleartext finding. The audit flags
+// android:usesCleartextTraffic as an actionable finding ([app_cleartext_traffic]);
+// the generic matchers then retain the same attribute again as "Cleartext
+// Traffic review candidate" / "Cleartext traffic allowed" — the same fact at
+// lower precision. When the audit module did not run, the legacy observations
+// are the only signal and are kept unchanged.
+func dedupeManifestCleartext(items []finding.Finding) []finding.Finding {
+	audited := false
+	for i := range items {
+		if items[i].RuleID == "manifestaudit.app_cleartext_traffic" {
+			audited = true
+			break
+		}
+	}
+	if !audited {
+		return items
+	}
+	kept := make([]finding.Finding, 0, len(items))
+	for _, item := range items {
+		if item.Kind == finding.KindInventory && strings.HasPrefix(item.RuleID, "legacy.") &&
+			strings.Contains(strings.ToLower(item.Title), "cleartext") {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
+}
+
+// dedupeAllowBackup drops the lower-precision inventory echoes of the
+// manifest-audit allowBackup finding. The audit reports it once as
+// [app_allow_backup]; the generic matchers then retained the same
+// allowBackup="true" attribute twice more ("Application allows backup",
+// "Application backup enabled") — three findings for one declaration.
+// When the audit module did not run, the generic observations stay.
+func dedupeAllowBackup(items []finding.Finding) []finding.Finding {
+	audited := false
+	for i := range items {
+		if items[i].RuleID == "manifestaudit.app_allow_backup" {
+			audited = true
+			break
+		}
+	}
+	if !audited {
+		return items
+	}
+	kept := make([]finding.Finding, 0, len(items))
+	for _, item := range items {
+		if item.Kind == finding.KindInventory && item.RuleID != "manifestaudit.app_allow_backup" &&
+			strings.Contains(strings.ToLower(item.Title), "backup") {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 // RefreshTypedFindings includes late sidecars without losing evidence attached
@@ -85,9 +211,12 @@ func RefreshTypedFindings(result *types.AnalysisResult) {
 	if result == nil {
 		return
 	}
+	normalizeArtifactPaths(result)
 	existing := result.Findings
 	p := &Pipeline{result: result}
 	p.buildTypedFindings()
+	existing = normalizeBehaviorObservations(existing)
+	existing = normalizeRootProfilingFindings(result, existing)
 	observations := make(map[string]finding.Finding)
 	for _, f := range result.Findings {
 		if f.Kind == finding.KindInventory {
@@ -112,7 +241,22 @@ func RefreshTypedFindings(result *types.AnalysisResult) {
 			counts[key] = f.Occurrences
 		}
 	}
-	result.Findings = finding.Dedupe(append(result.Findings, existing...))
+	// The merge concatenates two independently built lists; a dedup that
+	// ran inside one pass (e.g. the allowBackup echoes that predate the
+	// audit sidecar) must be re-applied to the joined result, or the stale
+	// pass re-introduces what the fresh pass dropped.
+	result.Findings = dedupeAllowBackup(dedupeManifestCleartext(
+		normalizeBehaviorObservations(append(result.Findings, existing...))))
+	// The refresh merge re-adds pre-rebuild findings attached directly by
+	// other engines — including the legacy cleartext observations the rebuild
+	// just deduplicated against the manifest-audit finding. Re-apply the
+	// dedup and the tampered-packer downgrade so neither resurfaces after a
+	// refresh. The fingerprint dedupe also collapses findings the rebuild
+	// reproduced while the merge retained the previous copy.
+	result.Findings = dedupeManifestCleartext(result.Findings)
+	downgradeTamperedPackerIndicator(result)
+	result.Findings = finding.Dedupe(result.Findings)
+	annotateReachability(result)
 	result.FindingsByKind = make(map[finding.Kind]int)
 	for i := range result.Findings {
 		f := &result.Findings[i]
@@ -120,6 +264,7 @@ func RefreshTypedFindings(result *types.AnalysisResult) {
 		result.FindingsByKind[f.Kind]++
 	}
 	result.RiskProfile = rating.ComputeResultProfile(result)
+	prioritizeCanonicalHotspots(result)
 }
 
 // buildPiracyAnalysis reconstructs the typed piracy result after parallel file
@@ -237,12 +382,54 @@ func pipelineRiskLevel(level piracy.RiskLevel) types.RiskLevel {
 }
 
 func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
+	if item, ok := typedMetadataTamperingArtifact(artifact); ok {
+		return item
+	}
+	if item, ok := typedZIP64RecoveryArtifact(artifact); ok {
+		return item
+	}
+	if strings.HasPrefix(artifact.Reason, "[ZIP_SHADOWED_CRITICAL_ENTRIES]") || strings.HasPrefix(artifact.Reason, "[DECOY_ZIP_ENTRY]") {
+		decoy := strings.HasPrefix(artifact.Reason, "[DECOY_ZIP_ENTRY]")
+		code, rule, title := "[ZIP_SHADOWED_CRITICAL_ENTRIES]", "zip.shadowed_critical_entries", "Shadowed critical ZIP entries"
+		kind, severity := finding.KindMalware, "high"
+		if decoy {
+			code, rule, title = "[DECOY_ZIP_ENTRY]", "zip.decoy_zip_entry", "ZIP parser decoy excluded"
+			kind, severity = finding.KindInventory, "info"
+		}
+		description := strings.TrimSpace(strings.TrimPrefix(artifact.Reason, code))
+		item := finding.FromLegacy(finding.LegacyInput{
+			RuleID: rule, Detector: "apk_archive", Kind: kind,
+			Category: string(types.CategoryAntiAnalysis), Title: title, Description: description,
+			Severity: severity, Confidence: 0.95, EvidenceType: "zip_entry",
+			Evidence: firstNonEmpty(artifact.Payload, description), Location: finding.Location{File: artifact.Path},
+		})
+		item.Explanation = &finding.Explanation{Status: "heuristic", Summary: description,
+			Limitations: []string{"Noncanonical critical ZIP paths indicate parser ambiguity or anti-analysis. They do not establish execution of a payload or identify a malware family."}}
+		if decoy {
+			item.Explanation.Status = "observation"
+		}
+		return item
+	}
+	if slices.Contains(artifact.Stages, "protection_string") {
+		item := finding.FromLegacy(finding.LegacyInput{
+			RuleID: "native.protection.string_reference", Detector: "sidecar", Kind: finding.KindInventory,
+			Category: "artifact", Title: artifact.Reason, Description: artifact.Reason,
+			Severity: "info", Confidence: 0.35, EvidenceType: "native_string", Evidence: artifact.Payload,
+			Location: finding.Location{File: artifact.Path},
+		})
+		item.Explanation = &finding.Explanation{Status: "observation", Summary: artifact.Reason,
+			Limitations: []string{"A string reference alone does not establish a function, branch or executed protection check."}}
+		retainNativeArtifactEvidence(&item, artifact)
+		return item
+	}
 	ruleID := "artifact." + strings.ToLower(artifact.Severity.String())
 	if strings.HasPrefix(artifact.Reason, "[") {
 		if end := strings.IndexByte(artifact.Reason, ']'); end > 1 {
 			code := strings.ToLower(artifact.Reason[1:end])
 			if strings.HasPrefix(code, "archive_") {
 				ruleID = "archive." + strings.TrimPrefix(code, "archive_")
+			} else if code == "manifest.default_sms_app_role" || code == "manifest.secret_dialer_code" {
+				ruleID = code
 			} else {
 				ruleID = "manifestaudit." + code
 			}
@@ -251,6 +438,51 @@ func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
 	kind := finding.KindVulnerability
 	if artifact.Severity == types.SeverityInfo {
 		kind = finding.KindInventory
+	}
+	// ZIP extraction diagnostics report coverage/corruption or anti-analysis,
+	// never an exploitable vulnerability of the application itself.
+	if strings.HasPrefix(ruleID, "archive.") {
+		kind = finding.KindInventory
+	}
+	// Threat-indicator sidecars: APKiD reports packers, obfuscators and
+	// anti-VM evidence, the malware-domain checker reports blacklist hits,
+	// the app-label audit reports Unicode masking, and the intent-priority
+	// rule flags hijack presets. These are protection / anti-analysis /
+	// deception signals — not exploitable defects — so they belong to the
+	// malware domain. A HIGH apkid score must not inflate the Vulnerabilities
+	// score (observed: 50 → 80 on the DexGuard sample).
+	if strings.HasPrefix(artifact.Reason, "Decrypted embedded payload") ||
+		strings.HasPrefix(artifact.Reason, "Encrypted second-stage container recovered offline") ||
+		slices.Contains(artifact.Stages, "module: apkid") ||
+		strings.HasPrefix(artifact.Reason, "Malware domain: ") ||
+		strings.HasPrefix(ruleID, "manifestaudit.app_label_") ||
+		strings.HasPrefix(ruleID, "manifestaudit.app_high_intent_priority") ||
+		// Signature-spoofing proxies are tampering/anti-analysis tooling (the
+		// app fakes its own or others' package signatures), not an exploitable
+		// defect of the analyzed app — they belong in the malware domain.
+		strings.HasPrefix(ruleID, "manifestaudit.dex_signature_spoof_proxy") ||
+		// Dynamic DEX/class loading is the dropper's loading technique, not an
+		// exploitable defect. As a HIGH vulnerability it held the whole
+		// Vulnerabilities score at 80 on a stub-loader dropper whose only real
+		// weaknesses were two MEDIUM manifest issues.
+		strings.HasPrefix(ruleID, "manifestaudit.dex_dynamic_code_load") ||
+		// ZIP entries flagged encrypted in the header are a payload-hiding
+		// technique; checksum failures are corruption and stay informational.
+		strings.HasPrefix(ruleID, "archive.resource_entries_skipped") ||
+		(strings.HasPrefix(ruleID, "archive.nonresource_entries_skipped") && strings.Contains(artifact.Reason, "marked as encrypted") && !strings.Contains(artifact.Reason, "(0 marked as encrypted")) ||
+		// Fake-encrypted entries recovered from the archive: the hiding
+		// attempt itself is the indicator.
+		strings.HasPrefix(ruleID, "archive.fake_encrypted_entry_recovered") {
+		kind = finding.KindMalware
+	}
+	if ruleID == "archive.manifest_entry_recovered" {
+		// The decoder structurally validated the manifest despite inconsistent
+		// ZIP metadata. Preserve the anti-parser indicator, without claiming
+		// that corruption alone proves deliberate tampering.
+		kind = finding.KindMalware
+	}
+	if ruleID == "manifest.secret_dialer_code" {
+		kind = finding.KindMalware
 	}
 	// Sidecar candidates and imported primitives are not verified defects.
 	// Crack points describe protections, not exploitable vulnerabilities.
@@ -267,8 +499,42 @@ func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
 			break
 		}
 	}
+	// Keep native IDs and assessment roles instead of a title-derived rule
+	// named manifestaudit.capability.
+	for _, stage := range artifact.Stages {
+		if id, ok := strings.CutPrefix(stage, "native-id: "); ok && id != "" {
+			ruleID = "native." + id
+			if slices.Contains(artifact.Stages, "native-assessment: inventory") || slices.Contains(artifact.Stages, "native-category: import") {
+				kind = finding.KindInventory
+			} else if slices.Contains(artifact.Stages, "native-assessment: hardening") {
+				kind = finding.KindHardening
+			} else if id == "c2_rat_profile" || id == "elf_trailing_overlay" {
+				kind = finding.KindMalware
+			} else if slices.Contains(artifact.Stages, "native-category: capability") {
+				kind = finding.KindInventory
+				if id == "native-remote-control" {
+					kind = finding.KindMalware
+				}
+			}
+			break
+		}
+	}
+	for _, stage := range artifact.Stages {
+		if id, ok := strings.CutPrefix(stage, "apkid-id: "); ok && id != "" {
+			ruleID = "apkid." + id
+			break
+		}
+	}
 	taxonomy := finding.MergeTaxonomy(finding.TaxonomyForRule(ruleID), finding.ParseReference(artifact.Reason))
-	title := firstNonEmpty(artifact.Reason, "Artifact finding")
+	title, description := artifactDisplayText(artifact, ruleID)
+	evidence := firstNonEmpty(artifact.Payload, artifact.Reason)
+	const abiCopiesNote = " (same finding in other ABI copies of this library)"
+	note := ""
+	if strings.Contains(title, abiCopiesNote) {
+		title = strings.TrimSpace(strings.ReplaceAll(title, abiCopiesNote, ""))
+		note = abiCopiesNote
+		evidence = firstNonEmpty(artifact.Payload, title)
+	}
 	severity := artifact.Severity.String()
 	if kind == finding.KindInventory {
 		severity = "info"
@@ -277,12 +543,213 @@ func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
 		title = strings.ReplaceAll(title, "likely packed/encrypted", "compression, embedded data or packing require verification")
 		title = strings.ReplaceAll(title, "Android emulator (goldfish) detection", "Goldfish string reference")
 	}
-	return finding.FromLegacy(finding.LegacyInput{
+	// Sidecar findings map back to the real target they examined ("target:
+	// <entry>" stage): the finding location must point at classes.dex or
+	// AndroidManifest.xml — not at mobsf/apkid.json, which would otherwise
+	// rank the scanner's own report file in "Files to inspect".
+	locationFile := artifact.Path
+	for _, stage := range artifact.Stages {
+		if target, ok := strings.CutPrefix(stage, "target: "); ok && strings.TrimSpace(target) != "" {
+			locationFile = strings.TrimSpace(target)
+			break
+		}
+	}
+	location := finding.Location{File: locationFile, Line: max(1, artifact.Line)}
+	if ruleID == "manifest.secret_dialer_code" {
+		for _, ev := range artifact.Evidence {
+			if ev.Type == "manifest_secret_dialer_code" && ev.Location.File != "" {
+				location = ev.Location
+				location.Line = max(1, location.Line)
+				break
+			}
+		}
+		taxonomy.CWE, taxonomy.MASVS = nil, nil
+	}
+	item := finding.FromLegacy(finding.LegacyInput{
 		RuleID: ruleID, Detector: "sidecar", Kind: kind,
-		Category: "artifact", Title: title, Description: title,
-		Severity: severity, Confidence: 0.8, EvidenceType: "sidecar", Evidence: firstNonEmpty(artifact.Payload, artifact.Reason),
-		Location: finding.Location{File: artifact.Path, Line: 1}, CWE: taxonomy.CWE, MASVS: taxonomy.MASVS,
+		Category: "artifact", Title: title, Description: firstNonEmpty(description, title+note),
+		Severity: severity, Confidence: 0.8, EvidenceType: "sidecar", Evidence: evidence,
+		Location: location, CWE: taxonomy.CWE, MASVS: taxonomy.MASVS,
 	})
+	retainNativeArtifactEvidence(&item, artifact)
+	if ruleID == "manifest.secret_dialer_code" {
+		item.Category = string(types.CategoryManifestCapability)
+		item.Explanation = &finding.Explanation{Status: "heuristic", Summary: item.Description,
+			Limitations: []string{"The manifest declaration does not establish malicious intent, handler execution, runtime delivery or whether a dialer accepts this sequence."},
+			NextChecks:  []string{"Inspect the receiver implementation and the actions it enables."}}
+	}
+	if ruleID == "archive.manifest_entry_recovered" {
+		item.Category = string(types.CategoryAntiAnalysis)
+		item.Explanation = &finding.Explanation{Status: "heuristic", Summary: title,
+			Limitations: []string{"ZIP integrity/compression metadata disagrees with a structurally validated manifest. Deliberate anti-analysis and accidental archive damage cannot be distinguished from this evidence alone."}}
+	}
+	return item
+}
+
+func retainNativeArtifactEvidence(item *finding.Finding, artifact types.ArtifactFinding) {
+	item.ABIs = slices.Clone(artifact.ABIs)
+	if len(artifact.Evidence) > 0 {
+		item.Evidence = slices.Clone(artifact.Evidence)
+	}
+	for _, path := range artifact.Paths {
+		location := finding.Location{File: path, Line: max(1, artifact.Line)}
+		if !slices.Contains(item.Locations, location) {
+			item.Locations = append(item.Locations, location)
+		}
+	}
+}
+
+// dedupeLegacyNetworkCallSites collapses the same network-call inventory
+// finding when both the line scanner and parsed-method pass reported it. A
+// single smali instruction is one call site even when one copy has richer
+// class/method metadata or a grouped legacy match also covers nearby sites.
+func dedupeLegacyNetworkCallSites(items []finding.Finding) []finding.Finding {
+	out := make([]finding.Finding, 0, len(items))
+	bySite := make(map[string]int)
+	for _, item := range items {
+		if !strings.HasPrefix(item.RuleID, "legacy.network_call.") || len(item.Locations) == 0 {
+			out = append(out, item)
+			continue
+		}
+		locations := make([]finding.Location, 0, len(item.Locations))
+		for _, loc := range item.Locations {
+			if loc.Line == 0 || !strings.EqualFold(filepath.Ext(loc.File), ".smali") {
+				continue
+			}
+			locations = append(locations, loc)
+		}
+		if len(locations) == 0 {
+			out = append(out, item)
+			continue
+		}
+		for _, loc := range locations {
+			site := item
+			site.Locations = []finding.Location{loc}
+			site.Evidence = networkCallSiteEvidence(item.Evidence, loc)
+			path := strings.ToLower(filepath.ToSlash(filepath.Clean(loc.File)))
+			key := item.RuleID + "\x00" + path + "\x00" + fmt.Sprint(loc.Line)
+			site.Fingerprint = finding.Fingerprint(item.RuleID, finding.Location{File: loc.File}, "network-call-site:"+fmt.Sprint(loc.Line))
+			site.ID = site.Fingerprint
+			if index, exists := bySite[key]; exists {
+				previous := out[index]
+				merged := finding.Dedupe([]finding.Finding{previous, site})[0]
+				merged.Occurrences = max(previous.Occurrences, site.Occurrences)
+				merged.Locations = []finding.Location{richerNetworkCallLocation(previous.Locations[0], loc)}
+				merged.Evidence = networkCallSiteEvidence(merged.Evidence, merged.Locations[0])
+				out[index] = merged
+				continue
+			}
+			bySite[key] = len(out)
+			out = append(out, site)
+		}
+	}
+	return out
+}
+
+func richerNetworkCallLocation(a, b finding.Location) finding.Location {
+	if a.Class == "" {
+		a.Class = b.Class
+	}
+	if a.Method == "" {
+		a.Method = b.Method
+	}
+	return a
+}
+
+func networkCallSiteEvidence(evidence []finding.Evidence, site finding.Location) []finding.Evidence {
+	result := make([]finding.Evidence, 0, len(evidence))
+	indices := make(map[string]int, len(evidence))
+	for _, item := range evidence {
+		loc := item.Location
+		if strings.EqualFold(filepath.Ext(loc.File), ".smali") && loc.Line > 0 &&
+			(!strings.EqualFold(filepath.Clean(loc.File), filepath.Clean(site.File)) || loc.Line != site.Line) {
+			continue
+		}
+		path := strings.ToLower(filepath.ToSlash(filepath.Clean(loc.File)))
+		key := item.Type + "\x00" + item.Digest + "\x00" + path + "\x00" + fmt.Sprint(loc.Line)
+		if index, exists := indices[key]; exists {
+			result[index].Location = richerNetworkCallLocation(result[index].Location, loc)
+			continue
+		}
+		indices[key] = len(result)
+		result = append(result, item)
+	}
+	return result
+}
+
+// filterVendoredSigningLibraryNoise drops generic anti-analysis matches that
+// come from the vendored com.android.apksig build-tool library: its
+// isDebuggable helper and verifyIntegrity signature-block checks are the
+// library's own plumbing, not the host app's anti-debug/anti-tamper
+// protection. The resigning risk is reported by module.on_device_apk_resigning.
+func filterVendoredSigningLibraryNoise(result *types.AnalysisResult) {
+	for path, fa := range result.Files {
+		if fa == nil {
+			continue
+		}
+		path = strings.ToLower(filepath.ToSlash(path))
+		apkSigningLibrary := strings.Contains(path, "com/android/apksig")
+		pqcSignatureMath := hasHSSLMSSignatureMath(fa.SmaliClass) && !hasAndroidPackageSignatureVerifier(fa.SmaliClass)
+		if !apkSigningLibrary && !pqcSignatureMath {
+			continue
+		}
+		kept := fa.Matches[:0]
+		for _, m := range fa.Matches {
+			switch {
+			case apkSigningLibrary && (m.Category == types.CategoryDebugDetection || m.Category == types.CategoryIntegrityCheck):
+				continue
+			case pqcSignatureMath && m.Category == types.CategorySignatureCheck &&
+				m.Pattern == "Signature verification":
+				continue
+			}
+			kept = append(kept, m)
+		}
+		fa.Matches = kept
+	}
+}
+
+// hasHSSLMSSignatureMath recognizes post-quantum HSS/LMS signature-library
+// implementation code even when R8 has shortened the original Bouncy Castle
+// package names. It requires verifier code plus an HSS/LMS-specific API or
+// operation name, rather than a bare verifySignature identifier.
+func hasHSSLMSSignatureMath(class *types.SmaliClass) bool {
+	if class == nil {
+		return false
+	}
+	hasVerifier, hasHSSLMS := false, false
+	for _, method := range class.Methods {
+		if method.Name == "verifySignature" || method.Name == "verify" {
+			hasVerifier = true
+		}
+		if strings.Contains(strings.ToLower(method.Name), "hss") || strings.Contains(strings.ToLower(method.Name), "lms") {
+			hasHSSLMS = true
+		}
+		for _, call := range method.Invokes {
+			name := strings.ToLower(call.Method)
+			if strings.Contains(name, "hss") || strings.Contains(name, "lms") || name == "getlmspublickey" || name == "generatelmscontext" {
+				hasHSSLMS = true
+			}
+		}
+	}
+	return hasVerifier && hasHSSLMS
+}
+
+// hasAndroidPackageSignatureVerifier keeps actual APK/package-integrity
+// checks visible if a class also contains post-quantum cryptography helpers.
+func hasAndroidPackageSignatureVerifier(class *types.SmaliClass) bool {
+	if class == nil {
+		return false
+	}
+	for _, method := range class.Methods {
+		for _, call := range method.Invokes {
+			owner := strings.ToLower(strings.ReplaceAll(call.Class, ".", "/"))
+			if (strings.Contains(owner, "android/content/pm/packagemanager") || strings.Contains(owner, "android/content/pm/ipackagemanager")) &&
+				(call.Method == "checkSignatures" || call.Method == "hasSigningCertificate" || call.Method == "getPackageInfo") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // dataflowWeakConfidence marks speculative slices. The backward slicer scores
@@ -340,6 +807,16 @@ func typedFindingFromDataFlow(flow types.DataFlowFinding, gnnBenign map[string]t
 	severity := flow.Severity
 	status := "static_flow"
 	kind := finding.KindVulnerability
+	if strings.HasPrefix(flow.Category, "malware_") {
+		kind, status = finding.KindMalware, "proven_static_flow"
+		title = "Static sensitive-data / command path: " + flow.Category
+		taxonomy.CWE, taxonomy.MASVS = nil, nil
+	}
+	if localTextComponentLaunch(flow) {
+		kind, severity, status = finding.KindInventory, "info", "observation"
+		title = "User-entered data supplied to a component launch"
+		taxonomy.CWE, taxonomy.MASVS = nil, nil
+	}
 	unknownContainerOrigin := true
 	for _, source := range strings.Split(flow.Source, " | ") {
 		if !strings.HasPrefix(source, "[unverified container origin] ") {
@@ -353,7 +830,7 @@ func typedFindingFromDataFlow(flow types.DataFlowFinding, gnnBenign map[string]t
 		taxonomy.CWE, taxonomy.MASVS = nil, nil
 	}
 	unresolvedDispatch := false
-	if flow.Category == "dynamic_class_loading" || flow.Category == "reflection_invocation" {
+	if strings.HasPrefix(flow.Category, "malware_") || flow.Category == "dynamic_class_loading" || flow.Category == "reflection_invocation" {
 		for _, step := range flow.Path {
 			if step.Type == "unresolved_dispatch" {
 				unresolvedDispatch = true
@@ -365,6 +842,17 @@ func typedFindingFromDataFlow(flow types.DataFlowFinding, gnnBenign map[string]t
 		kind, severity, status = finding.KindInventory, "info", "unresolved_dispatch"
 		title = "Call target needs verification: " + flow.Category
 		taxonomy.CWE, taxonomy.MASVS = nil, nil
+	}
+	if status == "proven_static_flow" {
+		if len(flow.Path) == 0 {
+			status = "static_flow_needs_verification"
+		}
+		for _, step := range flow.Path {
+			if step.Type == "jni_bridge" || strings.Contains(step.Type, "truncat") || strings.Contains(step.Type, "incomplete") {
+				status = "static_flow_needs_verification"
+				break
+			}
+		}
 	}
 	localPreferencePath := flow.Category == "path_traversal" && strings.HasPrefix(flow.Source, "Landroid/content/SharedPreferences;->get")
 	if flow.Category == "path_traversal" && strings.HasPrefix(flow.Sink, "Ljava/io/File;-><init>(") {
@@ -382,7 +870,56 @@ func typedFindingFromDataFlow(flow types.DataFlowFinding, gnnBenign map[string]t
 		title = "Stored preference reaches " + flow.Category + " API"
 		taxonomy.CWE, taxonomy.MASVS = nil, nil
 	}
+	// Standard WebViewClient boilerplate: shouldOverrideUrlLoading forwards
+	// the request URL (WebResourceRequest.getUrl or the string argument) to
+	// the same WebView so links open in-app instead of an external browser.
+	// Framework plumbing, not injection — observed on the dropper's WebView
+	// client (آۋۻؾ۹/ت.smali) and counted against Vulnerabilities for no reason.
+	if flow.Category == "webview_injection" && strings.HasPrefix(flow.Sink, "Landroid/webkit/WebView;->loadUrl") &&
+		(strings.Contains(flow.Source, "Landroid/webkit/WebResourceRequest;->getUrl") ||
+			strings.Contains(flow.Source, "->shouldOverrideUrlLoading(")) {
+		kind, severity, status = finding.KindInventory, "info", "observation"
+		title = "WebView client forwards the request URL to its own WebView"
+		taxonomy.CWE, taxonomy.MASVS = nil, nil
+	}
+	var entryPointLimit string
+	switch flow.InputContext {
+	case frameworkSDKFlow:
+		entryPointLimit = "The retained method matches AndroidX framework dispatch or PROCESS_TEXT menu compatibility code in a classified SDK. This path does not establish that an external caller controls a class/method selector or destination component. The flow is retained for review."
+		title = "SDK framework dispatch input review"
+	case localInstallerFlow:
+		entryPointLimit = "The retained source is a file read or stored preference inside a statically identified reflective installer. External control of the storage or reflective selector is unverified; installer capability is reported separately as a threat technique."
+		title = "Local installer input review"
+	case privateProviderFlow:
+		entryPointLimit = "The manifest declares exported=false. The retained path starts at the provider callback and does not establish an external URI grant or another external caller."
+		title = "Private provider file access review"
+	case privateInstallStatus:
+		entryPointLimit = "The manifest declares a private receiver and the source reads a package installation status extra. Review the installation callback and PendingIntent exposure to determine who can supply this input."
+		title = "Private installation callback input review"
+	case privateReceiverEntry:
+		entryPointLimit = "The manifest does not export this receiver, so no external caller can deliver the Intent that starts this path. The retained slice describes app-internal message handling, not an externally reachable hijack entry point."
+		title = "Private receiver input review"
+	case privateLifecycleEntry:
+		entryPointLimit = "The lifecycle callback belongs to a component, or is inherited only by components, that the owning APK manifest does not export. The retained path does not establish external Intent control; forwarding components, PendingIntent exposure and activity results need separate review."
+		title = "Private component input review"
+	}
+	if entryPointLimit != "" {
+		kind, severity, status = finding.KindInventory, "info", "needs_context"
+		taxonomy.CWE, taxonomy.MASVS = nil, nil
+	}
+	// Data-flow findings located inside recovered adversarial containers are
+	// the dropper's own techniques, not exploitable defects of the analyzed
+	// app: a component-hijack path in the dropped stage-2 is how the malware
+	// receives its commands (observed: ipc_or_deep_link_to_component_hijack
+	// HIGH in the InMemoryDexClassLoader image). Routing them into
+	// Vulnerabilities re-inflated the score the malware routing fixed.
+	if kind == finding.KindVulnerability && isRecoveredContainerPath(flow.Location.File) {
+		kind = finding.KindMalware
+	}
 	if flow.Confidence < dataflowWeakConfidence {
+		if strings.HasPrefix(flow.Category, "malware_") && status == "proven_static_flow" {
+			status = "static_flow_weak_slice"
+		}
 		if kind == finding.KindVulnerability {
 			severity = downgradeDataflowSeverity(flow.Severity)
 			status = "static_flow_weak_slice"
@@ -414,6 +951,11 @@ func typedFindingFromDataFlow(flow types.DataFlowFinding, gnnBenign map[string]t
 		Conditions:  []string{flow.Source + " -> " + flow.Sink},
 		Limitations: []string{"This is a static data-flow result, not observed device execution. Reachability, attacker control, sanitization and runtime platform behavior still need verification."},
 		NextChecks:  []string{"Inspect the retained path and any analysis truncation before concluding exploitability."}}
+	if entryPointLimit != "" {
+		item.Explanation.Limitations = append(item.Explanation.Limitations, entryPointLimit)
+		item.Evidence = append(item.Evidence, finding.NewEvidence("manifest_component", "Explicit non-exported component declaration",
+			`android:exported="false"`, finding.Location{File: "AndroidManifest.xml"}))
+	}
 	if gnnDisagrees {
 		item.Explanation.Limitations = append(item.Explanation.Limitations,
 			fmt.Sprintf("The GNN protection classifier predicted %q with confidence %.2f below its quality gate. This prediction does not resolve input control or invalidate the retained static path.",
@@ -434,6 +976,19 @@ func typedFindingFromDataFlow(flow types.DataFlowFinding, gnnBenign map[string]t
 	return item
 }
 
+func localTextComponentLaunch(flow types.DataFlowFinding) bool {
+	if flow.Category != "intent_redirection" || flow.Label&uint64(dataflow.LabelUserInput) == 0 ||
+		flow.Label&uint64(dataflow.LabelIntent|dataflow.LabelNetwork) != 0 || !dataflow.IsLocalTextInputSource(flow.Source) {
+		return false
+	}
+	for _, step := range flow.Path {
+		if step.Type == "component_selector" || strings.Contains(step.Method, "Landroid/content/Intent;->parseUri(") || strings.Contains(step.Method, "Landroid/content/Intent;->setClassName(") {
+			return false
+		}
+	}
+	return true
+}
+
 // dedupeDataflows collapses flows that share the same sink site: one
 // category + sink + file + line with several source variants is ONE finding,
 // not N. The highest severity/confidence variant is kept and the other
@@ -443,14 +998,18 @@ func dedupeDataflows(flows []types.DataFlowFinding) []types.DataFlowFinding {
 		return flows
 	}
 	type key struct {
-		category, sink, file string
-		line                 int
+		category, sink, file, inputContext string
+		line                               int
 	}
 	order := make([]key, 0, len(flows))
 	byKey := make(map[key]int, len(flows))
 	out := make([]types.DataFlowFinding, 0, len(flows))
 	for _, flow := range flows {
-		k := key{flow.Category, flow.Sink, flow.Location.File, flow.Location.Line}
+		// Keep distinct trust-boundary conclusions separate. A private
+		// component path must not absorb an externally reachable path to the
+		// same sink (or vice versa), because the typed conversion applies
+		// different severity and evidence based on InputContext.
+		k := key{flow.Category, flow.Sink, flow.Location.File, flow.InputContext, flow.Location.Line}
 		idx, ok := byKey[k]
 		if !ok {
 			byKey[k] = len(out)
@@ -597,6 +1156,12 @@ func typedFindingFromMatch(match types.Match, artifactHash string) finding.Findi
 		CWE:   cwe,
 		MASVS: masvs,
 	})
+	if occurrences, err := strconv.Atoi(match.Metadata["pqc_reference_count"]); err == nil && occurrences > item.Occurrences {
+		item.Occurrences = occurrences
+	}
+	if ids := match.Metadata["supporting_rules"]; ids != "" {
+		item.SupportingFindings = strings.Split(ids, ", ")
+	}
 	if len(match.Evidence) > 0 {
 		item.Evidence = append([]finding.Evidence(nil), match.Evidence...)
 		for _, evidence := range item.Evidence {
@@ -630,7 +1195,7 @@ func typedFindingFromMatch(match types.Match, artifactHash string) finding.Findi
 		item.Explanation = &finding.Explanation{Status: status, Summary: firstNonEmpty(description, title),
 			Limitations: []string{"A static pattern or API reference alone does not establish execution, granted permissions or the behavior suggested by its label."}}
 	}
-	return item
+	return normalizeRuntimeLoadingFinding(item)
 }
 
 func confidenceNumber(value string, severity types.Severity, critical bool) float64 {

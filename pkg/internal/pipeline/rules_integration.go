@@ -13,6 +13,7 @@ import (
 
 	"mega-analyzer/pkg/internal/configs"
 	"mega-analyzer/pkg/internal/finding"
+	"mega-analyzer/pkg/internal/networkrefs"
 	"mega-analyzer/pkg/internal/rules"
 	"mega-analyzer/pkg/internal/types"
 	"mega-analyzer/pkg/internal/verdict"
@@ -176,6 +177,8 @@ func (p *Pipeline) applyRuleEngine() {
 	//    single SDK file still fires: its conditions are co-located there.
 	fileScoped := p.evaluateFileScopedCombos(globalCtx.Permissions)
 	results = append(results, fileScoped...)
+	results = suppressLibraryOnlyNativeLoaderInventory(results, p.result)
+	results = promoteDispatchedC2Rules(results, p.result)
 
 	// Filter out banking threat rules for game applications (too many false positives).
 	isGame := isGameApp(p.result)
@@ -183,6 +186,7 @@ func (p *Pipeline) applyRuleEngine() {
 		results = filterBankingRules(results)
 		results = filterGameRules(results)
 	}
+	results = p.rulesEngine.ApplySupersedes(results)
 
 	if len(results) == 0 {
 		return
@@ -200,17 +204,50 @@ func (p *Pipeline) applyRuleEngine() {
 	)
 }
 
+// suppressLibraryOnlyNativeLoaderInventory removes a native-loader inventory
+// finding when the matched call belongs only to vendored library code. The
+// rule is file-scoped so an unrelated app-owned loadLibrary call cannot lend
+// evidence to the library's match.
+func suppressLibraryOnlyNativeLoaderInventory(results []rules.RuleEvaluationResult, result *types.AnalysisResult) []rules.RuleEvaluationResult {
+	if result == nil {
+		return results
+	}
+	kept := make([]rules.RuleEvaluationResult, 0, len(results))
+	for _, item := range results {
+		if item.RuleID != "dropper_native_payload" || item.MatchedFile == "" {
+			kept = append(kept, item)
+			continue
+		}
+		file := result.Files[item.MatchedFile]
+		if file == nil {
+			for path, candidate := range result.Files {
+				if candidate != nil && (candidate.Path == item.MatchedFile || path == item.MatchedFile) {
+					file = candidate
+					break
+				}
+			}
+		}
+		if file == nil || file.IsAppCode {
+			kept = append(kept, item)
+			continue
+		}
+		if !file.IsLibrary && (file.SmaliClass == nil || !file.SmaliClass.IsLibrary) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
 // evaluateFileScopedCombos runs the file-scoped behavioral combo rules against
 // each file individually and returns one result per matching rule (deduped by
 // rule ID, tagged with the first file it fired in). globalPerms carries the
 // APK-wide manifest permissions into every per-file context.
 func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEvaluationResult {
-	manifestCtx := newSourceRuleContext()
-	appendManifestRuleSources(manifestCtx, p.result)
 	filesMap := p.result.Files
 	if len(filesMap) == 0 {
 		return nil
 	}
+	manifestContexts, manifestOwners := fileScopedManifestContexts(p.result, globalPerms)
 
 	// Deterministic order: p.result.Files is a map with randomised iteration.
 	// Sorting by path makes both the output order and the "first file that
@@ -229,8 +266,13 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 		return keys[i] < keys[j]
 	})
 	files := make([]*types.FileAnalysis, len(keys))
+	contexts := make([]*rules.ConditionContext, len(keys))
 	for i, k := range keys {
 		files[i] = filesMap[k]
+		if files[i] != nil {
+			scope := manifestReachabilityScope(canonicalArtifactPath(p.result.TargetDir, k), files[i], manifestOwners)
+			contexts[i] = manifestContexts[scope]
+		}
 	}
 
 	// This loop was the single slowest thing in post-processing: one full
@@ -257,14 +299,14 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 					if i >= len(files) {
 						return
 					}
-					perFile[i] = evaluateOneFileScoped(p.rulesEngine, files[i], globalPerms, manifestCtx)
+					perFile[i] = evaluateOneFileScoped(p.rulesEngine, files[i], nil, contexts[i])
 				}
 			}()
 		}
 		wg.Wait()
 	} else {
 		for i := range files {
-			perFile[i] = evaluateOneFileScoped(p.rulesEngine, files[i], globalPerms, manifestCtx)
+			perFile[i] = evaluateOneFileScoped(p.rulesEngine, files[i], nil, contexts[i])
 		}
 	}
 
@@ -272,10 +314,9 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 	var out []rules.RuleEvaluationResult
 	for i, results := range perFile {
 		for _, res := range results {
-			if seen[res.RuleID] {
+			if seen[res.RuleID] && res.RuleID != "data_exfil_file_theft" && res.RuleID != "adware_aggressive" {
 				continue
 			}
-			seen[res.RuleID] = true
 			// files[i] is guaranteed non-nil when results is non-empty, because
 			// evaluateOneFileScoped returns nil for nil/evidenceless files.
 			if files[i] != nil {
@@ -294,11 +335,28 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 						res.Confidence = 0.5
 					}
 					res.Limitations = append(res.Limitations, "This rule matched known library code only; bundled libraries may still be modified or malicious, and reachability is unknown.")
+					if res.RuleID == "evasion_delayed_execution" || res.RuleID == "phishing_custom_tabs" || res.RuleID == "persistence_work_manager" {
+						res.Severity, res.Score, res.FindingKind = "info", 0, "inventory"
+						res.Limitations = append(res.Limitations, "SDK browser or scheduling implementation references alone do not establish app-owned phishing, persistence or delayed payload execution.")
+					}
 				}
 				res.MatchedFile = files[i].Path
 			} else {
 				res.MatchedFile = keys[i]
 			}
+			if seen[res.RuleID] {
+				// A lexically earlier co-presence result must not hide a later
+				// concrete data-flow proof. Apply ownership calibration
+				// first, then retain the stronger result deterministically.
+				for j := range out {
+					if out[j].RuleID == res.RuleID && dataflowSeverityRank(res.Severity) > dataflowSeverityRank(out[j].Severity) {
+						out[j] = res
+						break
+					}
+				}
+				continue
+			}
+			seen[res.RuleID] = true
 			out = append(out, res)
 		}
 	}
@@ -325,12 +383,38 @@ func evaluateOneFileScoped(engine *rules.Engine, fa *types.FileAnalysis, globalP
 		return nil
 	}
 	if len(manifest) > 0 && manifest[0] != nil {
-		fileCtx.Sources["permission"] = manifest[0].Sources["permission"]
-		if manifest[0].Facts["android.legacy_js_bridge"] {
-			addRuleSource(fileCtx, "fact", "android.legacy_js_bridge", manifest[0].Sources["fact"]["android.legacy_js_bridge"])
+		// addRuleSource (not a raw map swap) keeps ctx.Permissions in sync
+		// with the sources: the condition sets are built from the slice, so a
+		// map-only assignment silently hid every recovered-container
+		// permission from the file-scoped condition sets.
+		for permKey, permSource := range manifest[0].Sources["permission"] {
+			addRuleSource(fileCtx, "permission", permKey, permSource)
+		}
+		// Manifest facts (accessibility-service marker, legacy JS bridge)
+		// describe the APK as a whole — every file-scoped rule may reference
+		// them, so propagate the whole fact pool instead of a hardcoded key.
+		for factKey, factSource := range manifest[0].Sources["fact"] {
+			addRuleSource(fileCtx, "fact", factKey, factSource)
+		}
+		// Recovered-container manifest evidence (component names like
+		// KeepAliveDreamService) travels through the shared manifest context;
+		// propagate it the same way.
+		for strKey, strSource := range manifest[0].Sources["string"] {
+			addRuleSource(fileCtx, "string", strKey, strSource)
 		}
 	}
-	return engine.EvaluateFileScopedRules(fileCtx)
+	results := engine.EvaluateFileScopedRules(fileCtx)
+	qualifyAdvertisingRules(results, fileCtx)
+	if proof, ok := fileCtx.Sources["fact"]["collection.file_to_network_write"]; ok {
+		for i := range results {
+			if results[i].RuleID == "data_exfil_file_theft" {
+				results[i].Severity, results[i].Score = "high", 72
+				results[i].Message = "File bytes are read into a buffer and that same buffer is written to an HTTP connection output stream on one straight-line method path. Runtime transmission and authorization remain unverified."
+				results[i].Evidence = append(results[i].Evidence, rules.ConditionEvidence{Type: "fact", Expected: "collection.file_to_network_write", Observed: "collection.file_to_network_write", Source: proof})
+			}
+		}
+	}
+	return results
 }
 
 // fileMayMatchCombo is a cheap pre-filter: behavioral combos need code-level
@@ -340,6 +424,18 @@ func fileMayMatchCombo(fa *types.FileAnalysis) bool {
 	if fa == nil {
 		return false
 	}
+	// Compression dictionaries are source data, not executable application
+	// evidence. Their long concatenated word lists can contain URL-looking
+	// fragments (for example "http://www." followed by a disposable-looking
+	// suffix) and must not satisfy file-scoped malware combos.
+	if networkrefs.IsCompressionDictionaryPath(fa.Path) {
+		return false
+	}
+	// Library files are allowed: a combo that matches only library code is
+	// retained with an explicit "known library code" limitation annotation
+	// (TestFileScopedPrefersAppAndKeepsLibraryFinding). The stealth-combo FP
+	// risk was removed by tightening the rule conditions instead — generic
+	// noHistory/excludeFromRecents strings no longer participate.
 	if fa.SmaliClass != nil {
 		return true
 	}
@@ -396,6 +492,8 @@ func buildRuleContext(result *types.AnalysisResult) *rules.ConditionContext {
 		return ctx
 	}
 	appendManifestRuleSources(ctx, result)
+	appendRecoveredManifestSources(ctx, result)
+	appendPayloadRecoveryFacts(ctx, result)
 	paths := make([]string, 0, len(result.Files))
 	for path := range result.Files {
 		paths = append(paths, path)
@@ -404,7 +502,105 @@ func buildRuleContext(result *types.AnalysisResult) *rules.ConditionContext {
 	for _, path := range paths {
 		appendFileRuleSources(ctx, result.Files[path])
 	}
+	appendUSSDForwardingFacts(ctx, result)
 	return ctx
+}
+
+// appendPayloadRecoveryFacts publishes the offline-recovery verdict as a rule
+// fact. The encrypted-stage container is the difference between a plugin
+// framework and a dropper: combos keyed only on DexClassLoader +
+// REQUEST_INSTALL_PACKAGES scored CRITICAL on any legitimate self-updating
+// app (checker round E). The fact is true when a container was actually
+// recovered offline, or when opaque high-entropy assets co-occur with
+// dynamic-load evidence in app code (recovery attempted, transform unknown).
+func appendPayloadRecoveryFacts(ctx *rules.ConditionContext, result *types.AnalysisResult) {
+	if result == nil {
+		return
+	}
+	recovered := false
+	if cr := result.CodeRecovery; cr != nil && cr.DecryptedPayloads > 0 {
+		recovered = true
+	}
+	if !recovered {
+		for i := range result.ArtifactFindings {
+			r := result.ArtifactFindings[i].Reason
+			if strings.HasPrefix(r, "Encrypted second-stage container recovered offline") ||
+				strings.HasPrefix(r, "Decrypted embedded payload") {
+				recovered = true
+				break
+			}
+		}
+	}
+	if !recovered && result.CodeRecovery != nil && len(result.CodeRecovery.HighEntropyAssets) > 0 {
+		for _, fa := range result.Files {
+			if fa == nil || !fa.IsAppCode {
+				continue
+			}
+			for _, m := range fa.Matches {
+				if m.Category == types.CategoryDynamicLoad {
+					recovered = true
+					break
+				}
+			}
+			if recovered {
+				break
+			}
+		}
+	}
+	if recovered {
+		addRuleSource(ctx, "fact", "payload.encrypted_stage_container", rules.EvidenceSource{
+			File:    "AndroidManifest.xml",
+			Snippet: "offline recovery recovered or evidenced an encrypted second-stage container (high-entropy assets, in-memory DEX loading, installer capability)",
+		})
+	}
+}
+
+// appendRecoveredManifestSources publishes the permission declarations of
+// embedded-container manifests ("staged-stream-recovered!/AndroidManifest.xml")
+// into the APK-wide rule context. The stage-2 installer's permissions (media
+// projection, secure settings, boot) are the ones the RAT actually needs, and
+// file-scoped combos reference them — the outer manifest alone would hide the
+// payload's capability set (checker round E).
+func appendRecoveredManifestSources(ctx *rules.ConditionContext, result *types.AnalysisResult) {
+	if result == nil {
+		return
+	}
+	paths := make([]string, 0, 4)
+	for path := range result.Files {
+		slash := filepath.ToSlash(strings.ToLower(path))
+		if strings.HasSuffix(slash, "!/androidmanifest.xml") || strings.HasSuffix(slash, "#androidmanifest.xml") {
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		fa := result.Files[path]
+		appendRecoveredManifestRuleSources(ctx, path, fa)
+	}
+}
+
+func appendRecoveredManifestRuleSources(ctx *rules.ConditionContext, path string, fa *types.FileAnalysis) {
+	if fa == nil {
+		return
+	}
+	if fa.XMLData != nil {
+		if !fa.XMLData.ManifestSourceTruncated {
+			appendManifestRuleData(ctx, []byte(fa.XMLData.ManifestSource), path)
+		}
+		for _, perm := range fa.XMLData.Permissions {
+			addRuleSource(ctx, "permission", perm, rules.EvidenceSource{File: path, Snippet: perm})
+		}
+	}
+	for _, m := range fa.Matches {
+		if m.Category == types.CategoryManifestPermission && m.Pattern != "" {
+			addRuleSource(ctx, "permission", m.Pattern, rules.EvidenceSource{File: path, Line: m.Line, Snippet: m.Pattern})
+		}
+		// Preserve declared component names for rules about persistence while
+		// retaining the owning manifest as the evidence source.
+		if m.Text != "" && len(m.Text) <= 200 && strings.Contains(m.Text, ".") {
+			addRuleSource(ctx, "string", m.Text, rules.EvidenceSource{File: path, Line: m.Line, Snippet: m.Text})
+		}
+	}
 }
 
 func addInvoke(apiCol, classCol, methodCol *stringCollector, inv *types.Invoke) {
@@ -473,6 +669,7 @@ func extractPermissionsFromManifest(targetDir string) []string {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func buildRuleMatch(res rules.RuleEvaluationResult) types.Match {
+	res.Evidence = rules.DedupeConditionEvidence(res.Evidence)
 	category := ruleCategoryToCategory(res.Category, res.RuleCategory)
 	kind := res.FindingKind
 	if kind == "" {
@@ -494,19 +691,20 @@ func buildRuleMatch(res rules.RuleEvaluationResult) types.Match {
 	}
 
 	meta := map[string]string{
-		"rule_id":       res.RuleID,
-		"rule_name":     res.RuleName,
-		"rule_set":      res.Category,
-		"rule_category": res.RuleCategory,
-		"severity":      res.Severity,
-		"score":         strconv.Itoa(res.Score),
-		"references":    strings.Join(res.References, "; "),
-		"tags":          strings.Join(res.Tags, ", "),
-		"description":   res.Message,
-		"engine_source": "json_rules",
-		"detector":      "json_rules",
-		"rule_scope":    scope,
-		"finding_kind":  kind,
+		"supporting_rules": strings.Join(res.SupportingRules, ", "),
+		"rule_id":          res.RuleID,
+		"rule_name":        res.RuleName,
+		"rule_set":         res.Category,
+		"rule_category":    res.RuleCategory,
+		"severity":         res.Severity,
+		"score":            strconv.Itoa(res.Score),
+		"references":       strings.Join(res.References, "; "),
+		"tags":             strings.Join(res.Tags, ", "),
+		"description":      res.Message,
+		"engine_source":    "json_rules",
+		"detector":         "json_rules",
+		"rule_scope":       scope,
+		"finding_kind":     kind,
 	}
 	if res.MatchedFile != "" {
 		meta["matched_file"] = res.MatchedFile
@@ -514,6 +712,7 @@ func buildRuleMatch(res rules.RuleEvaluationResult) types.Match {
 
 	var evidence []finding.Evidence
 	var conditions []string
+	seenConditions := make(map[string]struct{}, len(res.Evidence))
 	for _, w := range res.Evidence {
 		location := finding.Location{File: w.Source.File, Line: w.Source.Line, Class: w.Source.Class, Method: w.Source.Method}
 		if location.File == "" {
@@ -525,7 +724,12 @@ func buildRuleMatch(res rules.RuleEvaluationResult) types.Match {
 		}
 		snippet := firstNonEmpty(w.Source.Snippet, w.Observed)
 		evidence = append(evidence, finding.NewEvidence("rule_"+w.Type, desc, snippet, location))
-		conditions = append(conditions, desc)
+		// A condition can have several code witnesses. Keep their locations in
+		// evidence while listing the condition once in the explanation.
+		if _, seen := seenConditions[desc]; !seen {
+			conditions = append(conditions, desc)
+			seenConditions[desc] = struct{}{}
+		}
 	}
 	status := "heuristic"
 	if kind == "inventory" {
@@ -618,39 +822,40 @@ func isGameApp(result *types.AnalysisResult) bool {
 // that use similar APIs (WebView, Firebase, networking).
 func filterBankingRules(results []rules.RuleEvaluationResult) []rules.RuleEvaluationResult {
 	bankingRuleIDs := map[string]bool{
-		"bank_overlay_classic":           true,
-		"bank_overlay_a11y_modern":       true,
-		"bank_overlay_webview_inject":    true,
-		"bank_overlay_webview_js_bridge": true,
-		"bank_overlay_custom_tab":        true,
-		"bank_overlay_dynamic_html":      true,
-		"bank_session_cookie_steal":      true,
-		"bank_session_hijack_intercept":  true,
-		"bank_session_hook_network":      true,
-		"bank_2fa_intercept_sms":         true,
-		"bank_2fa_intercept_notif":       true,
-		"bank_2fa_intercept_a11y":        true,
-		"bank_2fa_intercept_push":        true,
-		"bank_credential_keylog":         true,
-		"bank_credential_screen_capture": true,
-		"bank_credential_form_inject":    true,
-		"bank_c2_firebase":               true,
-		"bank_c2_push":                   true,
-		"bank_c2_sms":                    true,
-		"bank_atm_emulator":              true,
-		"bank_call_intercept":            true,
-		"bank_call_forward":              true,
-		"bank_payment_hijack":            true,
-		"bank_payment_redirect":          true,
-		"bank_crypto_wallet_target":      true,
-		"bank_crypto_private_key":        true,
-		"bank_app_probe":                 true,
-		"bank_app_target_list":           true,
-		"bank_evasion_emulator_check":    true,
-		"bank_evasion_geo_targeting":     true,
-		"bank_social_push_phishing":      true,
-		"bank_social_sms_phishing":       true,
-		"rat_reverse_connection":         true,
+		"bank_overlay_classic":                    true,
+		"bank_overlay_a11y_modern":                true,
+		"bank_overlay_webview_inject":             true,
+		"bank_overlay_webview_js_bridge":          true,
+		"bank_overlay_custom_tab":                 true,
+		"bank_overlay_dynamic_html":               true,
+		"bank_session_cookie_steal":               true,
+		"bank_session_hijack_intercept":           true,
+		"bank_session_hook_network":               true,
+		"bank_2fa_intercept_sms":                  true,
+		"bank_2fa_intercept_notif":                true,
+		"bank_2fa_intercept_a11y":                 true,
+		"bank_2fa_intercept_push":                 true,
+		"bank_credential_keylog":                  true,
+		"bank_credential_screen_capture":          true,
+		"bank_credential_form_inject":             true,
+		"bank_c2_firebase":                        true,
+		"bank_c2_push":                            true,
+		"bank_c2_sms":                             true,
+		"bank_atm_emulator":                       true,
+		"bank_call_intercept":                     true,
+		"bank_call_forward":                       true,
+		"bank_payment_hijack":                     true,
+		"bank_payment_redirect":                   true,
+		"bank_crypto_wallet_target":               true,
+		"bank_crypto_private_key":                 true,
+		"bank_app_probe":                          true,
+		"bank_app_target_list":                    true,
+		"bank_evasion_emulator_check":             true,
+		"bank_evasion_emulator_banking_targeting": true,
+		"bank_evasion_geo_targeting":              true,
+		"bank_social_push_phishing":               true,
+		"bank_social_sms_phishing":                true,
+		"rat_reverse_connection":                  true,
 	}
 
 	filtered := make([]rules.RuleEvaluationResult, 0, len(results))
@@ -665,6 +870,8 @@ func filterBankingRules(results []rules.RuleEvaluationResult) []rules.RuleEvalua
 func ruleCategoryToCategory(ruleSet string, semantic ...string) types.Category {
 	if len(semantic) > 0 {
 		switch strings.ToLower(semantic[0]) {
+		case "runtime_loading":
+			return types.CategoryDynamicLoad
 		case "security":
 			return types.CategoryVulnerability
 		case "privacy":

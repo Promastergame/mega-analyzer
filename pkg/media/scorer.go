@@ -100,12 +100,20 @@ func (s *Scorer) explainSuspicious(r Region, class Classification) string {
 		switch sig.Type {
 		case SignalMagic:
 			if MediaType(sig.Value) != class.PrimaryFormat {
-				add(fmt.Sprintf("embedded %s signature at 0x%x inside a %s file (possible hidden payload / polyglot)", strings.ToUpper(sig.Value), sig.Offset, name))
+				if sig.Offset == 0 {
+					add(fmt.Sprintf("%s signature at offset 0x0 differs from the classified %s format (format mismatch; a valid media stream or executable payload is not established)", strings.ToUpper(sig.Value), name))
+				} else {
+					add(fmt.Sprintf("%s signature at 0x%x in data classified as %s (a format marker; embedded content requires validation)", strings.ToUpper(sig.Value), sig.Offset, name))
+				}
 			} else if sig.Offset != 0 {
 				add(fmt.Sprintf("duplicate %s signature at 0x%x (a second file may be appended)", strings.ToUpper(sig.Value), sig.Offset))
 			}
 		case SignalZIPEOCD:
-			add(fmt.Sprintf("ZIP archive structure at 0x%x (data can be hidden in an appended archive)", sig.Offset))
+			if sig.Offset == 0 {
+				add("ZIP structure readable from the input (analysis range begins at 0x0; this signal does not establish the archive's start or a preceding valid media stream)")
+			} else {
+				add(fmt.Sprintf("ZIP structure associated with the analysis range at 0x%x (placement relative to any valid media stream is not established)", sig.Offset))
+			}
 		case SignalAPKStruct:
 			add(fmt.Sprintf("APK package structure at 0x%x (embedded installable app)", sig.Offset))
 		case SignalPayload:
@@ -114,7 +122,7 @@ func (s *Scorer) explainSuspicious(r Region, class Classification) string {
 			add(fmt.Sprintf("privacy-sensitive data (%s) at 0x%x", sig.Value, sig.Offset))
 		case SignalHighEntropy:
 			if !compressedMediaFormats[class.PrimaryFormat] {
-				add(fmt.Sprintf("unusually high entropy %.2f for this format (possible encrypted or hidden data)", sig.Metadata.EntropyScore))
+				add(fmt.Sprintf("unusually high entropy %.2f for this format (entropy alone does not identify how the bytes were produced or establish concealed content)", sig.Metadata.EntropyScore))
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"mega-analyzer/pkg/internal/apkloader"
+	"mega-analyzer/pkg/internal/boundedfile"
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/peinspect"
 	"mega-analyzer/pkg/internal/types"
 )
@@ -17,19 +20,19 @@ import (
 // ═══════════════════════════════════════════════════════════════════════════════
 // MACHINE CODE ANALYSIS — direct PE / ELF / .so binary forensics
 //
-// Routes targets that are raw native binaries (not APKs / DEX / Smali) to the
-// Rust scan-native engine via cgo. Produces a stand-alone Markdown + JSON
+// Routes raw native binaries to the Go ARM engine or optional Rust scanner
+// for other architectures. Produces a stand-alone Markdown + JSON
 // report under <output>/machine_code/. Intended for users analysing libraries
 // extracted manually, malware blobs, or non-Android executables.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-// IsLikelyMachineCodeTarget returns true if the target file extension
-// strongly suggests a raw machine-code binary. Used by prepareTarget to
-// auto-route when the user did not pass --scan-native.
+// IsLikelyMachineCodeTarget is a filename hint, not proof of native code.
+// Automatic routing and sidecar discovery must also verify the file magic.
+// A generic .bin suffix can describe compiled Android XML or arbitrary assets.
 func IsLikelyMachineCodeTarget(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
-	case ".so", ".dll", ".exe", ".elf", ".dylib", ".bin", ".o", ".a", ".sys":
+	case ".so", ".dll", ".exe", ".elf", ".dylib", ".o", ".a", ".sys":
 		return true
 	}
 	return false
@@ -51,8 +54,8 @@ var nativeMagicPrefixes = [][]byte{
 }
 
 // HasMachineCodeMagic peeks at the first bytes of path and reports whether
-// they match a known native-binary signature. Used as a content-based
-// fallback when the extension gives no signal (or an unfamiliar one) — the
+// they match a known native-binary signature. Extensions alone are insufficient;
+// both automatic routing and APK sidecar discovery require this check. The
 // magic bytes for ELF/PE/Mach-O never collide with APK/ZIP ("PK\x03\x04"),
 // DEX ("dex\n"), or any other format this analyzer routes on, so it is safe
 // to try unconditionally rather than gating on "no extension".
@@ -63,7 +66,7 @@ func HasMachineCodeMagic(path string) bool {
 	}
 	defer f.Close()
 
-	var buf [4]byte
+	var buf [8]byte
 	n, err := io.ReadFull(f, buf[:])
 	if err != nil && n < 2 {
 		return false
@@ -72,6 +75,20 @@ func HasMachineCodeMagic(path string) bool {
 		if n >= len(magic) && bytesHasPrefix(buf[:n], magic) {
 			return true
 		}
+	}
+	// Universal Mach-O and JVM class files share CAFEBABE. A fat header
+	// stores a small architecture count here; a JVM header stores version
+	// words (major >= 45). Requiring a plausible count keeps Kotlin's
+	// DebugProbesKt.bin and other class assets out of native inventory.
+	if n == len(buf) {
+		var count uint32
+		switch binary.BigEndian.Uint32(buf[:4]) {
+		case 0xCAFEBABE:
+			count = binary.BigEndian.Uint32(buf[4:])
+		case 0xBEBAFECA:
+			count = binary.LittleEndian.Uint32(buf[4:])
+		}
+		return count > 0 && count <= 16
 	}
 	return false
 }
@@ -142,6 +159,9 @@ func (a *App) handleMachineCode(absTarget string) error {
 	}
 
 	scan, rustRan, notes := nativeScanWithFallback(data)
+	if !rustRan && scan != nil && len(notes) > 0 && strings.HasPrefix(notes[0], "Rust native scanner") {
+		a.output.Warning("%s; using %s", notes[0], scan.ScannerVersion)
+	}
 	report.Notes = append(report.Notes, notes...)
 	report.Verdict = "unavailable"
 	applyNativeScan(report, scan)
@@ -172,6 +192,14 @@ func (a *App) handleMachineCode(absTarget string) error {
 	a.output.Info("Format: %s  Arch: %s  Verdict: %s  Score: %d/100",
 		emptyOrDash(report.Format), emptyOrDash(report.Arch),
 		emptyOrDash(report.Verdict), report.Score)
+	if scan != nil {
+		a.output.Info("Scanner: %s  Scope: %s", emptyOrDash(report.ScannerVersion), report.AnalysisScope)
+		a.output.Info("Coverage: limited static checks; general data flow and runtime behavior are not analyzed. Score is not a safety guarantee.")
+	}
+	if code := report.CodeAnalysis; code != nil {
+		a.output.Info("ARM code: %s; %d functions, %d decoded, %d unsupported, %d resolved call sites; limited=%t",
+			code.Status, code.Functions, code.DecodedInstructions, code.UnknownInstructions, len(code.CallSites), code.LimitReached)
+	}
 	a.output.Info("Findings: %d  →  %s", len(report.Findings),
 		filepath.Join(mcDir, "MACHINE_CODE.md"))
 	if report.PE != nil {
@@ -214,22 +242,32 @@ func nativeSecretsToFindings(secrets []types.ArtifactFinding) []types.MachineCod
 	return out
 }
 
+const nativeStaticAnalysisNote = "Limited static analysis: headers, hardening, imports, strings and selected instruction patterns. General control/data flow and runtime behavior are not analyzed; the score summarizes detected indicators and does not establish safety."
+
 // nativeScanWithFallback preserves whether Rust ran for Rust-only deduplication.
 func nativeScanWithFallback(data []byte) (*apkloader.NativeScanReport, bool, []string) {
+	if apkloader.IsARMNativeELF(data) {
+		return resolveNativeScan(data, nil, nil)
+	}
 	scan, err := apkloader.ScanNativeWithRust(data)
 	return resolveNativeScan(data, scan, err)
 }
 
 func resolveNativeScan(data []byte, scan *apkloader.NativeScanReport, err error) (*apkloader.NativeScanReport, bool, []string) {
+	if apkloader.IsARMNativeELF(data) {
+		if goScan, ok := apkloader.AnalyzeNativeGo(data); ok && goScan != nil {
+			return goScan, false, []string{"Using the Go ARM engine (ARM, Thumb and AArch64).", nativeStaticAnalysisNote}
+		}
+	}
 	if err == nil && scan != nil {
-		return scan, true, nil
+		return scan, true, []string{nativeStaticAnalysisNote}
 	}
 	reason := "Rust native scanner returned no result"
 	if err != nil {
 		reason = "Rust native scanner unavailable: " + err.Error()
 	}
 	if fallback, ok := apkloader.AnalyzeNativeGo(data); ok && fallback != nil {
-		return fallback, false, []string{reason, "Using the Go native analyzer."}
+		return fallback, false, []string{reason, "Using the Go native analyzer.", nativeStaticAnalysisNote}
 	}
 	return nil, false, []string{reason, "Go native analyzer did not recognize this file."}
 }
@@ -242,9 +280,12 @@ func applyNativeScan(report *types.MachineCodeReport, scan *apkloader.NativeScan
 		return
 	}
 	report.Format = scan.TargetFormat
+	report.ScannerVersion = scan.ScannerVersion
+	report.AnalysisScope = "static-heuristics"
 	report.Arch = scan.TargetArch
 	report.Score = scan.Score
 	report.Verdict = scan.Verdict
+	report.CodeAnalysis = scan.CodeAnalysis
 	report.Hardening = types.MachineCodeHardening{
 		NX:            scan.Hardening.NX,
 		PIE:           scan.Hardening.PIE,
@@ -256,16 +297,19 @@ func applyNativeScan(report *types.MachineCodeReport, scan *apkloader.NativeScan
 	}
 	for _, f := range scan.Findings {
 		report.Findings = append(report.Findings, types.MachineCodeFinding{
-			Category:    f.Category,
-			Severity:    f.Severity,
-			Confidence:  f.Confidence,
-			Title:       f.Title,
-			Description: f.Description,
-			Evidence:    f.Evidence,
-			CWE:         f.CWE,
-			Remediation: f.Remediation,
-			FileOffset:  f.FileOffset,
-			Payload:     f.Payload,
+			RuleID:        "native." + f.ID,
+			Category:      f.Category,
+			Assessment:    f.Assessment,
+			Severity:      f.Severity,
+			Confidence:    f.Confidence,
+			Title:         f.Title,
+			Description:   f.Description,
+			Evidence:      f.Evidence,
+			EvidenceItems: apkloader.NativeContextEvidence(f.ContextReferences, report.Target),
+			CWE:           f.CWE,
+			Remediation:   f.Remediation,
+			FileOffset:    f.FileOffset,
+			Payload:       f.Payload,
 		})
 	}
 	report.PE = scan.PE
@@ -330,6 +374,12 @@ func renderMachineCodeMarkdown(r *types.MachineCodeReport) string {
 	fmt.Fprintf(&b, "- **Verdict**: %s\n", emptyOrDash(r.Verdict))
 	fmt.Fprintf(&b, "- **Risk score**: %d / 100\n", r.Score)
 	fmt.Fprintf(&b, "- **Engine**: Mega-Analyzer %s\n", r.EngineVersion)
+	if r.ScannerVersion != "" {
+		fmt.Fprintf(&b, "- **Scanner**: %s\n", r.ScannerVersion)
+	}
+	if r.AnalysisScope != "" {
+		fmt.Fprintf(&b, "- **Analysis scope**: %s\n", r.AnalysisScope)
+	}
 	fmt.Fprintf(&b, "- **Generated**: %s\n\n", r.GeneratedAt.Format(time.RFC3339))
 
 	if len(r.Notes) > 0 {
@@ -352,6 +402,7 @@ func renderMachineCodeMarkdown(r *types.MachineCodeReport) string {
 
 	renderMachineCodePESection(&b, r.PE)
 	renderMachineCodeDotNetSection(&b, r.DotNet)
+	renderMachineCodeARMSection(&b, r.CodeAnalysis)
 
 	if len(r.CrackPoints) > 0 {
 		b.WriteString("## Crack points\n\n")
@@ -393,6 +444,9 @@ func renderMachineCodeMarkdown(r *types.MachineCodeReport) string {
 	for i, f := range r.Findings {
 		fmt.Fprintf(&b, "### %d. %s\n\n", i+1, emptyOrDash(f.Title))
 		fmt.Fprintf(&b, "- **Category**: %s\n", emptyOrDash(f.Category))
+		if f.Assessment != "" {
+			fmt.Fprintf(&b, "- **Assessment**: %s\n", f.Assessment)
+		}
 		fmt.Fprintf(&b, "- **Severity**: %s\n", emptyOrDash(f.Severity))
 		fmt.Fprintf(&b, "- **Confidence**: %s\n", emptyOrDash(f.Confidence))
 		if f.CWE != nil && *f.CWE != "" {
@@ -517,16 +571,16 @@ func emptyOrDash(s string) string {
 	return s
 }
 
-// isNativeBinaryFile reports whether path looks like a raw native binary,
-// either by extension (IsLikelyMachineCodeTarget) or, for extensionless
-// files with no other claimed extension, by sniffing magic bytes
-// (HasMachineCodeMagic). Shared by the standalone-mode detector
+// isNativeBinaryFile requires a recognized native format's magic, regardless
+// of its filename. Compiled AXML backups (.xml.bin), generic .bin assets and
+// malformed files with native-looking suffixes are not native inventory.
+// Shared by the standalone-mode detector
 // (shouldRunMachineCode) and the APK side-car walk (runMachineCodeSidecar)
 // so both catch extensionless native executables (the normal shape of a
 // Linux/Android native binary) the same way.
 func isNativeBinaryFile(path string) bool {
-	if IsLikelyMachineCodeTarget(path) {
-		return true
+	if strings.HasSuffix(strings.ToLower(path), ".xml.bin") {
+		return false
 	}
 	return !isKnownNonNativeExtension(path) && HasMachineCodeMagic(path)
 }
@@ -539,8 +593,7 @@ func isNativeBinaryFile(path string) bool {
 // is treated as an opt-in side-car scan that runs inside the normal pipeline.
 //
 // Activation rules:
-//  1. Target is a regular file that looks like a native binary, by extension
-//     (.so / .dll / .exe / .elf / .dylib …) or magic bytes → standalone flow.
+//  1. Target is a regular file with recognized native magic → standalone flow.
 //  2. Otherwise (APK / directory / DEX) → return false so the normal pipeline
 //     handles it; --scan-native will trigger a post-analysis .so scan.
 func (a *App) shouldRunMachineCode() bool {
@@ -559,10 +612,12 @@ func (a *App) shouldRunMachineCode() bool {
 	return isNativeBinaryFile(a.opts.Target)
 }
 
-// runMachineCodeSidecar scans every .so file inside targetDir (the extracted
-// APK directory) and produces full MachineCodeReports.  The reports are written
+// runMachineCodeSidecar scans files with native magic inside targetDir (the
+// extracted APK directory) and produces full MachineCodeReports. The reports are written
 // to <outputDir>/machine_code/ and also returned so the caller can attach them
 // to the main AnalysisResult.
+const maxSidecarNativeBytes = 64 << 20
+
 func (a *App) runMachineCodeSidecar(targetDir, outputDir string) ([]types.MachineCodeReport, error) {
 	var reports []types.MachineCodeReport
 
@@ -570,11 +625,10 @@ func (a *App) runMachineCodeSidecar(targetDir, outputDir string) ([]types.Machin
 		outputDir = "analysis_output"
 	}
 	mcDir := filepath.Join(outputDir, "machine_code")
-	_ = os.MkdirAll(mcDir, 0o755)
 
 	var soFiles []string
 	filepath.Walk(targetDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || !isNativeBinaryFile(path) {
+		if err != nil || info == nil || !info.Mode().IsRegular() || !isNativeBinaryFile(path) {
 			return nil
 		}
 		soFiles = append(soFiles, path)
@@ -584,16 +638,36 @@ func (a *App) runMachineCodeSidecar(targetDir, outputDir string) ([]types.Machin
 	if len(soFiles) == 0 {
 		return nil, nil
 	}
+	_ = os.MkdirAll(mcDir, 0o755)
 
 	a.output.Info("═══ Machine-Code side-car scan: %d target file(s) ═══", len(soFiles))
+	saveReport := func(report *types.MachineCodeReport) {
+		member, err := filepath.Rel(targetDir, report.Target)
+		if err != nil || filepath.IsAbs(member) || member == ".." || strings.HasPrefix(member, ".."+string(filepath.Separator)) {
+			member = sidecarTarget(report.Target, "", "")
+		}
+		// Preserve the archive member identity so ABI variants have separate
+		// files on disk and no extraction-directory Target leaks into sidecars.
+		soDir := filepath.Join(mcDir, strings.TrimSuffix(member, filepath.Ext(member)))
+		_ = os.MkdirAll(soDir, 0o755)
+		diskReport := *report
+		diskReport.Target = filepath.ToSlash(member)
+		diskReport.Findings = append([]types.MachineCodeFinding(nil), report.Findings...)
+		for i := range diskReport.Findings {
+			diskReport.Findings[i].EvidenceItems = append([]finding.Evidence(nil), report.Findings[i].EvidenceItems...)
+			for j := range diskReport.Findings[i].EvidenceItems {
+				diskReport.Findings[i].EvidenceItems[j].Location.File = diskReport.Target
+			}
+		}
+		diskReport.Notes = append([]string(nil), report.Notes...)
+		for i := range diskReport.Notes {
+			diskReport.Notes[i] = strings.ReplaceAll(diskReport.Notes[i], report.Target, diskReport.Target)
+		}
+		_ = writeMachineCodeReports(&diskReport, soDir)
+		reports = append(reports, *report)
+	}
 
 	for _, soPath := range soFiles {
-		data, err := os.ReadFile(soPath)
-		if err != nil {
-			a.output.Warning("failed to read %s: %v", soPath, err)
-			continue
-		}
-
 		info, _ := os.Stat(soPath)
 		var size int64
 		if info != nil {
@@ -610,6 +684,14 @@ func (a *App) runMachineCodeSidecar(targetDir, outputDir string) ([]types.Machin
 				ByCategory: map[string]int{},
 			},
 		}
+		data, err := boundedfile.ReadFile(soPath, maxSidecarNativeBytes)
+		if err != nil {
+			report.Verdict = "skipped"
+			report.Notes = append(report.Notes, fmt.Sprintf("Analysis coverage incomplete: native scan skipped; bounded read limit is %d bytes: %v", maxSidecarNativeBytes, err))
+			saveReport(&report)
+			a.output.Warning("native side-car scan skipped %s: %v", soPath, err)
+			continue
+		}
 
 		scan, rustRan, notes := nativeScanWithFallback(data)
 		report.Notes = append(report.Notes, notes...)
@@ -622,14 +704,7 @@ func (a *App) runMachineCodeSidecar(targetDir, outputDir string) ([]types.Machin
 		report.CrackPoints = apkloader.DetectNativeCrackPoints(data, soPath)
 		report.Findings = append(report.Findings, nativeSecretsToFindings(apkloader.NativeSecretFindings(data, soPath, a.opts.MCRevealSecrets, !rustRan))...)
 
-		// Write per-file standalone report
-		ext := filepath.Ext(soPath)
-		soName := strings.TrimSuffix(filepath.Base(soPath), ext)
-		soDir := filepath.Join(mcDir, soName)
-		_ = os.MkdirAll(soDir, 0o755)
-		_ = writeMachineCodeReports(&report, soDir)
-
-		reports = append(reports, report)
+		saveReport(&report)
 		a.output.Success("  %s → score %d/100, %d findings", filepath.Base(soPath), report.Score, len(report.Findings))
 	}
 

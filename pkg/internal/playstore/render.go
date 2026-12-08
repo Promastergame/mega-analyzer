@@ -9,8 +9,24 @@ import (
 func (r *Report) RenderMarkdown() string {
 	var b strings.Builder
 	b.WriteString("# Play Store Metadata Report\n\n")
+	if r.Verdict == "skipped" {
+		b.WriteString("Status: skipped")
+		if r.Metadata != nil && r.Metadata.Error != "" {
+			b.WriteString(": " + r.Metadata.Error)
+		}
+		b.WriteString(".\n")
+		return b.String()
+	}
 	if r.Metadata == nil || !r.Metadata.Found {
-		b.WriteString("App not found on Google Play Store.\n")
+		if r.Verdict == "sideloaded" {
+			b.WriteString("App not found on Google Play Store.\n")
+		} else {
+			b.WriteString("Play Store lookup unavailable")
+			if r.Metadata != nil && r.Metadata.Error != "" {
+				b.WriteString(": " + r.Metadata.Error)
+			}
+			b.WriteString(".\n")
+		}
 		return b.String()
 	}
 	m := r.Metadata

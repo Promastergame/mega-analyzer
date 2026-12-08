@@ -30,23 +30,29 @@ type AnalysisStats struct {
 // CoverageStats distinguishes physical artifacts from virtual analysis units.
 // It is intentionally additive to preserve the legacy stats JSON contract.
 type CoverageStats struct {
-	Discovered      int  `json:"discovered"`
-	Eligible        int  `json:"eligible"`
-	Queued          int  `json:"queued"`
-	Parsed          int  `json:"parsed"`
-	ParseFailed     int  `json:"parse_failed"`
-	FilesFailed     int  `json:"files_failed"`
-	SkippedBySize   int  `json:"skipped_by_size"`
-	SkippedByLimit  int  `json:"skipped_by_limit"`
-	Unsupported     int  `json:"unsupported"`
-	AnalyzedFiles   int  `json:"analyzed_files"`
-	AnalyzedClasses int  `json:"analyzed_classes"`
-	AnalyzedMethods int  `json:"analyzed_methods"`
-	AnalysisUnits   int  `json:"analysis_units"`
-	FindingsBearing int  `json:"findings_bearing"`
-	LimitReached    bool `json:"limit_reached"`
-	// NotAnalyzed lists queued files that never produced a FileAnalysis
-	// (scan limits, cancellation or noise filtering). Capped; see
+	Discovered          int    `json:"discovered"`
+	Eligible            int    `json:"eligible"`
+	Queued              int    `json:"queued"`
+	Parsed              int    `json:"parsed"`
+	ParseFailed         int    `json:"parse_failed"`
+	FilesFailed         int    `json:"files_failed"`
+	SkippedBySize       int    `json:"skipped_by_size"`
+	SkippedByLimit      int    `json:"skipped_by_limit"`
+	SkippedAPKResources int    `json:"skipped_apk_resources,omitempty"`
+	SkippedAPKEntries   int    `json:"skipped_apk_entries,omitempty"`
+	Unsupported         int    `json:"unsupported"`
+	AnalyzedFiles       int    `json:"analyzed_files"`
+	AnalyzedClasses     int    `json:"analyzed_classes"`
+	AnalyzedMethods     int    `json:"analyzed_methods"`
+	DEXMethods          int    `json:"dex_methods,omitempty"`
+	DEXNativeMethods    int    `json:"dex_native_methods,omitempty"`
+	DEXMosaicBridge     string `json:"dex_mosaic_bridge,omitempty"`
+	AnalysisUnits       int    `json:"analysis_units"`
+	FindingsBearing     int    `json:"findings_bearing"`
+	LimitReached        bool   `json:"limit_reached"`
+	// NotAnalyzed lists physical files whose analysis did not complete
+	// (scan limits, cancellation or failures). Finding-free files are covered.
+	// Capped; see
 	// NotAnalyzedTotal for the full count.
 	NotAnalyzed      []SkippedFile `json:"not_analyzed,omitempty"`
 	NotAnalyzedTotal int           `json:"not_analyzed_total,omitempty"`
@@ -86,6 +92,7 @@ type DataFlowFinding struct {
 	Label        uint64         `json:"label"`
 	Severity     string         `json:"severity"`
 	Confidence   float64        `json:"confidence"`
+	InputContext string         `json:"input_context,omitempty"`
 	Location     SourceLocation `json:"location"`
 	Path         []DataFlowStep `json:"path"`
 }
@@ -126,19 +133,41 @@ type PiracyAnalysis struct {
 
 // 🆕 v9.0.0 — DEOBFUSCATION INSIGHTS
 type RecoveredArtifact struct {
-	ID              string            `json:"id"`
-	Kind            string            `json:"kind"`
-	SHA256          string            `json:"sha256"`
-	Size            int               `json:"size"`
-	Depth           int               `json:"depth,omitempty"`
-	SourceMethod    string            `json:"source_method,omitempty"`
-	SourceOffset    uint32            `json:"source_offset,omitempty"`
-	SourceProofKind string            `json:"source_proof_kind,omitempty"`
-	SourceProofID   string            `json:"source_proof_id,omitempty"`
-	Preview         string            `json:"preview,omitempty"`
-	Status          string            `json:"status,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
+	ID              string                `json:"id"`
+	Kind            string                `json:"kind"`
+	SHA256          string                `json:"sha256"`
+	Size            int                   `json:"size"`
+	Depth           int                   `json:"depth,omitempty"`
+	SourceMethod    string                `json:"source_method,omitempty"`
+	SourceOffset    uint32                `json:"source_offset,omitempty"`
+	SourceLine      int                   `json:"source_line,omitempty"`
+	SourceProofKind string                `json:"source_proof_kind,omitempty"`
+	SourceProofID   string                `json:"source_proof_id,omitempty"`
+	Preview         string                `json:"preview,omitempty"`
+	Status          string                `json:"status,omitempty"`
+	Reason          string                `json:"reason,omitempty"`
+	Metadata        map[string]string     `json:"metadata,omitempty"`
+	DEXAnalysis     *RecoveredDEXAnalysis `json:"dex_analysis,omitempty"`
+	APKSigning      *APKSigningInfo       `json:"apk_signing,omitempty"`
+	Fragments       []RecoveredFragment   `json:"fragments,omitempty"`
+}
+
+type RecoveredFragment struct {
+	Path      string  `json:"path"`
+	Offset    int     `json:"offset"`
+	Size      int     `json:"size"`
+	PrefixHex string  `json:"prefix_hex"`
+	Entropy   float64 `json:"entropy"`
+}
+
+type RecoveredDEXAnalysis struct {
+	TotalClasses    int `json:"total_classes"`
+	AnalyzedClasses int `json:"analyzed_classes"`
+	AnalyzedMethods int `json:"analyzed_methods"`
+	// SDKClassesSkipped counts vendored SDK classes (androidx, kotlin,
+	// material) that were classified and deliberately not deep-scanned —
+	// they consume no analysis budget, so "analyzed" covers the payload.
+	SDKClassesSkipped int `json:"sdk_classes_skipped,omitempty"`
 }
 
 type RecoveredArtifactSummary struct {
@@ -149,6 +178,48 @@ type RecoveredArtifactSummary struct {
 	Budgeted   int            `json:"budgeted,omitempty"`
 	Bytes      int64          `json:"bytes,omitempty"`
 	ByKind     map[string]int `json:"by_kind,omitempty"`
+}
+
+// CodeRecoverySummary records additional code that ordinary archive/file
+// coverage cannot see. Unresolved or budgeted sources make the verdict partial.
+type CodeRecoverySummary struct {
+	Status               string                        `json:"status"`
+	DEXPayloads          int                           `json:"dex_payloads"`
+	APKPayloads          int                           `json:"apk_payloads"`
+	NativePayloads       int                           `json:"native_payloads"`
+	ConfigPayloads       int                           `json:"config_payloads"`
+	DecodedStrings       int                           `json:"decoded_strings"`
+	RecoveredClasses     int                           `json:"recovered_classes"`
+	RecoveredMethods     int                           `json:"recovered_methods"`
+	UnresolvedSources    int                           `json:"unresolved_sources"`
+	Budgeted             int                           `json:"budgeted"`
+	Bytes                int64                         `json:"bytes"`
+	Artifacts            []RecoveredArtifact           `json:"artifacts,omitempty"`
+	Issues               []CodeRecoveryIssue           `json:"issues,omitempty"`
+	HighEntropyAssets    []HighEntropyAsset            `json:"high_entropy_assets,omitempty"`
+	UnresolvedComponents []UnresolvedManifestComponent `json:"unresolved_components,omitempty"`
+	// DecryptedPayloads counts assets the bounded micro-emulator turned into
+	// scannable containers (matryoshka stage-1 to stage-2).
+	DecryptedPayloads int `json:"decrypted_payloads,omitempty"`
+}
+
+// HighEntropyAsset describes bounded byte samples of an opaque asset.
+type HighEntropyAsset struct {
+	Path        string  `json:"path"`
+	Size        int64   `json:"size"`
+	SampleBytes int     `json:"sample_bytes"`
+	MinEntropy  float64 `json:"min_entropy"`
+}
+
+type UnresolvedManifestComponent struct {
+	Kind  string `json:"kind"`
+	Class string `json:"class"`
+	Line  int    `json:"line,omitempty"`
+}
+
+type CodeRecoveryIssue struct {
+	Source string `json:"source"`
+	Reason string `json:"reason"`
 }
 
 type DeobfuscationResult struct {
@@ -379,8 +450,14 @@ type AnalysisResult struct {
 	AppPackage string       `json:"app_package,omitempty"`
 	Run        *RunMetadata `json:"run,omitempty"`
 
-	BundleAnalysis *BundleAnalysisSummary `json:"bundle_analysis,omitempty"`
-	StaticOutputs  []StaticOutputStage    `json:"static_outputs,omitempty"`
+	BundleAnalysis  *BundleAnalysisSummary  `json:"bundle_analysis,omitempty"`
+	StaticOutputs   []StaticOutputStage     `json:"static_outputs,omitempty"`
+	CodeRecovery    *CodeRecoverySummary    `json:"code_recovery,omitempty"`
+	ResourceProfile *AndroidResourceProfile `json:"resource_profile,omitempty"`
+	// RecoveredManifests holds the decoded XML of manifests extracted from
+	// offline-recovered containers. In-memory only: post-processing
+	// reconciles recovered components against these declarations.
+	RecoveredManifests [][]byte `json:"-"`
 
 	Stats    AnalysisStats      `json:"stats"`
 	Coverage CoverageStats      `json:"coverage"`
@@ -400,6 +477,8 @@ type AnalysisResult struct {
 	DataFlows            []DataFlowFinding        `json:"data_flows,omitempty"`
 	DataFlowObservations []DataFlowFinding        `json:"data_flow_observations,omitempty"`
 	DataFlowStats        DataFlowStats            `json:"data_flow_stats"`
+	StaticReachability   *StaticReachability      `json:"static_reachability,omitempty"`
+	AttackChainSummary   *AttackChainSummary      `json:"attack_chain_summary,omitempty"`
 
 	Piracy *PiracyAnalysis `json:"piracy,omitempty"`
 
@@ -573,18 +652,21 @@ type FPFilterOutput struct {
 // MachineCodeReport — полный machine-code отчёт для одного native бинарника.
 // Используется как в standalone-режиме, так и в составе APK-отчёта.
 type MachineCodeReport struct {
-	GeneratedAt   time.Time             `json:"generated_at"`
-	EngineVersion string                `json:"engine_version"`
-	Target        string                `json:"target"`
-	Size          int64                 `json:"size_bytes"`
-	Format        string                `json:"format"`
-	Arch          string                `json:"arch"`
-	Score         uint32                `json:"risk_score"`
-	Verdict       string                `json:"verdict"`
-	Hardening     MachineCodeHardening  `json:"hardening"`
-	Findings      []MachineCodeFinding  `json:"findings"`
-	Statistics    MachineCodeStatistics `json:"statistics"`
-	Notes         []string              `json:"notes,omitempty"`
+	GeneratedAt    time.Time             `json:"generated_at"`
+	EngineVersion  string                `json:"engine_version"`
+	ScannerVersion string                `json:"scanner_version,omitempty"`
+	AnalysisScope  string                `json:"analysis_scope,omitempty"`
+	Target         string                `json:"target"`
+	Size           int64                 `json:"size_bytes"`
+	Format         string                `json:"format"`
+	Arch           string                `json:"arch"`
+	Score          uint32                `json:"risk_score"`
+	Verdict        string                `json:"verdict"`
+	Hardening      MachineCodeHardening  `json:"hardening"`
+	Findings       []MachineCodeFinding  `json:"findings"`
+	Statistics     MachineCodeStatistics `json:"statistics"`
+	Notes          []string              `json:"notes,omitempty"`
+	CodeAnalysis   *NativeCodeAnalysis   `json:"code_analysis,omitempty"`
 	// PE carries the structured PE analysis (sections, entry point, TLS,
 	// overlay, signature, diagnostics) and DotNet the CLI metadata summary
 	// with IL callsites, when the target is a PE image. Both ride the JSON
@@ -607,17 +689,20 @@ type MachineCodeHardening struct {
 }
 
 type MachineCodeFinding struct {
-	Category    string  `json:"category"`
-	Severity    string  `json:"severity"`
-	Confidence  string  `json:"confidence"`
-	Title       string  `json:"title"`
-	Description string  `json:"description"`
-	Evidence    string  `json:"evidence"`
-	CWE         *string `json:"cwe,omitempty"`
-	Remediation *string `json:"remediation,omitempty"`
-	FileOffset  *uint64 `json:"file_offset,omitempty"`
-	Payload     *string `json:"payload,omitempty"`
-	PayloadFull *string `json:"payload_full,omitempty"`
+	EvidenceItems []finding.Evidence `json:"evidence_items,omitempty"`
+	RuleID        string             `json:"rule_id,omitempty"`
+	Category      string             `json:"category"`
+	Assessment    string             `json:"assessment,omitempty"`
+	Severity      string             `json:"severity"`
+	Confidence    string             `json:"confidence"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	Evidence      string             `json:"evidence"`
+	CWE           *string            `json:"cwe,omitempty"`
+	Remediation   *string            `json:"remediation,omitempty"`
+	FileOffset    *uint64            `json:"file_offset,omitempty"`
+	Payload       *string            `json:"payload,omitempty"`
+	PayloadFull   *string            `json:"payload_full,omitempty"`
 }
 
 type MachineCodeStatistics struct {
@@ -630,13 +715,19 @@ type MachineCodeStatistics struct {
 
 // ArtifactFinding — результат анализа отдельного файла-артефакта (.so, .patch, и т.д.).
 type ArtifactFinding struct {
-	JVMEvidence *Match   `json:"jvm_evidence,omitempty"` // exact class/method/offset evidence, when available
-	Path        string   `json:"path"`
-	Severity    Severity `json:"severity"`
-	Reason      string   `json:"reason"`
-	Payload     string   `json:"payload,omitempty"`
-	PayloadFull string   `json:"payload_full,omitempty"`
-	Stages      []string `json:"stages,omitempty"`
+	Title       string             `json:"title,omitempty"`
+	Description string             `json:"description,omitempty"`
+	Evidence    []finding.Evidence `json:"evidence,omitempty"`
+	ABIs        []string           `json:"abis,omitempty"`
+	Paths       []string           `json:"paths,omitempty"`
+	JVMEvidence *Match             `json:"jvm_evidence,omitempty"` // exact class/method/offset evidence, when available
+	Path        string             `json:"path"`
+	Line        int                `json:"line,omitempty"`
+	Severity    Severity           `json:"severity"`
+	Reason      string             `json:"reason"`
+	Payload     string             `json:"payload,omitempty"`
+	PayloadFull string             `json:"payload_full,omitempty"`
+	Stages      []string           `json:"stages,omitempty"`
 }
 
 func NewAnalysisResult(targetDir string) *AnalysisResult {

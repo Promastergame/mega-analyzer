@@ -189,6 +189,7 @@ func (e *Engine) evaluateDetailed(ctx *ConditionContext, keep func(*Rule) bool) 
 	if !ctx.built {
 		ctx.BuildFor(e.needsExactSets, e.needsAllValues)
 	}
+	e.prepareMatches(ctx)
 
 	memo := newMemo()
 	var out Evaluation

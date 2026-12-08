@@ -10,6 +10,7 @@
 package analyzer
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,10 +27,6 @@ import (
 type CallGraphBuilder struct {
 	mu    sync.RWMutex
 	graph *types.CallGraph
-
-	// Дедупликация связей
-	callsSet    map[string]map[string]struct{}
-	calledBySet map[string]map[string]struct{}
 }
 
 // NewCallGraphBuilder создаёт новый builder.
@@ -38,8 +35,6 @@ func NewCallGraphBuilder() *CallGraphBuilder {
 		graph: &types.CallGraph{
 			Nodes: make(map[string]*types.MethodNode, 512),
 		},
-		callsSet:    make(map[string]map[string]struct{}, 512),
-		calledBySet: make(map[string]map[string]struct{}, 512),
 	}
 }
 
@@ -52,26 +47,18 @@ func (b *CallGraphBuilder) AddMethod(className string, method *types.SmaliMethod
 
 	node := b.getOrCreateNodeLocked(fullName, className, method.Name, filePath, method.LineStart)
 
-	if b.callsSet[fullName] == nil {
-		b.callsSet[fullName] = make(map[string]struct{}, len(method.Invokes))
-	}
-
 	for _, invoke := range method.Invokes {
 		calledFullName := formatInvokeFullName(invoke)
 
-		if _, exists := b.callsSet[fullName][calledFullName]; exists {
+		// Call lists are short, so the node's own lists double as the
+		// dedup sets; a map per node cost more than the graph itself.
+		if slices.Contains(node.Calls, calledFullName) {
 			continue
 		}
-		b.callsSet[fullName][calledFullName] = struct{}{}
 		node.Calls = append(node.Calls, calledFullName)
 
 		calledNode := b.getOrCreateNodeLocked(calledFullName, invoke.Class, invoke.Method, "", 0)
-
-		if b.calledBySet[calledFullName] == nil {
-			b.calledBySet[calledFullName] = make(map[string]struct{}, 4)
-		}
-		if _, exists := b.calledBySet[calledFullName][fullName]; !exists {
-			b.calledBySet[calledFullName][fullName] = struct{}{}
+		if !slices.Contains(calledNode.CalledBy, fullName) {
 			calledNode.CalledBy = append(calledNode.CalledBy, fullName)
 		}
 	}

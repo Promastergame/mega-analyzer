@@ -23,6 +23,18 @@ func normalizeSubscriptionVocabulary(ctx *FileDetectContext, analysis *types.Fil
 	if ctx == nil || analysis == nil {
 		return
 	}
+	// Android SIM subscription APIs are not paid-billing vocabulary.
+	lines := bytes.Split(ctx.ContentLower, []byte{'\n'})
+	kept := analysis.Matches[:0]
+	for _, m := range analysis.Matches {
+		if m.Category == types.CategorySubscription || m.Category == types.CategorySubscriptionCheck || m.Category == types.CategoryRecurringPay {
+			if m.Line > 0 && m.Line <= len(lines) && (bytes.Contains(lines[m.Line-1], []byte("landroid/telephony/subscriptionmanager;")) || bytes.Contains(lines[m.Line-1], []byte("landroid/telephony/subscriptioninfo;"))) {
+				continue
+			}
+		}
+		kept = append(kept, m)
+	}
+	analysis.Matches = kept
 	for i := range analysis.Matches {
 		m := &analysis.Matches[i]
 		switch m.Category {

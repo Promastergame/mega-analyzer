@@ -19,24 +19,42 @@ const (
 
 // CategoryRating хранит результаты расчёта по одной категории
 type CategoryRating struct {
-	Category string  `json:"category"`
-	Name     string  `json:"name"`
-	Score    int     `json:"score"` // 0-10
+	Category string `json:"category"`
+	Name     string `json:"name"`
+	Score    int    `json:"score"` // 0-10
+	// Score100 preserves the exact category index after coverage limits.
+	// Score remains the rounded 0-10 representation for existing consumers.
+	Score100 int     `json:"score100,omitempty"`
 	Level    string  `json:"level"` // "LOW", "MEDIUM", "HIGH", "CRITICAL"
 	Color    string  `json:"color"` // Hex-цвет для UI
 	Count    int     `json:"count"` // Количество уникальных находок
 	MaxScore float64 `json:"max_score"`
 }
 
+// ScoreOutOf100 also supports profiles serialized before score100 was added.
+func (c CategoryRating) ScoreOutOf100() int {
+	if c.Score100 != 0 || c.Score == 0 {
+		return max(0, min(100, c.Score100))
+	}
+	return max(0, min(100, c.Score*10))
+}
+
 // RiskProfile содержит профиль безопасности по 6 категориям и итоговый индекс
+// DomainScores contains independent severity indices for typed findings.
+type DomainScores struct {
+	Vulnerabilities int `json:"vulnerabilities"`
+	Malware         int `json:"malware"`
+}
+
 type RiskProfile struct {
+	Scores       *DomainScores             `json:"scores,omitempty"`
 	OverallScore int                       `json:"overall_score"` // 0-100% (для спидометра)
-	OverallLevel string                    `json:"overall_level"` // "SAFE", "LOW", "MEDIUM", "HIGH", "CRITICAL"
+	OverallLevel string                    `json:"overall_level"` // "SAFE", "LOW", "MEDIUM", "HIGH", "CRITICAL", "REVIEW", "UNKNOWN"
 	Categories   map[string]CategoryRating `json:"categories"`
 	PrimaryRisk  string                    `json:"primary_risk"` // Самая критичная категория
 	// Inconclusive marks a verdict whose evidence is incomplete (coverage or
-	// data-flow budget hit) or weakly corroborated. The score is capped at
-	// the HIGH band while flagged.
+	// data-flow budget hit). Coverage limits retain CRITICAL when supported
+	// by a confirmed critical malware finding, with a reduced score ceiling.
 	Inconclusive       bool   `json:"inconclusive,omitempty"`
 	InconclusiveReason string `json:"inconclusive_reason,omitempty"`
 }
@@ -182,6 +200,7 @@ func ComputeProfile(findings []types.ClassifiedFinding) RiskProfile {
 			Category: cDef.key,
 			Name:     cDef.name,
 			Score:    score,
+			Score100: score * 10,
 			Level:    level,
 			Color:    cDef.color,
 			Count:    cnt,

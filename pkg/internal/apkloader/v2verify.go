@@ -45,6 +45,10 @@ func VerifyV2V3Offline(apkPath string) (*V2VerifyOutcome, error) {
 	if err != nil {
 		return nil, err
 	}
+	return verifyV2V3Layout(l)
+}
+
+func verifyV2V3Layout(l *zipLayout) (*V2VerifyOutcome, error) {
 	bs, blen, ok := l.signingBlockRange()
 	if !ok {
 		return nil, fmt.Errorf("apksig: no APK Signing Block")

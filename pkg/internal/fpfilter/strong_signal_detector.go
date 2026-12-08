@@ -25,6 +25,23 @@ func (s *StrongSignalDetector) Detect(match *types.Match) []types.StrongSignal {
 	if isObservation(match) {
 		return signals
 	}
+	// Resolved unsafe settings and retained data-flow paths carry semantic
+	// evidence, even when the operation is implemented by a third-party SDK.
+	// A library path cannot make an explicitly enabled unsafe setting safe.
+	if match.Category == types.CategoryWebViewFileAccess &&
+		match.EvidenceType == "smali_ast_dataflow" &&
+		!strings.Contains(strings.ToLower(match.Pattern), "not resolvable") {
+		signals = append(signals, types.StrongSignal{SignalType: "unsafe_webview_file_access",
+			Confidence: 0.9, Evidence: "Resolved WebSettings file-origin access enabled"})
+	}
+	if match.Metadata["synthetic_dataflow"] == "true" {
+		signals = append(signals, types.StrongSignal{SignalType: "retained_data_flow",
+			Confidence: 0.85, Evidence: "Retained source-to-sink data-flow evidence"})
+	}
+	if match.Category == types.CategoryInsecureTLS && match.EvidenceType == "semantic_method_analysis" {
+		signals = append(signals, types.StrongSignal{SignalType: "disabled_tls_validation",
+			Confidence: 0.95, Evidence: "Certificate/hostname validation bypass resolved from method semantics"})
+	}
 
 	// 1. Hardcoded Secret / Token / API Key
 	if isSecretCategory(match.Category) {
@@ -139,6 +156,17 @@ func (s *StrongSignalDetector) Detect(match *types.Match) []types.StrongSignal {
 }
 
 func isSecretCategory(c types.Category) bool {
-	s := string(c)
-	return strings.Contains(s, "SECRET") || strings.Contains(s, "TOKEN") || strings.Contains(s, "KEY") || strings.Contains(s, "CREDENTIAL")
+	// Purchase-token handling and custom keywords describe API/field uses,
+	// not embedded credential values. In particular KEYWORD is not KEY.
+	s := strings.ToUpper(string(c))
+	if s == string(types.CategoryCustomKeyword) || s == string(types.CategoryPurchaseToken) {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '-' || r == '.' }) {
+		switch part {
+		case "SECRET", "TOKEN", "KEY", "CREDENTIAL", "CREDENTIALS":
+			return true
+		}
+	}
+	return false
 }

@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	"mega-analyzer/pkg/internal/apkid"
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/manifestaudit"
 	"mega-analyzer/pkg/internal/nsc"
 	"mega-analyzer/pkg/internal/sastrules"
@@ -23,8 +25,15 @@ import (
 // writes its own JSON + Markdown report under analysis_output/mobsf/
 // and contributes high-level findings back into the global result.
 func (a *App) runMobSFModules(result *types.AnalysisResult, target, outputDir string) {
+	a.runMobSFModulesContext(context.Background(), result, target, outputDir)
+}
+
+func (a *App) runMobSFModulesContext(ctx context.Context, result *types.AnalysisResult, target, outputDir string) {
 	if a == nil || a.opts == nil || result == nil {
 		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if !(a.opts.EnableSASTRules || a.opts.EnableTrackers || a.opts.EnableNSCAudit ||
 		a.opts.EnableManifestAudit || a.opts.EnableAPKID) {
@@ -36,7 +45,7 @@ func (a *App) runMobSFModules(result *types.AnalysisResult, target, outputDir st
 
 	type moduleTask struct {
 		enabled bool
-		run     func(*types.AnalysisResult)
+		run     func(context.Context, *types.AnalysisResult)
 	}
 	var sastFiles, trackerFiles chan scanbus.File
 	sharedFiles := a.opts.EnableSASTRules && a.opts.EnableTrackers &&
@@ -46,11 +55,17 @@ func (a *App) runMobSFModules(result *types.AnalysisResult, target, outputDir st
 		trackerFiles = make(chan scanbus.File, 4)
 	}
 	tasks := []moduleTask{
-		{a.opts.EnableSASTRules, func(local *types.AnalysisResult) { a.runSASTRules(local, target, dir, sastFiles, cache) }},
-		{a.opts.EnableTrackers, func(local *types.AnalysisResult) { a.runTrackers(local, target, dir, trackerFiles, cache) }},
-		{a.opts.EnableManifestAudit, func(local *types.AnalysisResult) { a.runManifestAudit(local, target, dir, cache) }},
-		{a.opts.EnableNSCAudit, func(local *types.AnalysisResult) { a.runNSCAudit(local, target, dir, cache) }},
-		{a.opts.EnableAPKID, func(local *types.AnalysisResult) { a.runAPKID(local, target, dir, cache) }},
+		{a.opts.EnableSASTRules, func(ctx context.Context, local *types.AnalysisResult) {
+			a.runSASTRulesContext(ctx, local, target, dir, sastFiles, cache)
+		}},
+		{a.opts.EnableTrackers, func(ctx context.Context, local *types.AnalysisResult) {
+			a.runTrackersContext(ctx, local, target, dir, trackerFiles, cache)
+		}},
+		{a.opts.EnableManifestAudit, func(_ context.Context, local *types.AnalysisResult) { a.runManifestAudit(local, target, dir, cache) }},
+		{a.opts.EnableNSCAudit, func(_ context.Context, local *types.AnalysisResult) { a.runNSCAudit(local, target, dir, cache) }},
+		{a.opts.EnableAPKID, func(_ context.Context, local *types.AnalysisResult) {
+			a.runAPKID(local, target, dir, cache, a.originalAPKPath)
+		}},
 	}
 
 	// Three concurrent modules keep SSDs busy without multiplying every
@@ -61,6 +76,12 @@ func (a *App) runMobSFModules(result *types.AnalysisResult, target, outputDir st
 	}
 	if parallel < 1 {
 		parallel = 1
+	}
+	// A shared broadcast requires both consumers to drain concurrently. With
+	// GOMAXPROCS=1, serializing SAST before trackers would fill the tracker
+	// channel and deadlock the producer and SAST consumer.
+	if sharedFiles && parallel < 2 {
+		parallel = 2
 	}
 	sem := make(chan struct{}, parallel)
 	locals := make([]*types.AnalysisResult, len(tasks))
@@ -75,7 +96,7 @@ func (a *App) runMobSFModules(result *types.AnalysisResult, target, outputDir st
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			task.run(locals[i])
+			task.run(ctx, locals[i])
 		}(i, task)
 	}
 	var busErr <-chan error
@@ -83,7 +104,7 @@ func (a *App) runMobSFModules(result *types.AnalysisResult, target, outputDir st
 		ch := make(chan error, 1)
 		busErr = ch
 		go func() {
-			ch <- scanbus.Stream(context.Background(), target, sastFiles, trackerFiles)
+			ch <- scanbus.Stream(ctx, target, sastFiles, trackerFiles)
 			close(ch)
 		}()
 	}
@@ -106,6 +127,10 @@ func (a *App) runMobSFModules(result *types.AnalysisResult, target, outputDir st
 // ─────────────────────────────────────────────────────────────────────────────
 
 func (a *App) runSASTRules(result *types.AnalysisResult, target, dir string, files <-chan scanbus.File, cache *mobSFCache) {
+	a.runSASTRulesContext(context.Background(), result, target, dir, files, cache)
+}
+
+func (a *App) runSASTRulesContext(ctx context.Context, result *types.AnalysisResult, target, dir string, files <-chan scanbus.File, cache *mobSFCache) {
 	eng, err := sastrules.NewEngineFromEmbedded()
 	if err != nil {
 		if files != nil {
@@ -127,15 +152,16 @@ func (a *App) runSASTRules(result *types.AnalysisResult, target, dir string, fil
 		a.output.Info("SAST rules: cache hit")
 	} else {
 		if files == nil {
-			rep, err = eng.Scan(target)
+			rep, err = eng.ScanContext(ctx, target)
 		} else {
-			rep, err = eng.ScanFiles(target, files)
+			rep, err = eng.ScanFilesContext(ctx, target, files)
 		}
 	}
 	if err != nil {
 		a.output.Warning("SAST rules scan failed: %v", err)
 		return
 	}
+	rep.Target = sidecarTarget(target, a.originalAPKPath, result.AppPackage)
 	if err := cache.save("sast_rules", rep); err != nil {
 		a.output.Warning("SAST cache write: %v", err)
 	}
@@ -147,17 +173,37 @@ func (a *App) runSASTRules(result *types.AnalysisResult, target, dir string, fil
 	}
 	a.output.Success("SAST rules: %d findings (score %d/%s)", len(rep.Matches), rep.Score, rep.Verdict)
 
-	for _, fe := range sastrules.SummarizeFindings(rep) {
+	findings := sastrules.SummarizeFindings(rep)
+	if len(findings) == 0 {
+		result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
+			Path: "mobsf/SAST_RULES.md", Severity: types.SeverityInfo,
+			Reason: fmt.Sprintf("SAST analysis: %d files, %d decoded DEX classes, %d findings (status: %s)", rep.FilesScanned, rep.DecodedClasses, len(rep.Matches), rep.Verdict),
+			Stages: []string{"inventory", "module: sast_rules", "sidecar: mobsf/SAST_RULES.md"},
+		})
+	}
+	for _, fe := range findings {
 		result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
 			Path:     fe.Path,
+			Line:     fe.Line,
 			Severity: mapSastSeverity(fe.Severity),
 			Reason:   fe.Reason,
 			Stages:   []string{"module: sast_rules", "sidecar: mobsf/SAST_RULES.md"},
 		})
 	}
+	for _, observation := range rep.Observations {
+		result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
+			Path: observation.File, Severity: types.SeverityInfo,
+			Reason: fmt.Sprintf("[%s] %s", observation.RuleID, observation.ObservationReason),
+			Stages: []string{"inventory", "module: sast_rules", "sidecar: mobsf/SAST_RULES.md"},
+		})
+	}
 }
 
 func (a *App) runTrackers(result *types.AnalysisResult, target, dir string, files <-chan scanbus.File, cache *mobSFCache) {
+	a.runTrackersContext(context.Background(), result, target, dir, files, cache)
+}
+
+func (a *App) runTrackersContext(ctx context.Context, result *types.AnalysisResult, target, dir string, files <-chan scanbus.File, cache *mobSFCache) {
 	var rep *trackers.Report
 	var err error
 	var cached trackers.Report
@@ -171,15 +217,16 @@ func (a *App) runTrackers(result *types.AnalysisResult, target, dir string, file
 		a.output.Info("Trackers: cache hit")
 	} else {
 		if files == nil {
-			rep, err = trackers.Scan(target)
+			rep, err = trackers.ScanContext(ctx, target)
 		} else {
-			rep, err = trackers.ScanFiles(target, files)
+			rep, err = trackers.ScanFilesContext(ctx, target, files)
 		}
 	}
 	if err != nil {
 		a.output.Warning("Trackers scan failed: %v", err)
 		return
 	}
+	rep.Target = sidecarTarget(target, a.originalAPKPath, result.AppPackage)
 	if err := cache.save("trackers", rep); err != nil {
 		a.output.Warning("Trackers cache write: %v", err)
 	}
@@ -215,6 +262,7 @@ func (a *App) runManifestAudit(result *types.AnalysisResult, target, dir string,
 		}
 		rep = manifestaudit.Audit(target, manifest)
 	}
+	rep.Target = sidecarTarget(target, a.originalAPKPath, result.AppPackage)
 	if err := cache.save("manifest_audit", rep); err != nil {
 		a.output.Warning("Manifest cache write: %v", err)
 	}
@@ -227,13 +275,49 @@ func (a *App) runManifestAudit(result *types.AnalysisResult, target, dir string,
 	a.output.Success("Manifest audit: %d issues (score %d/%s)", len(rep.Issues), rep.Score, rep.Verdict)
 
 	for _, is := range rep.Issues {
-		result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
+		if manifestRoleCoveredByNative(result, is) {
+			continue
+		}
+		reason := fmt.Sprintf("[%s] %s", is.ID, is.Title)
+		stages := []string{"module: manifest_audit", "sidecar: mobsf/MANIFEST_AUDIT.md", "target: AndroidManifest.xml"}
+		if component := strings.TrimSpace(is.Component); component != "" {
+			reason += ": " + component
+			stages = append(stages, "component: "+string(is.ComponentKind)+" "+component)
+		}
+		payload := is.Payload
+		if payload == "" {
+			payload = is.Description
+		}
+		artifact := types.ArtifactFinding{
 			Path:     "mobsf/MANIFEST_AUDIT.md",
 			Severity: mapManifestSeverity(is.Severity),
-			Reason:   fmt.Sprintf("[%s] %s", is.ID, is.Title),
-			Stages:   []string{"module: manifest_audit", "sidecar: mobsf/MANIFEST_AUDIT.md"},
-		})
+			Reason:   reason,
+			Payload:  payload,
+			Stages:   stages,
+		}
+		if is.ID == "manifest.default_sms_app_role" || is.ID == "manifest.secret_dialer_code" {
+			artifact.Title, artifact.Description = is.Title, is.Description
+		}
+		if is.ID == "manifest.secret_dialer_code" {
+			artifact.Evidence = []finding.Evidence{finding.NewEvidence("manifest_secret_dialer_code", "Declared dialer sequence", is.Payload,
+				finding.Location{File: "AndroidManifest.xml", Class: is.Component})}
+		}
+		result.ArtifactFindings = append(result.ArtifactFindings, artifact)
 	}
+}
+
+func manifestRoleCoveredByNative(result *types.AnalysisResult, issue manifestaudit.Issue) bool {
+	if issue.ID == "manifest.secret_dialer_code" {
+		return manifestDialerCodeCoveredByNative(result, issue)
+	}
+	if result != nil && issue.ID == "manifest.default_sms_app_role" {
+		for _, finding := range result.Findings {
+			if finding.RuleID == issue.ID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) runNSCAudit(result *types.AnalysisResult, target, dir string, cache *mobSFCache) {
@@ -250,6 +334,8 @@ func (a *App) runNSCAudit(result *types.AnalysisResult, target, dir string, cach
 			return
 		}
 	}
+	prepareNSCSidecarPaths(rep, target, a.originalAPKPath)
+	rep.Target = sidecarTarget(target, a.originalAPKPath, result.AppPackage)
 	if err := cache.save("nsc_audit", rep); err != nil {
 		a.output.Warning("NSC cache write: %v", err)
 	}
@@ -262,19 +348,19 @@ func (a *App) runNSCAudit(result *types.AnalysisResult, target, dir string, cach
 	a.output.Success("NSC audit: %d findings (score %d/%s)", len(rep.Issues), rep.Score, rep.Verdict)
 
 	for _, is := range rep.Issues {
-		if is.Severity == nsc.SevSecure {
+		if is.Severity == nsc.SevSecure || nativeNSCCoversIssue(result, target, rep, is) {
 			continue
 		}
 		result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
 			Path:     "mobsf/NSC_AUDIT.md",
 			Severity: mapNSCSeverity(is.Severity),
 			Reason:   fmt.Sprintf("[%s] %s", is.ID, is.Title),
-			Stages:   []string{"module: nsc_audit", "sidecar: mobsf/NSC_AUDIT.md"},
+			Stages:   []string{"module: nsc_audit", "sidecar: mobsf/NSC_AUDIT.md", "target: " + rep.Source},
 		})
 	}
 }
 
-func (a *App) runAPKID(result *types.AnalysisResult, target, dir string, cache *mobSFCache) {
+func (a *App) runAPKID(result *types.AnalysisResult, target, dir string, cache *mobSFCache, originalAPKPath string) {
 	var rep *apkid.Report
 	var cached apkid.Report
 	if cache.load("apkid", &cached) {
@@ -283,12 +369,18 @@ func (a *App) runAPKID(result *types.AnalysisResult, target, dir string, cache *
 		a.output.Info("APKiD: cache hit")
 	} else {
 		var err error
-		rep, err = apkid.Scan(target)
+		// Directory targets come from the extractor; APK-scope rules need the
+		// original archive bytes (obfuscated zip-entry names), so hand the
+		// raw APK path through when we have one.
+		opts := apkid.ScanOptions{RawArchivePath: originalAPKPath}
+		rep, err = apkid.ScanWithContext(context.Background(), target, opts)
 		if err != nil {
 			a.output.Warning("APKiD scan failed: %v", err)
 			return
 		}
 	}
+	rep.Target = sidecarTarget(target, originalAPKPath, result.AppPackage)
+	applyAPKIDBuildContext(rep, result)
 	if err := cache.save("apkid", rep); err != nil {
 		a.output.Warning("APKiD cache write: %v", err)
 	}
@@ -297,22 +389,59 @@ func (a *App) runAPKID(result *types.AnalysisResult, target, dir string, cache *
 	}
 	a.output.Success("APKiD: %s (score %d, %d signature hits)", rep.Summary, rep.Score, len(rep.Matches))
 
-	if rep.Score > 0 || len(rep.Matches) > 0 {
-		sev := types.SeverityInfo
-		switch {
-		case rep.Score >= 30:
-			sev = types.SeverityHigh
-		case rep.Score >= 15:
-			sev = types.SeverityMedium
-		case rep.Score > 0:
-			sev = types.SeverityLow
+	result.ArtifactFindings = append(result.ArtifactFindings, apkidArtifactFindings(rep, result)...)
+}
+
+// Build tools are one inventory observation across multidex entries. Keep
+// packer and behavior fingerprints separate, with their individual severity.
+// The sidecar retains every raw signature and its exact entry path.
+func apkidArtifactFindings(rep *apkid.Report, result *types.AnalysisResult) []types.ArtifactFinding {
+	var artifacts []types.ArtifactFinding
+	var compilers []apkid.Match
+	for _, m := range rep.Matches {
+		if m.Category == apkid.CategoryCompiler || m.ID == "obfuscator.r8_optimizing" {
+			compilers = append(compilers, m)
+			continue
 		}
-		result.ArtifactFindings = append(result.ArtifactFindings, types.ArtifactFinding{
-			Path:     "mobsf/apkid.json",
-			Severity: sev,
-			Reason:   fmt.Sprintf("APKiD: %s", rep.Summary),
-			Stages:   []string{"module: apkid", "sidecar: mobsf/apkid.json"},
+		stages := []string{"module: apkid", "sidecar: mobsf/apkid.json", "apkid-id: " + m.ID}
+		severity, contextReason := apkidMatchIndicator(m, result)
+		if severity == types.SeverityInfo {
+			stages = append(stages, "inventory")
+		}
+		if contextReason != "" {
+			stages = append(stages, "context: "+contextReason)
+		}
+		if target := strings.TrimSpace(m.File); target != "" {
+			stages = append(stages, "target: "+target)
+		}
+		artifacts = append(artifacts, types.ArtifactFinding{
+			Path:     firstNonEmpty(m.File, "mobsf/apkid.json"),
+			Severity: severity,
+			Reason:   "APKiD " + string(m.Category) + ": " + m.Name,
+			Stages:   stages,
 		})
+	}
+	if len(compilers) > 0 {
+		artifacts = append(artifacts, apkidCompilerInventory(compilers))
+	}
+	return artifacts
+}
+
+// apkidIndicatorSeverity maps an APKiD signature category to an honest
+// indicator severity. Packers are the strongest malicious-adjacent signal;
+// compilers are inventory facts.
+func apkidIndicatorSeverity(cat apkid.Category) types.Severity {
+	switch cat {
+	case apkid.CategoryPacker:
+		return types.SeverityHigh
+	case apkid.CategoryAntiVM, apkid.CategoryAntiDebug, apkid.CategoryAntiDisasm, apkid.CategoryManipulator:
+		return types.SeverityMedium
+	case apkid.CategoryObfuscator:
+		// R8 full-mode output ships in many benign release builds — a low
+		// indicator; the DexGuard-specific rules carry their own weight.
+		return types.SeverityLow
+	default:
+		return types.SeverityInfo
 	}
 }
 

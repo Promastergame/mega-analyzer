@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // XML namespace used for android:* attributes.
@@ -93,12 +94,14 @@ var resourceID = map[uint32]string{
 	0x010104d3: "isolatedProcess",
 	0x010104d6: "supportsRtl",
 	0x010104ea: "extractNativeLibs",
+	0x010104ec: "usesCleartextTraffic",
 	0x010104ee: "autoVerify",
 	0x01010540: "fullBackupContent",
 	0x01010571: "minSdkVersion",
 	0x01010572: "targetSdkVersion",
 	0x01010573: "maxSdkVersion",
 	0x01010578: "networkSecurityConfig",
+	0x01010527: "networkSecurityConfig",
 	0x01010579: "usesCleartextTraffic",
 	0x0101057c: "fullBackupOnly",
 	0x01010592: "dataExtractionRules",
@@ -254,7 +257,7 @@ func (d *Decoder) decode() (*Manifest, error) {
 
 			d.applyAttrsToManifest(name, attrs, manifest, &curComp, &curList, &inFilter, &curFilt)
 
-			for _, a := range attrs {
+			for i, a := range attrs {
 				xmlBuf.WriteByte(' ')
 				if a.Namespace == androidNS {
 					xmlBuf.WriteString("android:")
@@ -267,7 +270,14 @@ func (d *Decoder) decode() (*Manifest, error) {
 						xmlBuf.WriteByte(':')
 					}
 				}
-				xmlBuf.WriteString(a.Name)
+				attributeName := a.Name
+				if !validXMLLocalName(attributeName) {
+					// Some packers put closing tags and newlines in an unknown
+					// binary attribute name. It is data, never XML markup.
+					attributeName = fmt.Sprintf("invalid_attribute_%d", i)
+					manifest.InvalidAttributeNames++
+				}
+				xmlBuf.WriteString(attributeName)
 				xmlBuf.WriteString(`="`)
 				xmlBuf.WriteString(escapeXML(a.Value))
 				xmlBuf.WriteByte('"')
@@ -290,7 +300,24 @@ func (d *Decoder) decode() (*Manifest, error) {
 			d.finalizeElement(top, manifest, &curComp, &curList, &inFilter, &curFilt)
 
 		case chunkXMLCData:
-			// usually unused in manifests; skip
+			// Resource XML uses RES_XML_CDATA_TYPE for element text, including
+			// network-security-config <domain> values. Dropping these chunks
+			// silently erased infrastructure when extraction rendered the XML.
+			if len(chunk) < 28 || d.pool == nil || len(stack) == 0 {
+				return nil, errors.New("axml: malformed character-data chunk")
+			}
+			textIndex := binary.LittleEndian.Uint32(chunk[16:20])
+			if !d.pool.Has(textIndex) {
+				// Some producers populate only the typed string value.
+				if chunk[23] != typeString {
+					return nil, errors.New("axml: invalid character-data string index")
+				}
+				textIndex = binary.LittleEndian.Uint32(chunk[24:28])
+				if !d.pool.Has(textIndex) {
+					return nil, errors.New("axml: invalid typed character-data string index")
+				}
+			}
+			xmlBuf.WriteString(escapeXML(d.pool.String(textIndex)))
 
 		case chunkNull:
 			// padding — advance
@@ -304,6 +331,22 @@ func (d *Decoder) decode() (*Manifest, error) {
 
 	manifest.XMLBytes = []byte(xmlBuf.String())
 	return manifest, nil
+}
+
+func validXMLLocalName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if r == '_' || unicode.IsLetter(r) {
+			continue
+		}
+		if i > 0 && (unicode.IsDigit(r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || r == '-' || r == '.' || r == '\u00b7') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // parsedAttr is the attribute view emitted by parseStartElement.
@@ -588,6 +631,9 @@ func (d *Decoder) applyAttrsToManifest(
 		if *curComp != nil {
 			*inFilter = true
 			*curFilt = &IntentFilter{}
+			if value, err := strconv.ParseInt(lookupAttr(attrs, "priority"), 10, 32); err == nil {
+				(*curFilt).Priority = int32(value)
+			}
 			// android:autoVerify (App Links) is declared on the filter but
 			// Android applies verification per activity, so lift it onto the
 			// component. A single true declaration wins over later false ones.
@@ -617,6 +663,15 @@ func (d *Decoder) applyAttrsToManifest(
 			}
 			if h := lookupAttr(attrs, "host"); h != "" {
 				(*curFilt).DataHost = append((*curFilt).DataHost, h)
+			}
+			if p := lookupAttr(attrs, "path"); p != "" {
+				(*curFilt).DataPath = append((*curFilt).DataPath, p)
+			}
+			if p := lookupAttr(attrs, "pathPrefix"); p != "" {
+				(*curFilt).DataPathPrefix = append((*curFilt).DataPathPrefix, p)
+			}
+			if p := lookupAttr(attrs, "pathPattern"); p != "" {
+				(*curFilt).DataPathPattern = append((*curFilt).DataPathPattern, p)
 			}
 		}
 
@@ -660,17 +715,25 @@ func (d *Decoder) finalizeElement(
 
 func newComponent(attrs []parsedAttr) *Component {
 	c := &Component{
-		Name:            lookupAttr(attrs, "name"),
-		Permission:      lookupAttr(attrs, "permission"),
-		ReadPermission:  lookupAttr(attrs, "readPermission"),
-		WritePermission: lookupAttr(attrs, "writePermission"),
-		Process:         lookupAttr(attrs, "process"),
-		LaunchMode:      lookupAttr(attrs, "launchMode"),
-		TaskAffinity:    lookupAttr(attrs, "taskAffinity"),
+		Name:               lookupAttr(attrs, "name"),
+		Permission:         lookupAttr(attrs, "permission"),
+		ReadPermission:     lookupAttr(attrs, "readPermission"),
+		WritePermission:    lookupAttr(attrs, "writePermission"),
+		Process:            lookupAttr(attrs, "process"),
+		LaunchMode:         lookupAttr(attrs, "launchMode"),
+		ExcludeFromRecents: parseManifestBool(lookupAttr(attrs, "excludeFromRecents")),
+		NoHistory:          parseManifestBool(lookupAttr(attrs, "noHistory")),
+		FinishOnTaskLaunch: parseManifestBool(lookupAttr(attrs, "finishOnTaskLaunch")),
+	}
+	if v := lookupAttrOpt(attrs, "taskAffinity"); v != nil {
+		c.TaskAffinity, c.TaskAffinityDeclared = *v, true
 	}
 	if v := lookupAttrOpt(attrs, "exported"); v != nil {
-		b := parseManifestBool(*v)
-		c.Exported = &b
+		switch strings.ToLower(strings.TrimSpace(*v)) {
+		case "false", "0", "0x0", "true", "1", "0xffffffff":
+			b := parseManifestBool(*v)
+			c.Exported = &b
+		}
 	}
 	if v := lookupAttrOpt(attrs, "enabled"); v != nil {
 		b := parseManifestBool(*v)

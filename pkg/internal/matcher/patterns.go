@@ -467,7 +467,7 @@ func getSecurityPatterns() []PatternDef {
 		{Category: types.CategoryRootDetection, Pattern: `isDeviceRooted`, Priority: 8, IsCritical: true, Description: "Device root check"},
 		{Category: types.CategoryRootDetection, Pattern: `checkRoot`, Priority: 8, IsCritical: true, Description: "Root check"},
 		{Category: types.CategoryRootDetection, Pattern: `detectRoot`, Priority: 8, IsCritical: true, Description: "Root detection call"},
-		{Category: types.CategoryRootDetection, Pattern: `hasRoot`, Priority: 8, IsCritical: true, Description: "Has root check"},
+		{Category: types.CategoryRootDetection, Pattern: `\bhasRoot\b`, IsRegex: true, Priority: 8, IsCritical: true, Description: "Has root check"},
 		{Category: types.CategoryRootDetection, Pattern: `isSuAvailable`, Priority: 8, IsCritical: true, Description: "SU binary check"},
 		{Category: types.CategoryRootDetection, Pattern: `checkSuBinary`, Priority: 8, IsCritical: true, Description: "SU binary validation"},
 		{Category: types.CategoryRootDetection, Pattern: `"/system/bin/su"`, Priority: 7, Description: "SU path string"},
@@ -516,7 +516,10 @@ func getDropperPatterns() []PatternDef {
 			Description: "Decoy-mode hidden application loader"},
 		// Injection tooling — non-critical standalone (QA tooling exists);
 		// the toolkit combo raises it with corroboration.
-		{Category: types.CategoryDexNetworkLoad, Pattern: `linjector`, Priority: 7, Description: "Native injection helper"},
+		// NB: "linjector" is deliberately NOT here — it is the classic
+		// Anti-Frida marker (the string appears in /proc/self/maps when a
+		// gadget is injected), so protection code carries it without loading
+		// anything; it belongs to the anti-frida detection pool.
 		{Category: types.CategoryDexNetworkLoad, Pattern: `libreality_transport`, Priority: 7, Description: "REALITY TLS-camouflaged transport"},
 		{Category: types.CategoryDexNetworkLoad, Pattern: `libldssfve`, Priority: 8, IsCritical: true,
 			Description: "Known packed-loader native library"},
@@ -592,7 +595,10 @@ func getObfuscationPatterns() []PatternDef {
 		{Category: types.CategoryObfuscatedString, Pattern: `xor(`, Priority: 5, Description: "XOR operation"},
 
 		{Category: types.CategoryEncryptedData, Pattern: `Ljavax/crypto/Cipher;`, Priority: 6, Description: "Cipher class usage"},
-		{Category: types.CategoryEncryptedData, Pattern: `AES`, Priority: 5, Description: "AES encryption"},
+		// Word-boundary match: the bare "AES" substring hit random obfuscated
+		// identifiers (resources.arsc/uCmGQesFIQmetRQCF5/uAES1A51BKDMsmXNQz.xml)
+		// and fed a phantom Encrypted Data correlation across sidecar files.
+		{Category: types.CategoryEncryptedData, Pattern: `\bAES\b`, IsRegex: true, Priority: 5, Description: "AES encryption"},
 		{Category: types.CategoryEncryptedData, Pattern: `SecretKeySpec`, Priority: 6, Description: "Secret key spec"},
 
 		{Category: types.CategoryDynamicLoad, Pattern: `DexClassLoader`, Priority: 7, IsCritical: true, Description: "Dynamic DEX loading"},
@@ -609,7 +615,6 @@ func getObfuscationPatterns() []PatternDef {
 func getNetworkPatterns() []PatternDef {
 	return []PatternDef{
 		{Category: types.CategoryAPIKey, Pattern: `"api_key"`, Priority: 6, Description: "API key string"},
-		{Category: types.CategoryAPIKey, Pattern: `"apiKey"`, Priority: 6, Description: "API key camelCase"},
 		{Category: types.CategoryAPIKey, Pattern: `"API_KEY"`, Priority: 6, Description: "API key constant"},
 		{Category: types.CategoryAPIKey, Pattern: `"secret_key"`, Priority: 7, IsCritical: true, Description: "Secret key string"},
 		{Category: types.CategoryAPIKey, Pattern: `"client_secret"`, Priority: 7, IsCritical: true, Description: "Client secret string"},
@@ -618,8 +623,11 @@ func getNetworkPatterns() []PatternDef {
 		{Category: types.CategoryServerCheck, Pattern: `checkWithServer`, Priority: 7, IsCritical: true, Description: "Server check call"},
 		{Category: types.CategoryServerCheck, Pattern: `validateOnServer`, Priority: 7, IsCritical: true, Description: "Server validation"},
 
-		{Category: types.CategoryNetworkCall, Pattern: `Lokhttp3/OkHttpClient;`, Priority: 4, Description: "OkHttp client"},
-		{Category: types.CategoryNetworkCall, Pattern: `Lretrofit2/Retrofit;`, Priority: 4, Description: "Retrofit client"},
-		{Category: types.CategoryNetworkCall, Pattern: `Ljava/net/HttpURLConnection;`, Priority: 4, Description: "HttpURLConnection"},
+		// Type descriptors in .field/.super declarations do not call an API.
+		// Require an invoke instruction with a method owner, preserving actual
+		// calls even when field declarations appear earlier in the same class.
+		{Category: types.CategoryNetworkCall, Pattern: `^\s*invoke-[^\r\n]*Lokhttp3/OkHttpClient;->`, IsRegex: true, Priority: 4, Description: "OkHttp client API invocation"},
+		{Category: types.CategoryNetworkCall, Pattern: `^\s*invoke-[^\r\n]*Lretrofit2/Retrofit;->`, IsRegex: true, Priority: 4, Description: "Retrofit client API invocation"},
+		{Category: types.CategoryNetworkCall, Pattern: `^\s*invoke-[^\r\n]*Ljava/net/HttpURLConnection;->`, IsRegex: true, Priority: 4, Description: "HttpURLConnection API invocation"},
 	}
 }

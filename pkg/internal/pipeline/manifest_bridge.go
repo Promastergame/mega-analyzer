@@ -49,6 +49,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"mega-analyzer/pkg/internal/finding"
+	"sort"
 	"strings"
 
 	"mega-analyzer/pkg/internal/apkloader/axml"
@@ -95,9 +96,110 @@ func (d *VulnManifestDetector) Detect(ctx *FileDetectContext, analysis *types.Fi
 	d.bridgeApplicationFlags(report, supp, ctx, analysis)
 	d.bridgePermissionFlags(manifest, supp, ctx, analysis)
 	d.bridgeExportedComponents(report, supp, ctx, analysis)
+	d.bridgeManifestCapabilities(manifest, supp, ctx, analysis)
+	d.bridgeDefaultSMSRole(report, supp, ctx, analysis)
+	d.bridgeManifestEntryDetails(report, supp, ctx, analysis)
+	detectManifestVisibility(manifest, supp, ctx, analysis)
 	d.bridgeStrandHogg(report, supp, ctx, analysis)
 	d.bridgeHostlessDeepLinks(report, supp, ctx, analysis)
 	d.bridgeUnverifiedAppLinks(report, supp, ctx, analysis)
+}
+
+// bridgeManifestCapabilities reports declarations as declarations. Even a
+// receiver/filter/permission combination does not establish handler execution,
+// an actual runtime permission grant, or an SMS interception implementation.
+func (d *VulnManifestDetector) bridgeManifestCapabilities(manifest *axml.Manifest, supp *manifestBridgeSupplements, ctx *FileDetectContext, analysis *types.FileAnalysis) {
+	permissions := make(map[string]bool, len(manifest.Permissions))
+	for _, permission := range manifest.Permissions {
+		permissions[permission] = true
+	}
+	var sms, boot []string
+	firstSMSLine := 1
+	for _, receiver := range manifest.Receivers {
+		if receiver.Enabled != nil && !*receiver.Enabled {
+			continue
+		}
+		for _, filter := range receiver.IntentFilts {
+			for _, action := range filter.Actions {
+				switch action {
+				case "android.provider.Telephony.SMS_RECEIVED":
+					if len(sms) == 0 {
+						firstSMSLine = bridgeComponentLine(supp, ctx, receiver.Name)
+					}
+					sms = append(sms, receiver.Name)
+				case "android.intent.action.BOOT_COMPLETED":
+					boot = append(boot, receiver.Name)
+				}
+			}
+		}
+	}
+	if permissions["android.permission.RECEIVE_SMS"] && permissions["android.permission.RECEIVE_BOOT_COMPLETED"] && len(sms) > 0 && len(boot) > 0 {
+		sort.Strings(sms)
+		sort.Strings(boot)
+		description := "The manifest declares RECEIVE_SMS and RECEIVE_BOOT_COMPLETED, an SMS_RECEIVED receiver filter and a BOOT_COMPLETED receiver filter. These are declared entry points, not evidence that SMS contents are handled, sent, blocked or transmitted."
+		match := newMatch(types.CategoryManifestCapability, analysis.Path, firstSMSLine,
+			description, "SMS_RECEIVED and BOOT_COMPLETED receiver declarations", false)
+		match.Severity = types.SeverityInfo
+		match.Score = 0
+		match.EvidenceType = "manifest_receiver_capability"
+		match.Metadata = map[string]string{
+			"rule_id": "manifest.sms_boot_receiver_declarations", "finding_kind": "inventory",
+			"title": "SMS and boot receiver declarations", "grant_status": "not_established",
+			"sms_receivers": strings.Join(sms, ", "), "boot_receivers": strings.Join(boot, ", "),
+			"sms_action": "android.provider.Telephony.SMS_RECEIVED", "boot_action": "android.intent.action.BOOT_COMPLETED",
+		}
+		match.Explanation = &finding.Explanation{Status: "observation", Summary: description,
+			Conditions: []string{"Declared android.permission.RECEIVE_SMS", "Declared android.permission.RECEIVE_BOOT_COMPLETED",
+				"SMS_RECEIVED receiver(s): " + strings.Join(sms, ", "), "BOOT_COMPLETED receiver(s): " + strings.Join(boot, ", ")},
+			Limitations: []string{"Static declarations do not establish runtime delivery, enabled state after installation, granted permissions, available handler code or malicious intent."},
+			NextChecks:  []string{"Inspect the declared receiver implementations and their calls for SMS parsing, forwarding or persistence behavior."}}
+		analysis.Matches = append(analysis.Matches, match)
+	}
+
+	// Namespace differences can describe an embedded library, a renamed app or
+	// shell code. Limit this observation to explicit system-like component names;
+	// ordinary third-party library components do not by themselves need a warning.
+	if manifest.Package == "" {
+		return
+	}
+	componentNames := make(map[string]bool)
+	for _, components := range [][]axml.Component{manifest.Activities, manifest.Services, manifest.Receivers, manifest.Providers} {
+		for _, component := range components {
+			name := component.Name
+			if strings.HasPrefix(name, manifest.Package+".") || (!strings.HasPrefix(name, "com.android.") && !strings.HasPrefix(name, "android.")) {
+				continue
+			}
+			componentNames[name] = true
+		}
+	}
+	if len(componentNames) == 0 {
+		return
+	}
+	names := make([]string, 0, len(componentNames))
+	for name := range componentNames {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	description := fmt.Sprintf("Application ID %s declares components with system-like class namespaces outside that ID: %s. Component class names and Android package identity are separate.", manifest.Package, strings.Join(names, ", "))
+	match := newMatch(types.CategoryNamespaceObservation, analysis.Path, bridgeComponentLine(supp, ctx, names[0]),
+		description, strings.Join(names, ", "), false)
+	match.Severity = types.SeverityInfo
+	match.Score = 0
+	match.EvidenceType = "manifest_component_namespace"
+	match.Metadata = map[string]string{"rule_id": "manifest.system_like_component_namespaces", "finding_kind": "inventory",
+		"title": "System-like component namespaces differ from application ID", "application_id": manifest.Package,
+		"component_names": strings.Join(names, ", ")}
+	match.Explanation = &finding.Explanation{Status: "observation", Summary: description,
+		Limitations: []string{"This naming difference does not establish impersonation, platform signing, a system UID, privileged installation or malicious intent."},
+		NextChecks:  []string{"Compare the app label, certificate and component implementations with the claimed application identity."}}
+	analysis.Matches = append(analysis.Matches, match)
+}
+
+func bridgeComponentLine(supp *manifestBridgeSupplements, ctx *FileDetectContext, name string) int {
+	if component := supp.componentByName(name); component != nil {
+		return bridgeLine(ctx, component.offset)
+	}
+	return 1
 }
 
 // bridgeDecodeManifest parses the manifest content through the same axml
@@ -131,8 +233,9 @@ type manifestBridgeComponent struct {
 }
 
 type manifestBridgeData struct {
-	scheme string
-	offset int
+	scheme        string
+	componentName string
+	offset        int
 }
 
 type manifestBridgeSupplements struct {
@@ -140,6 +243,7 @@ type manifestBridgeSupplements struct {
 	hasApplication    bool
 	components        []manifestBridgeComponent
 	data              []manifestBridgeData
+	permissionOffsets map[string]int
 }
 
 func isBridgeComponentTag(tag string) bool {
@@ -175,6 +279,19 @@ func bridgeCollectSupplements(content []byte) *manifestBridgeSupplements {
 		case xml.StartElement:
 			tag := el.Name.Local
 			switch {
+			case tag == "uses-permission" || tag == "uses-permission-sdk-23":
+				if name, ok := bridgeAttr(el.Attr, "name"); ok {
+					if s.permissionOffsets == nil {
+						s.permissionOffsets = make(map[string]int)
+					}
+					if _, exists := s.permissionOffsets[name]; !exists {
+						start := int(off)
+						if delta := bytes.IndexByte(content[start:], '<'); delta >= 0 {
+							start += delta
+						}
+						s.permissionOffsets[name] = start
+					}
+				}
 			case tag == "application":
 				if !s.hasApplication {
 					s.hasApplication = true
@@ -196,7 +313,11 @@ func bridgeCollectSupplements(content []byte) *manifestBridgeSupplements {
 				openComponents = append(openComponents, len(s.components)-1)
 			case tag == "data":
 				if scheme, ok := bridgeAttr(el.Attr, "scheme"); ok && scheme != "" {
-					s.data = append(s.data, manifestBridgeData{scheme: scheme, offset: int(off)})
+					owner := ""
+					if len(openComponents) > 0 {
+						owner = s.components[openComponents[len(openComponents)-1]].name
+					}
+					s.data = append(s.data, manifestBridgeData{scheme: scheme, componentName: owner, offset: int(off)})
 				}
 			}
 		case xml.EndElement:
@@ -251,7 +372,7 @@ func (s *manifestBridgeSupplements) applicationLine(ctx *FileDetectContext) int 
 // deep-link findings; falls back to the owning component's line.
 func (s *manifestBridgeSupplements) dataLine(ctx *FileDetectContext, scheme, componentName string) int {
 	for _, d := range s.data {
-		if strings.EqualFold(d.scheme, scheme) {
+		if d.componentName == componentName && d.scheme == scheme {
 			return bridgeLine(ctx, d.offset)
 		}
 	}
@@ -298,43 +419,42 @@ func (d *VulnManifestDetector) bridgeApplicationFlags(report *manifestaudit.Repo
 	}
 }
 
-// ── Privileged / sensitive declared permissions ──────────────────────────────
+// ── Privileged declared permissions ─────────────────────────────────────────
 
 var bridgePrivilegedPermissions = []string{
-	"android.permission.dump",
-	"android.permission.read_logs",
-	"android.permission.write_secure_settings",
-	"android.permission.mount_unmount_filesystems",
-	"android.permission.install_packages",
-}
-
-var bridgeSensitivePermissions = []string{
-	"android.permission.get_accounts",
-	"android.permission.read_contacts",
-	"android.permission.read_phone_state",
-	"android.permission.access_fine_location",
+	"android.permission.DUMP",
+	"android.permission.READ_LOGS",
+	"android.permission.WRITE_SECURE_SETTINGS",
+	"android.permission.MOUNT_UNMOUNT_FILESYSTEMS",
+	"android.permission.INSTALL_PACKAGES",
+	"android.permission.DELETE_PACKAGES",
+	"android.permission.SET_ACTIVITY_WATCHER",
+	"android.permission.REAL_GET_TASKS",
+	"android.permission.INTERACT_ACROSS_USERS",
+	"android.permission.INTERACT_ACROSS_USERS_FULL",
+	"android.permission.INTERNAL_SYSTEM_WINDOW",
+	"android.permission.ACCESS_SUPERUSER",
+	"android.permission.WRITE_DREAM_STATE",
 }
 
 func (d *VulnManifestDetector) bridgePermissionFlags(manifest *axml.Manifest, supp *manifestBridgeSupplements, ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	declared := make(map[string]struct{}, len(manifest.Permissions)+len(manifest.OptionalPerms))
 	for _, perm := range manifest.Permissions {
-		declared[strings.ToLower(perm)] = struct{}{}
+		declared[perm] = struct{}{}
 	}
 	for _, perm := range manifest.OptionalPerms {
-		declared[strings.ToLower(perm)] = struct{}{}
+		declared[perm] = struct{}{}
 	}
 	if len(declared) == 0 {
 		return
 	}
-	line := supp.applicationLine(ctx)
-
 	for _, pp := range bridgePrivilegedPermissions {
 		if _, ok := declared[pp]; !ok {
 			continue
 		}
 		m := newMatch(
 			types.CategoryPrivilegedPermission, analysis.Path,
-			line,
+			bridgePermissionLine(supp, ctx, pp),
 			fmt.Sprintf("Declares privileged/signature permission %q — not grantable to ordinary apps; unusual for a store build", pp),
 			pp,
 			false,
@@ -342,20 +462,16 @@ func (d *VulnManifestDetector) bridgePermissionFlags(manifest *axml.Manifest, su
 		m.Severity = types.SeverityLow
 		analysis.Matches = append(analysis.Matches, m)
 	}
-	for _, sp := range bridgeSensitivePermissions {
-		if _, ok := declared[sp]; !ok {
-			continue
-		}
-		m := newMatch(
-			types.CategoryPrivilegedPermission, analysis.Path,
-			line,
-			fmt.Sprintf("Requests sensitive/privacy permission %q", sp),
-			sp,
-			false,
-		)
-		m.Severity = types.SeverityLow
-		analysis.Matches = append(analysis.Matches, m)
+	// Runtime/dangerous permissions (e.g. READ_PHONE_STATE) are inventoried
+	// once by ManifestInfoDetector. They are not signature/privileged
+	// permissions and must not be duplicated at the <application> line.
+}
+
+func bridgePermissionLine(supp *manifestBridgeSupplements, ctx *FileDetectContext, permission string) int {
+	if offset, ok := supp.permissionOffsets[permission]; ok {
+		return bridgeLine(ctx, offset)
 	}
+	return 1
 }
 
 // ── Exported components ───────────────────────────────────────────────────────
@@ -380,72 +496,87 @@ func bridgeIsLauncherExempt(ec manifestaudit.ExportedComponent) bool {
 	return hasMain && hasLauncher
 }
 
+// bridgeProtectedBroadcastContext recognises common platform broadcasts. These
+// filters describe the intended lifecycle, not a proof that arbitrary apps can
+// deliver that broadcast or exercise a sensitive handler.
+func bridgeProtectedBroadcastContext(ec manifestaudit.ExportedComponent) bool {
+	if ec.Kind != manifestaudit.KindReceiver || len(ec.IntentActions) == 0 {
+		return false
+	}
+	for _, action := range ec.IntentActions {
+		switch action {
+		case "android.intent.action.BOOT_COMPLETED", "android.intent.action.LOCKED_BOOT_COMPLETED",
+			"android.provider.Telephony.SMS_RECEIVED", "android.provider.Telephony.SMS_DELIVER",
+			"android.provider.Telephony.WAP_PUSH_RECEIVED", "android.provider.Telephony.WAP_PUSH_DELIVER",
+			"android.intent.action.PACKAGE_ADDED", "android.intent.action.PACKAGE_REMOVED",
+			"android.intent.action.PACKAGE_REPLACED", "android.intent.action.MY_PACKAGE_REPLACED":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (d *VulnManifestDetector) bridgeExportedComponents(report *manifestaudit.Report, supp *manifestBridgeSupplements, ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	effectiveTarget := report.ApplicationPolicy.TargetSDK
-
+	seen := make(map[string]bool)
 	for _, ec := range report.ExportedComponents {
 		if !ec.ExportedEffective {
 			continue
 		}
-		if bridgeIsLauncherExempt(ec) {
+		key := string(ec.Kind) + "\x00" + ec.Name
+		if seen[key] {
 			continue
 		}
-		// Permission gate: android:permission from the structured model,
-		// plus provider readPermission/writePermission recovered by the
-		// supplement walk (the axml component model does not carry them).
+		seen[key] = true
+		launcher := bridgeIsLauncherExempt(ec)
 		comp := supp.componentByName(ec.Name)
-		if ec.Permission != "" || (comp != nil && (comp.hasReadPermission || comp.hasWritePermission)) {
-			continue
-		}
-
+		permissionGate := ec.Permission != "" || ec.ReadPermission != "" || ec.WritePermission != "" ||
+			(comp != nil && (comp.hasReadPermission || comp.hasWritePermission))
 		tagName := string(ec.Kind)
 		line := supp.componentLine(ctx, ec.Name)
 
-		switch {
-		case ec.ExportedDeclared != nil && *ec.ExportedDeclared:
-			analysis.Matches = append(analysis.Matches, newMatch(
-				types.CategoryExportedComponent, analysis.Path,
-				line,
-				fmt.Sprintf("<%s> %s exported=\"true\" without android:permission — reachable and invocable by any app (CWE-926)", tagName, ec.Name),
-				fmt.Sprintf("exported %s without permission", tagName),
-				ec.Kind == manifestaudit.KindProvider,
-			))
-
-		case ec.ExportedDeclared == nil && ec.HasIntentFilter:
-			if effectiveTarget >= 31 {
-				m := newMatch(
-					types.CategoryExportedComponent, analysis.Path,
-					line,
-					fmt.Sprintf("<%s> %s declares an intent-filter without android:exported — targetSdkVersion >= 31 rejects such manifests at install time; the export must be declared explicitly", tagName, ec.Name),
-					fmt.Sprintf("missing android:exported on %s (targetSdk %d)", tagName, effectiveTarget),
-					false,
-				)
-				m.Severity = types.SeverityMedium
-				m.Confidence = "high"
-				analysis.Matches = append(analysis.Matches, m)
-			} else {
-				analysis.Matches = append(analysis.Matches, newMatch(
-					types.CategoryExportedComponent, analysis.Path,
-					line,
-					fmt.Sprintf("<%s> %s has an intent-filter without android:exported — implicitly EXPORTED on targetSdk < 31: any app can invoke it (CWE-926)", tagName, ec.Name),
-					fmt.Sprintf("implicitly exported %s (intent-filter, no exported attribute)", tagName),
-					ec.Kind == manifestaudit.KindProvider,
-				))
-			}
-
-		case ec.Kind == manifestaudit.KindProvider && ec.ExportedDeclared == nil && !ec.HasIntentFilter:
-			// Provider default-export on targetSdk < 17: invisible to the
-			// retired byte scanner (which required an intent-filter for
-			// implicit exports) but correct Android semantics — manifestaudit
-			// is more precise here, so its answer wins.
-			analysis.Matches = append(analysis.Matches, newMatch(
-				types.CategoryExportedComponent, analysis.Path,
-				line,
-				fmt.Sprintf("<provider> %s omits android:exported on targetSdkVersion < 17 — implicitly EXPORTED by platform default: any app can query it (CWE-926)", ec.Name),
-				"implicitly exported provider (platform default, targetSdk < 17)",
-				true,
-			))
+		if ec.Kind != manifestaudit.KindProvider && ec.ExportedDeclared == nil && ec.HasIntentFilter && effectiveTarget >= 31 {
+			m := newMatch(types.CategoryExportedComponent, analysis.Path, line,
+				fmt.Sprintf("<%s> %s declares an intent-filter without android:exported — targetSdkVersion >= 31 rejects such manifests at install time; the export must be declared explicitly", tagName, ec.Name),
+				fmt.Sprintf("missing android:exported on %s (targetSdk %d)", tagName, effectiveTarget), false)
+			m.Severity, m.Confidence = types.SeverityMedium, "high"
+			m.Metadata["finding_kind"] = "hardening"
+			analysis.Matches = append(analysis.Matches, m)
+			continue
 		}
+
+		basis := "explicit android:exported=true"
+		if ec.ExportedDeclared == nil {
+			basis = "implicit export through an intent filter"
+			if ec.Kind == manifestaudit.KindProvider && !ec.HasIntentFilter {
+				basis = "provider platform default on targetSdk < 17"
+			}
+		}
+		summary := fmt.Sprintf("<%s> %s: %s", tagName, ec.Name, basis)
+		category := types.CategoryExportedComponent
+		if launcher {
+			category = types.CategoryManifestInfo
+			summary += "; MAIN/LAUNCHER entry point"
+		}
+		if permissionGate {
+			category = types.CategoryManifestInfo
+			summary += "; manifest permission gate declared"
+		}
+		if bridgeProtectedBroadcastContext(ec) {
+			summary += "; platform broadcast filter (sender and delivery restrictions apply)"
+		}
+		m := newMatch(category, analysis.Path, line, summary, ec.Name, false)
+		m.Score, m.Severity, m.Confidence = 0, types.SeverityInfo, "high"
+		m.Metadata["title"] = "Exported component declaration"
+		m.Metadata["finding_kind"] = "inventory"
+		m.Metadata["component_kind"], m.Metadata["component_name"] = tagName, ec.Name
+		m.Metadata["export_basis"] = basis
+		m.EvidenceType = "manifest_component"
+		m.Explanation = &finding.Explanation{Status: "observation", Summary: summary,
+			Limitations: []string{"Export alone does not establish a vulnerable handler. Caller permissions, protected broadcasts, platform restrictions and validation inside the component affect reachability and impact."},
+			NextChecks:  []string{"Review reachable handlers and caller-controlled input before concluding exploitability or malicious behavior."}}
+		analysis.Matches = append(analysis.Matches, m)
 	}
 }
 
@@ -514,9 +645,11 @@ func (d *VulnManifestDetector) bridgeStrandHogg(report *manifestaudit.Report, su
 // them on domain ownership (audit B8).
 
 // Standard Android intent schemes are designed for sharing and are not app-specific deep links.
+// "package" additionally never carries a host by spec: it is the selector of
+// the system PACKAGE_ADDED/REMOVED broadcasts on <receiver> filters.
 func isCommonIntentScheme(scheme string) bool {
 	switch strings.ToLower(scheme) {
-	case "", "http", "https", "content", "file", "mailto", "tel", "sms", "smsto", "mms", "mmsto", "geo":
+	case "", "http", "https", "content", "file", "mailto", "tel", "sms", "smsto", "mms", "mmsto", "geo", "package":
 		return true
 	}
 	return false
@@ -525,6 +658,14 @@ func isCommonIntentScheme(scheme string) bool {
 func (d *VulnManifestDetector) bridgeHostlessDeepLinks(report *manifestaudit.Report, supp *manifestBridgeSupplements, ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	seen := make(map[string]bool, 4)
 	for _, ec := range report.ExportedComponents {
+		// Hijackable deep links are user-openable entry points: the rule
+		// describes an attacker-registered scheme stealing a browsing click,
+		// which is an <activity> concern. A receiver or service that matches
+		// a custom scheme is reachable by any app anyway (it is exported),
+		// so "interception" adds no new capability there.
+		if ec.Kind != manifestaudit.KindActivity {
+			continue
+		}
 		for _, dl := range ec.DeepLinks {
 			if isCommonIntentScheme(dl.Scheme) {
 				continue

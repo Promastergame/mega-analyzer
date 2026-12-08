@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"mega-analyzer/pkg/internal/evidencegraph"
-	"mega-analyzer/pkg/internal/types"
 )
 
 // handleEvidence serves /api/evidence/.
@@ -24,29 +23,42 @@ func (s *Server) handleEvidence(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(job.outDir, "analysis.json"))
+	graph, err := job.evidenceGraph()
 	if err != nil {
 		http.Error(w, "result not available", http.StatusNotFound)
-		return
-	}
-	var result types.AnalysisResult
-	if err := json.Unmarshal(data, &result); err != nil {
-		http.Error(w, "invalid result", http.StatusInternalServerError)
 		return
 	}
 	nodeID := strings.TrimSpace(r.URL.Query().Get("node"))
 	filePath := strings.TrimSpace(r.URL.Query().Get("file"))
 	w.Header().Set("Content-Type", "application/json")
 	if nodeID == "" && filePath == "" {
-		json.NewEncoder(w).Encode(result.EvidenceGraph)
+		json.NewEncoder(w).Encode(graph)
 		return
 	}
-	chain, err := evidencegraph.Query(result.EvidenceGraph, nodeID, filePath)
+	chain, err := evidencegraph.Query(graph, nodeID, filePath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
 	json.NewEncoder(w).Encode(chain)
+}
+
+// serveReportFile streams a generated report from disk. The handlers used to
+// read the whole file per request (hundreds of MB for a full analysis.json);
+// an *os.File is an io.ReadSeeker, so ServeContent answers ranges and
+// conditional requests without buffering. Headers the caller set first stay.
+func serveReportFile(w http.ResponseWriter, r *http.Request, path, name string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	http.ServeContent(w, r, name, info.ModTime(), file)
+	return true
 }
 
 // handleResult serves /api/result/.
@@ -66,13 +78,11 @@ func (s *Server) handleResult(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "still running", http.StatusAccepted)
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(job.outDir, "analysis.json"))
-	if err != nil {
-		http.Error(w, "result not available", http.StatusNotFound)
-		return
-	}
+	path := filepath.Join(job.outDir, "analysis.json")
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(data)
+	if !serveReportFile(w, r, path, "analysis.json") {
+		http.Error(w, "result not available", http.StatusNotFound)
+	}
 }
 
 // handleReport serves /api/report/.
@@ -83,11 +93,6 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	jobsMu.Unlock()
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	data, err := os.ReadFile(filepath.Join(job.outDir, "REPORT.html"))
-	if err != nil {
-		http.Error(w, "report not available", http.StatusNotFound)
 		return
 	}
 	// ?dl=1 → download; default → open inline in browser
@@ -101,5 +106,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Content-Disposition", `inline`)
 	}
-	w.Write(data)
+	if !serveReportFile(w, r, filepath.Join(job.outDir, "REPORT.html"), "REPORT.html") {
+		http.Error(w, "report not available", http.StatusNotFound)
+	}
 }

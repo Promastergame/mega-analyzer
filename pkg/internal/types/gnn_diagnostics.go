@@ -21,6 +21,7 @@ type GNNDiagnostics struct {
 	AcceptedFindings          int                   `json:"accepted_findings"`
 	UncertainPredictions      int                   `json:"uncertain_predictions"`
 	LibrarySuppressed         int                   `json:"library_suppressed"`
+	LibraryMethodsSkipped     int                   `json:"library_methods_skipped,omitempty"`
 	UncorroboratedPredictions int                   `json:"uncorroborated_predictions"`
 	Cancelled                 bool                  `json:"cancelled"`
 	DiagnosticsOmitted        int                   `json:"diagnostics_omitted"`

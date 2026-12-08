@@ -458,6 +458,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "omnisec-script"
+version = "0.1.0"
+dependencies = [
+ "omnisec-crypto",
+ "omnisec-json",
+]
+
+[[package]]
 name = "omnisec-smt"
 version = "0.1.0"
 dependencies = [

@@ -240,7 +240,7 @@ var PAGE_I18N={
   mBundleD:{en:"Play Store, SBOM, certs, perms, NIAP",ru:"Play Store, SBOM, сертификаты, права, NIAP"},
   mobsfT:{en:"MobSF Suite",ru:"Набор MobSF"},
   mAll:{en:"Enable All MobSF",ru:"Включить весь MobSF"},
-  mAllD:{en:"Turns on the 5 modules below",ru:"Включает 5 модулей ниже"},
+  mAllD:{en:"SAST + trackers + NSC + manifest audit + APKiD (on by default)",ru:"SAST + трекеры + NSC + аудит манифеста + APKiD (включено по умолчанию)"},
   mSast:{en:"SAST Rules",ru:"SAST-правила"},
   mSastD:{en:"CWE / OWASP / MASVS findings",ru:"Находки CWE / OWASP / MASVS"},
   mTrack:{en:"Trackers",ru:"Трекеры"},
@@ -618,7 +618,7 @@ function dep(parent,kids){
     var c=document.querySelector("input.fg[data-f='"+fk+"']");if(!c)return;
     var row=c.closest(".tr");
     if(p.checked){c.checked=true;c.disabled=true;if(row)row.classList.add("implied");}
-    else{c.disabled=false;if(row)row.classList.remove("implied");}
+    else{c.checked=false;c.disabled=false;if(row)row.classList.remove("implied");}
   });
 }
 function applyDeps(){
@@ -642,6 +642,12 @@ function bldFlags(){
     var budget=document.getElementById("bundleBudget");if(budget)f.push("-bundle-budget",budget.value);
     var pc=document.querySelector(".pcard.on");if(pc)f.push("-profile",pc.dataset.v);
     document.querySelectorAll("input.fg:checked").forEach(function(el){if(!el.disabled)f.push(el.dataset.f);});
+    // Default-on switches need an explicit disable: an unchecked box sends no
+    // flag, and the analyzer CLI enables these modules by default.
+    ["-mobsf-all"].forEach(function(flagName){
+      var el=document.querySelector("input.fg[data-f='"+flagName+"']");
+      if(el&&!el.checked&&!el.disabled)f.push(flagName+"=false");
+    });
   }
   if(curMode==="full"||curMode==="machine-code"||curMode==="firmware"){
     var sg=document.querySelector(".sbtn.on");if(sg&&sg.dataset.v)f.push("-report",sg.dataset.v);
@@ -2937,7 +2943,8 @@ function syncWorkspaceUI(){
     panel.addEventListener("toggle",function(){if(panel.open)requestAnimationFrame(moveSeg);});
   });
   document.addEventListener("input",syncWorkspaceUI);
-  document.addEventListener("change",syncWorkspaceUI);
+  document.addEventListener("change",function(ev){applyDeps();syncWorkspaceUI();});
+  applyDeps();
   ["dz","dz2"].forEach(function(id){
     document.getElementById(id).addEventListener("keydown",function(ev){
       if(ev.target===this&&(ev.key==="Enter"||ev.key===" ")){ev.preventDefault();this.click();}

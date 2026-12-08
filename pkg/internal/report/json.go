@@ -20,14 +20,33 @@ import (
 // available RAM when pretty-printed. We now stream field-by-field to keep the
 // peak memory low.
 type JSONReporter struct {
-	result    *types.AnalysisResult
-	artifacts *ArtifactsView
-	compact   bool
+	result                  *types.AnalysisResult
+	artifacts               *ArtifactsView
+	bodies                  JSONBodies
+	intelligence            *StaticIntelligenceView
+	intelligenceExportsDone bool
 }
 
 func NewJSONReporter(result *types.AnalysisResult) *JSONReporter {
 	return &JSONReporter{result: result}
 }
+
+// JSONBodies selects how much of the parsed classes the files section carries.
+// On packed apps the decompiled classes are most of the file: measured 128 of
+// 153 MB on the 2026-11-03 corpus run and ~350 MB on a 180k-method sample.
+type JSONBodies string
+
+const (
+	// JSONBodiesCompact drops the parsed class of every file. Findings,
+	// matches, evidence and coverage stay complete: they are the triage
+	// payload. Sources remain in the HTML report and the original binary.
+	JSONBodiesCompact JSONBodies = "compact"
+	// JSONBodiesApp keeps application classes in full and reduces library
+	// classes to signatures (see methodSignatures).
+	JSONBodiesApp JSONBodies = "app"
+	// JSONBodiesFull is the complete dump, including decompiled library code.
+	JSONBodiesFull JSONBodies = "full"
+)
 
 // WithArtifacts attaches an opt-in artifacts view that will be serialised
 // into the JSON output. nil disables the additional section.
@@ -36,20 +55,59 @@ func (r *JSONReporter) WithArtifacts(view *ArtifactsView) *JSONReporter {
 	return r
 }
 
-// WithCompact drops smali method bodies from the files section. A paranoid
-// APK scan embeds the decompiled sources verbatim (measured 128 of 153 MB on
-// the 2026-11-03 corpus run), which makes analysis.json unusable for daily
-// review. Findings, matches, evidence and coverage stay complete: they are
-// the triage payload. Sources remain in the HTML report and the original
-// binary. Bodies are dropped at write time via a shallow copy, so the shared
-// result stays intact for every other consumer.
+// WithCompact drops smali method bodies from the files section: true selects
+// JSONBodiesCompact, false restores JSONBodiesFull.
 func (r *JSONReporter) WithCompact(compact bool) *JSONReporter {
-	r.compact = compact
+	r.bodies = JSONBodiesFull
+	if compact {
+		r.bodies = JSONBodiesCompact
+	}
+	return r
+}
+
+// WithBodies selects the class detail of the files section. Bodies are
+// dropped at write time via a shallow copy, so the shared result stays intact
+// for every other consumer.
+func (r *JSONReporter) WithBodies(mode JSONBodies) *JSONReporter {
+	r.bodies = mode
+	return r
+}
+
+// methodSignatures copies the methods without anything derived from their
+// body. The method list and its order are kept, so per-method findings stay
+// addressable in the export.
+func methodSignatures(methods []types.SmaliMethod) []types.SmaliMethod {
+	signatures := make([]types.SmaliMethod, len(methods))
+	for i, m := range methods {
+		m.Body, m.Instructions = nil, nil
+		m.Invokes, m.Conditions = nil, nil
+		m.StringConsts, m.FieldAccesses = nil, nil
+		m.Labels, m.Returns, m.Switches, m.TryCatches = nil, nil, nil, nil
+		signatures[i] = m
+	}
+	return signatures
+}
+
+// WithIntelligenceView shares the static intelligence result with sibling
+// exporters. It also marks the report set's sidecars as already written.
+func (r *JSONReporter) WithIntelligenceView(view *StaticIntelligenceView) *JSONReporter {
+	r.intelligence = view
+	r.intelligenceExportsDone = true
 	return r
 }
 
 func (r *JSONReporter) Generate(outputDir string) error {
-	return writeReportFile(outputDir, "analysis.json", r.GenerateStream)
+	if err := writeReportFile(outputDir, "analysis.json", r.GenerateStream); err != nil {
+		return err
+	}
+	if r.result != nil && !r.intelligenceExportsDone {
+		if r.intelligence != nil {
+			return WriteIntelligenceExports(r.result, outputDir, r.intelligence)
+		}
+		_, err := generateIntelligenceExports(r.result, outputDir)
+		return err
+	}
+	return nil
 }
 
 func (r *JSONReporter) GenerateStream(dst io.Writer) error {
@@ -61,6 +119,14 @@ func (r *JSONReporter) GenerateStream(dst io.Writer) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
+
+	// encTight writes compact JSON for the two bulk sections (files,
+	// call_graph). Pretty-printing re-indents every FileAnalysis through
+	// encoding/json's appendIndent, which allocates a second full-size buffer
+	// per file — measured ~5 GB of churn on a 16k-class APK. The output stays
+	// valid JSON; only the whitespace inside those entries changes.
+	encTight := json.NewEncoder(w)
+	encTight.SetEscapeHTML(false)
 
 	written := make(map[string]bool)
 	writeField := func(first *bool, name string, writeValue func() error) error {
@@ -174,15 +240,22 @@ func (r *JSONReporter) GenerateStream(dst io.Writer) error {
 				if _, err := w.WriteString(":"); err != nil {
 					return err
 				}
-				if r.compact {
-					entry := *r.result.Files[k]
+				file := r.result.Files[k]
+				switch {
+				case r.bodies == JSONBodiesCompact:
+					entry := *file
 					entry.SmaliClass = nil
-					if err := enc.Encode(&entry); err != nil {
-						return err
-					}
-					continue
+					err = encTight.Encode(&entry)
+				case r.bodies == JSONBodiesApp && file.SmaliClass != nil && !file.IsAppCode:
+					entry := *file
+					signatures := *file.SmaliClass
+					signatures.Methods = methodSignatures(file.SmaliClass.Methods)
+					entry.SmaliClass = &signatures
+					err = encTight.Encode(&entry)
+				default:
+					err = encTight.Encode(file)
 				}
-				if err := enc.Encode(r.result.Files[k]); err != nil {
+				if err != nil {
 					return err
 				}
 			}
@@ -231,7 +304,7 @@ func (r *JSONReporter) GenerateStream(dst io.Writer) error {
 				if _, err := w.WriteString(":"); err != nil {
 					return err
 				}
-				if err := enc.Encode(r.result.CallGraph.Nodes[k]); err != nil {
+				if err := encTight.Encode(r.result.CallGraph.Nodes[k]); err != nil {
 					return err
 				}
 			}

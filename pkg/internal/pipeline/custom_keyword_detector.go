@@ -27,6 +27,7 @@ type keywordEntry struct {
 	Regex       *regexp.Regexp // compiled for regex mode
 	Severity    types.Severity // optional severity override
 	HasSeverity bool
+	Builtin     bool // exact shipped defaults, never a user-supplied list
 }
 
 type keywordMode int
@@ -77,6 +78,7 @@ type CustomKeywordDetector struct {
 	minLength     int
 	contextRadius int
 	loader        KeywordLoader
+	shippedLoader bool
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -134,6 +136,7 @@ func NewCustomKeywordDetector() *CustomKeywordDetector {
 		maxPerKeyword: 5,
 		minLength:     3,
 		contextRadius: 40,
+		shippedLoader: true,
 		loader: &FileKeywordLoader{
 			Paths:    defaultSearchPaths,
 			Embedded: configs.CustomKeywords(),
@@ -362,6 +365,7 @@ func (d *CustomKeywordDetector) detectWithAC(
 			false,
 		)
 		m.Text = snippet
+		markKeywordSource(&m, *kw)
 		if kw.Suspicious {
 			m.Metadata["suspicious"] = "true"
 		}
@@ -434,6 +438,7 @@ func (d *CustomKeywordDetector) detectRegex(
 					false,
 				)
 				m.Text = snippet
+				markKeywordSource(&m, *kw)
 				if kw.Suspicious {
 					m.Metadata["suspicious"] = "true"
 				}
@@ -533,6 +538,22 @@ func (d *CustomKeywordDetector) loadKeywords() {
 		return
 	}
 	d.keywords = parseKeywordData(data, d.minLength)
+	if d.shippedLoader && bytes.Equal(bytes.TrimSpace(data), bytes.TrimSpace(configs.CustomKeywords())) {
+		for i := range d.keywords {
+			d.keywords[i].Builtin = true
+		}
+	}
+}
+
+func markKeywordSource(match *types.Match, keyword keywordEntry) {
+	if !keyword.Builtin {
+		return
+	}
+	if match.Metadata == nil {
+		match.Metadata = make(map[string]string)
+	}
+	match.Metadata["keyword_source"] = "builtin_default"
+	match.Metadata["keyword_tag"] = keyword.Tag
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -1,6 +1,9 @@
 package apkloader
 
-import "mega-analyzer/pkg/internal/peinspect"
+import (
+	"mega-analyzer/pkg/internal/peinspect"
+	"mega-analyzer/pkg/internal/types"
+)
 
 // DeobfuscationResult matches the JSON returned by Rust.
 type DeobfuscationResult struct {
@@ -26,22 +29,24 @@ type DeobfuscationResult struct {
 // point, TLS, overlay, signature, CLI metadata); they are omitempty so the
 // Rust JSON contract is unaffected when the Go fallback produced them.
 type NativeScanReport struct {
-	TargetFormat   string                `json:"target_format"`
-	TargetArch     string                `json:"target_arch"`
-	TargetSize     int                   `json:"target_size"`
-	Hardening      HardeningReport       `json:"hardening"`
-	Findings       []NativeFinding       `json:"findings"`
-	Score          uint32                `json:"score"`
-	Verdict        string                `json:"verdict"`
-	ScannerVersion string                `json:"scanner_version"`
-	PE             *peinspect.Metadata   `json:"pe,omitempty"`
-	DotNet         *peinspect.DotNetInfo `json:"dotnet,omitempty"`
+	TargetFormat   string                    `json:"target_format"`
+	TargetArch     string                    `json:"target_arch"`
+	TargetSize     int                       `json:"target_size"`
+	Hardening      HardeningReport           `json:"hardening"`
+	Findings       []NativeFinding           `json:"findings"`
+	Score          uint32                    `json:"score"`
+	Verdict        string                    `json:"verdict"`
+	ScannerVersion string                    `json:"scanner_version"`
+	PE             *peinspect.Metadata       `json:"pe,omitempty"`
+	DotNet         *peinspect.DotNetInfo     `json:"dotnet,omitempty"`
+	CodeAnalysis   *types.NativeCodeAnalysis `json:"code_analysis,omitempty"`
 }
 
 type HardeningReport struct {
 	NX            *bool   `json:"nx"`
 	PIE           *bool   `json:"pie"`
 	Relro         string  `json:"relro"`
+	BindNow       *bool   `json:"bind_now,omitempty"`
 	StackCanary   *bool   `json:"stack_canary"`
 	FortifySource *bool   `json:"fortify_source"`
 	Stripped      *bool   `json:"stripped"`
@@ -51,19 +56,20 @@ type HardeningReport struct {
 }
 
 type NativeFinding struct {
-	ID          string   `json:"id"`
-	Category    string   `json:"category"`
-	Assessment  string   `json:"assessment,omitempty"` // hardening | capability | behavior | inventory
-	Severity    string   `json:"severity"`
-	Confidence  string   `json:"confidence"`
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	Evidence    string   `json:"evidence"`
-	CWE         *string  `json:"cwe,omitempty"`
-	Remediation *string  `json:"remediation,omitempty"`
-	FileOffset  *uint64  `json:"file_offset,omitempty"`
-	Payload     *string  `json:"ml_apli_ex_payload,omitempty"`
-	Stages      []string `json:"stages,omitempty"`
+	ContextReferences []NativeContextReference `json:"context_references,omitempty"`
+	ID                string                   `json:"id"`
+	Category          string                   `json:"category"`
+	Assessment        string                   `json:"assessment,omitempty"` // hardening | capability | behavior | inventory
+	Severity          string                   `json:"severity"`
+	Confidence        string                   `json:"confidence"`
+	Title             string                   `json:"title"`
+	Description       string                   `json:"description"`
+	Evidence          string                   `json:"evidence"`
+	CWE               *string                  `json:"cwe,omitempty"`
+	Remediation       *string                  `json:"remediation,omitempty"`
+	FileOffset        *uint64                  `json:"file_offset,omitempty"`
+	Payload           *string                  `json:"ml_apli_ex_payload,omitempty"`
+	Stages            []string                 `json:"stages,omitempty"`
 }
 
 // Block and instruction types for the FFI bridge

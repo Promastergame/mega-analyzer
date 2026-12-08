@@ -8,9 +8,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"mega-analyzer/pkg/internal/apkid"
 )
 
-const mobSFCacheSchema = "mobsf-results-v2"
+// mobSFCacheSchema bumps when the cached module reports' shape changes
+// (v11: complete default-SMS role audit and artifact-only target identity).
+const mobSFCacheSchema = "mobsf-results-v12"
 
 type mobSFCache struct {
 	dir string
@@ -39,7 +43,10 @@ func newMobSFCache(outputDir, originalAPKPath, target string) *mobSFCache {
 	if err != nil {
 		return nil
 	}
-	keyMaterial := append([]byte(mobSFCacheSchema+":"), digest[:]...)
+	// Rule changes must invalidate cached module reports: key on the rule
+	// database version alongside the input digest, or an apkid rule update
+	// keeps serving the previous binary's verdicts.
+	keyMaterial := append([]byte(mobSFCacheSchema+":"+apkid.RulesVersion+":"), digest[:]...)
 	key := sha256.Sum256(keyMaterial)
 	return &mobSFCache{dir: filepath.Join(outputDir, ".cache", "mobsf", hex.EncodeToString(key[:]))}
 }

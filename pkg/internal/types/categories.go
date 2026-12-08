@@ -43,6 +43,9 @@ const (
 	GroupNetwork      = "Network"
 	GroupPiracy       = "Piracy"
 	GroupTechnical    = "Technical"
+	GroupDevice       = "Device & App Inventory"
+	GroupCodeLoading  = "Runtime Code Loading"
+	GroupManifest     = "Manifest"
 	GroupResources    = "Resources"
 	GroupOther        = "Other"
 )
@@ -70,6 +73,9 @@ var AllGroups = []GroupInfo{
 	{Name: GroupConfig, Icon: "☁️", Description: "Remote config & feature flags", SortOrder: 10},
 	{Name: GroupObfuscation, Icon: "🔤", Description: "Code obfuscation & encryption", SortOrder: 11},
 	{Name: GroupNetwork, Icon: "🌐", Description: "Network calls & API keys", SortOrder: 12},
+	{Name: GroupDevice, Icon: "📱", Description: "Device identifiers and installed-package API observations", SortOrder: 12},
+	{Name: GroupCodeLoading, Icon: "⚡", Description: "Runtime code-loading API observations", SortOrder: 12},
+	{Name: GroupManifest, Icon: "🧾", Description: "Manifest metadata and declared capabilities", SortOrder: 13},
 	{Name: GroupTechnical, Icon: "🧩", Description: "Technical components", SortOrder: 13},
 	{Name: GroupResources, Icon: "🗂️", Description: "Application resources", SortOrder: 14},
 	{Name: GroupThreatRules, Icon: "⚠️", Description: "Rule-based threat detections", SortOrder: 15},
@@ -171,10 +177,11 @@ const (
 	CategoryAntiXposed    Category = "ANTI_XPOSED"
 
 	// ── Threat Rules ─────────────────────────────────────────────────────────
-	CategoryPermissionRule          Category = "PERMISSION_RULE"
-	CategoryMalwareCombo            Category = "MALWARE_COMBO"
-	CategoryBankingThreat           Category = "BANKING_THREAT"
-	CategoryAccessibilityCapability Category = "ACCESSIBILITY_CAPABILITY"
+	CategoryPermissionRule           Category = "PERMISSION_RULE"
+	CategoryMalwareCombo             Category = "MALWARE_COMBO"
+	CategoryBankingThreat            Category = "BANKING_THREAT"
+	CategoryAccessibilityCapability  Category = "ACCESSIBILITY_CAPABILITY"
+	CategoryNotificationInterception Category = "NOTIFICATION_INTERCEPTION"
 
 	// ── Obfuscation ──────────────────────────────────────────────────────────
 	CategoryObfuscatedString Category = "OBFUSCATED_STRING"
@@ -194,10 +201,12 @@ const (
 	CategoryDataFlow        Category = "DATAFLOW"
 	CategoryHardcodedIP     Category = "HARDCODED_IP"
 	CategorySuspiciousURL   Category = "SUSPICIOUS_URL"
+	CategoryEmailAddress    Category = "EMAIL_ADDRESS"
 
 	// ── Manifest & Custom ────────────────────────────────────────────────────
 	CategoryManifestInfo       Category = "MANIFEST_INFO"
 	CategoryManifestPermission Category = "MANIFEST_PERMISSION"
+	CategoryManifestCapability Category = "manifest_capability"
 	CategoryCustomKeyword      Category = "CUSTOM_KEYWORD"
 
 	// ── Piracy & Cracking ────────────────────────────────────────────────────
@@ -227,31 +236,37 @@ const (
 	CategoryRootBypass    Category = "root_bypass"
 
 	// ── Vulnerability classes — new detectors (plan §3) ──────────────────────
-	CategoryWeakCrypto            Category = "weak_crypto"
-	CategoryHardcodedSecret       Category = "hardcoded_secret"
-	CategoryCleartextTraffic      Category = "cleartext_traffic"
-	CategoryInsecureTLS           Category = "insecure_tls"
-	CategoryExportedComponent     Category = "exported_component"
-	CategoryPendingIntentVuln     Category = "pending_intent_vuln"
-	CategoryPendingIntentReview   Category = "pending_intent_review"
-	CategoryNamespaceObservation  Category = "namespace_observation"
-	CategoryVocabularyObservation Category = "vocabulary_observation"
-	CategoryDeepLinkVuln          Category = "deep_link_vuln"
-	CategoryJanusVuln             Category = "janus_vuln"
-	CategoryStrandHogg            Category = "strand_hogg"
-	CategoryZipSlip               Category = "zip_slip"
-	CategoryDlopenObfuscation     Category = "dlopen_obfuscation"
-	CategoryInsecureBackup        Category = "insecure_backup"
-	CategoryPrivilegedPermission  Category = "privileged_permission"
-	CategoryWebViewFileAccess     Category = "webview_file_access"
-	CategoryWebViewJSBridge       Category = "webview_js_bridge"
-	CategoryResourceIntegrity     Category = "resource_integrity"
-	CategoryStagingEndpoint       Category = "staging_endpoint"
-	CategoryIl2cppMetadata        Category = "il2cpp_metadata"
-	CategoryWeakSaveIntegrity     Category = "weak_save_integrity"
-	CategoryDataPlaintextId       Category = "data_plaintext_id"
-	CategoryModMenuInjection      Category = "mod_menu_injection"
-	CategoryInsecureStorage       Category = "insecure_storage"
+	CategoryWeakCrypto                  Category = "weak_crypto"
+	CategoryDigestObservation           Category = "digest_observation"
+	CategoryCryptoObservation           Category = "crypto_observation"
+	CategoryDeviceIdentifierObservation Category = "device_identifier_observation"
+	CategoryInstalledAppsObservation    Category = "installed_apps_observation"
+	CategoryForegroundAppObservation    Category = "foreground_app_observation"
+	CategoryShortNameObservation        Category = "short_name_observation"
+	CategoryHardcodedSecret             Category = "hardcoded_secret"
+	CategoryCleartextTraffic            Category = "cleartext_traffic"
+	CategoryInsecureTLS                 Category = "insecure_tls"
+	CategoryExportedComponent           Category = "exported_component"
+	CategoryPendingIntentVuln           Category = "pending_intent_vuln"
+	CategoryPendingIntentReview         Category = "pending_intent_review"
+	CategoryNamespaceObservation        Category = "namespace_observation"
+	CategoryVocabularyObservation       Category = "vocabulary_observation"
+	CategoryDeepLinkVuln                Category = "deep_link_vuln"
+	CategoryJanusVuln                   Category = "janus_vuln"
+	CategoryStrandHogg                  Category = "strand_hogg"
+	CategoryZipSlip                     Category = "zip_slip"
+	CategoryDlopenObfuscation           Category = "dlopen_obfuscation"
+	CategoryInsecureBackup              Category = "insecure_backup"
+	CategoryPrivilegedPermission        Category = "privileged_permission"
+	CategoryWebViewFileAccess           Category = "webview_file_access"
+	CategoryWebViewJSBridge             Category = "webview_js_bridge"
+	CategoryResourceIntegrity           Category = "resource_integrity"
+	CategoryStagingEndpoint             Category = "staging_endpoint"
+	CategoryIl2cppMetadata              Category = "il2cpp_metadata"
+	CategoryWeakSaveIntegrity           Category = "weak_save_integrity"
+	CategoryDataPlaintextId             Category = "data_plaintext_id"
+	CategoryModMenuInjection            Category = "mod_menu_injection"
+	CategoryInsecureStorage             Category = "insecure_storage"
 
 	// ── Low-noise informational categories ───────────────────────────────────
 	// MediaAnomaly: a resource file (image/audio) shows a single weak forensic
@@ -367,31 +382,38 @@ var categoryRegistry = map[Category]ci{
 	CategoryFlurry:            {"Flurry", "Yahoo Flurry Analytics", GroupAnalytics, "❄️", "gray", 3, false},
 
 	// VULNERABILITY — new detector classes (plan §3)
-	CategoryWeakCrypto:            {"Weak Crypto", "Weak or insecure cryptographic algorithm/config (ECB, static IV, MD5 for hashing passwords)", GroupSecurity, "🔓", "orange", 8, true},
-	CategoryHardcodedSecret:       {"Hardcoded Secret", "API key, private key, or credential hardcoded in the APK", GroupSecurity, "🗝️", "red", 9, true},
-	CategoryCleartextTraffic:      {"Cleartext Traffic", "HTTP (non-TLS) endpoint or usesCleartextTraffic=true", GroupNetwork, "🌐", "orange", 7, true},
-	CategoryInsecureTLS:           {"Insecure TLS", "TrustManager/HostnameVerifier that accepts all certificates", GroupSecurity, "🔓", "red", 9, true},
-	CategoryExportedComponent:     {"Exported Component", "Activity/Service/Provider exported without android:permission", GroupSecurity, "📤", "orange", 8, true},
-	CategoryPendingIntentVuln:     {"Mutable PendingIntent surface", "Resolved mutable flags; risk depends on intent fields and who receives the token", GroupSecurity, "📬", "orange", 7, false},
-	CategoryPendingIntentReview:   {"PendingIntent flags unresolved", "Flags could not be resolved; manual review, no confirmed mutability or vulnerability", GroupTechnical, "📬", "gray", 3, false},
-	CategoryNamespaceObservation:  {"System-like internal namespace", "Internal class naming resembles system components; application identity and privileges are separate", GroupTechnical, "📦", "gray", 3, false},
-	CategoryVocabularyObservation: {"Unresolved vocabulary", "A word or resource name whose behavioral role is not established", GroupTechnical, "📝", "gray", 2, false},
-	CategoryDeepLinkVuln:          {"Deep Link Hijack", "Unvalidated deep-link / implicit intent that could be hijacked", GroupSecurity, "🔗", "orange", 7, true},
-	CategoryJanusVuln:             {"Janus Vuln", "APK likely signed with v1-only scheme (Janus bypass risk)", GroupSecurity, "⚠️", "red", 8, true},
-	CategoryStrandHogg:            {"StrandHogg", "taskAffinity + allowTaskReparenting pattern (task-hijacking risk)", GroupSecurity, "🪝", "orange", 8, true},
-	CategoryInsecureBackup:        {"Insecure Backup", "android:allowBackup=true — private app data extractable via adb backup (CWE-312/530)", GroupSecurity, "🔒", "yellow", 5, false},
-	CategoryPrivilegedPermission:  {"Privileged Permission", "Declares a signature/privileged permission (e.g. DUMP) not grantable to normal apps", GroupSecurity, "🔑", "yellow", 4, false},
-	CategoryWebViewFileAccess:     {"WebView File Access", "WebView lets file:// pages read local files / any origin (CWE-200)", GroupSecurity, "🗂", "orange", 8, false},
-	CategoryWebViewJSBridge:       {"WebView JS Bridge", "addJavascriptInterface exposes a native bridge to loaded pages", GroupSecurity, "🌉", "orange", 7, false},
-	CategoryResourceIntegrity:     {"Resource Integrity", "Security-sensitive trust material shipped as a modifiable resource (repackaging enables MITM)", GroupSecurity, "🛡", "orange", 7, false},
-	CategoryStagingEndpoint:       {"Staging Endpoint", "Non-production (staging/pre-prod/UAT) endpoint shipped in a release build (CWE-200 info exposure / widened attack surface)", GroupNetwork, "🧪", "yellow", 6, false},
-	CategoryIl2cppMetadata:        {"Unencrypted IL2CPP Metadata", "IL2CPP global-metadata.dat shipped in cleartext (type/method/field names + string literals), enabling trivial reverse engineering, cheating and asset extraction", GroupSecurity, "🧩", "orange", 6, false},
-	CategoryWeakSaveIntegrity:     {"Weak Save-File Integrity", "Save file stored in plaintext or reversibly obfuscated with no integrity protection (CWE-311/312) - trivially tampered to cheat or manipulate progress", GroupSecurity, "💾", "orange", 8, false},
-	CategoryDataPlaintextId:       {"Plaintext Data Identifier", "Persistent device/user identifier stored in cleartext or analytics tracking enabled-by-default (privacy exposure, CWE-359)", GroupSecurity, "🕵️", "yellow", 4, false},
-	CategoryModMenuInjection:      {"Injected Mod-Menu / Hook", "Injected native mod-menu or inline-hooking engine (e.g. Substrate/Dobby, FloatingModMenuService) not present in the original app - hallmark of a repacked cheat/mod build and an embedded-code-injection risk (CWE-506)", GroupSecurity, "🎛️", "red", 10, true},
-	CategoryZipSlip:               {"Zip-Slip", "Zip entry extracted to a file path without traversal sanitization (../ path injection)", GroupSecurity, "🗜️", "red", 9, true},
-	CategoryDlopenObfuscation:     {"Obfuscated Native Load", "Native library name assembled via string concatenation before dlopen/System.loadLibrary", GroupObfuscation, "🧵", "orange", 7, true},
-	CategoryInsecureStorage:       {"Insecure Storage", "Data written to world-readable storage: MODE_WORLD_READABLE/WRITEABLE prefs or files on shared external storage (CWE-312/732)", GroupSecurity, "🗃️", "orange", 8, false},
+	CategoryWeakCrypto:                  {"Weak Crypto", "Weak or insecure cryptographic algorithm/config (ECB, static IV, MD5 for hashing passwords)", GroupSecurity, "🔓", "orange", 8, true},
+	CategoryDigestObservation:           {"Digest algorithm observation", "Digest API use whose security purpose has not been established", GroupTechnical, "🔎", "gray", 3, false},
+	CategoryCryptoObservation:           {"Cryptographic API reference", "Text references a cryptographic API or algorithm; executable use and security purpose remain unresolved", GroupTechnical, "🔎", "gray", 2, false},
+	CategoryDeviceIdentifierObservation: {"Device identifier API references", "References to device identifier APIs; collection, use and transmission require source evidence", GroupDevice, "📱", "gray", 4, false},
+	CategoryInstalledAppsObservation:    {"Installed package enumeration", "Installed-package API use; targeting, collection and transmission require separate evidence", GroupDevice, "📦", "gray", 4, false},
+	CategoryForegroundAppObservation:    {"Foreground application monitoring", "Usage-statistics API use; specific targets and misuse require separate evidence", GroupDevice, "📱", "gray", 4, false},
+	CategoryPrivacy:                     {"Privacy API observations", "References to device or personal-data APIs; actual collection and use require separate evidence", GroupDevice, "📱", "gray", 4, false},
+	CategoryShortNameObservation:        {"Short-name code structure", "High density of short class names; compatible with ordinary build obfuscation and not evidence of maliciousness", GroupObfuscation, "🔤", "gray", 2, false},
+	CategoryHardcodedSecret:             {"Hardcoded Secret", "API key, private key, or credential hardcoded in the APK", GroupSecurity, "🗝️", "red", 9, true},
+	CategoryCleartextTraffic:            {"Cleartext Traffic", "HTTP (non-TLS) endpoint or usesCleartextTraffic=true", GroupNetwork, "🌐", "orange", 7, true},
+	CategoryInsecureTLS:                 {"Insecure TLS", "TrustManager/HostnameVerifier that accepts all certificates", GroupSecurity, "🔓", "red", 9, true},
+	CategoryExportedComponent:           {"Exported Component", "Activity/Service/Provider exported without android:permission", GroupSecurity, "📤", "orange", 8, true},
+	CategoryPendingIntentVuln:           {"Mutable PendingIntent surface", "Resolved mutable flags; risk depends on intent fields and who receives the token", GroupSecurity, "📬", "orange", 7, false},
+	CategoryPendingIntentReview:         {"PendingIntent API observation", "PendingIntent flags and API use; an untrusted recipient or exploitable operation is not established", GroupTechnical, "📬", "gray", 3, false},
+	CategoryNamespaceObservation:        {"System-like internal namespace", "Internal class naming resembles system components; application identity and privileges are separate", GroupManifest, "📦", "gray", 3, false},
+	CategoryVocabularyObservation:       {"Unresolved vocabulary", "A word or resource name whose behavioral role is not established", GroupTechnical, "📝", "gray", 2, false},
+	CategoryDeepLinkVuln:                {"Deep Link Hijack", "Unvalidated deep-link / implicit intent that could be hijacked", GroupSecurity, "🔗", "orange", 7, true},
+	CategoryJanusVuln:                   {"Janus Vuln", "APK likely signed with v1-only scheme (Janus bypass risk)", GroupSecurity, "⚠️", "red", 8, true},
+	CategoryStrandHogg:                  {"StrandHogg", "taskAffinity + allowTaskReparenting pattern (task-hijacking risk)", GroupSecurity, "🪝", "orange", 8, true},
+	CategoryInsecureBackup:              {"Insecure Backup", "android:allowBackup=true — private app data extractable via adb backup (CWE-312/530)", GroupSecurity, "🔒", "yellow", 5, false},
+	CategoryPrivilegedPermission:        {"Privileged Permission", "Declares a signature/privileged permission (e.g. DUMP) not grantable to normal apps", GroupSecurity, "🔑", "yellow", 4, false},
+	CategoryWebViewFileAccess:           {"WebView File Access", "WebView lets file:// pages read local files / any origin (CWE-200)", GroupSecurity, "🗂", "orange", 8, false},
+	CategoryWebViewJSBridge:             {"WebView JS Bridge", "addJavascriptInterface exposes a native bridge to loaded pages", GroupSecurity, "🌉", "orange", 7, false},
+	CategoryResourceIntegrity:           {"Resource Integrity", "Security-sensitive trust material shipped as a modifiable resource (repackaging enables MITM)", GroupSecurity, "🛡", "orange", 7, false},
+	CategoryStagingEndpoint:             {"Staging Endpoint", "Non-production (staging/pre-prod/UAT) endpoint shipped in a release build (CWE-200 info exposure / widened attack surface)", GroupNetwork, "🧪", "yellow", 6, false},
+	CategoryIl2cppMetadata:              {"Unencrypted IL2CPP Metadata", "IL2CPP global-metadata.dat shipped in cleartext (type/method/field names + string literals), enabling trivial reverse engineering, cheating and asset extraction", GroupSecurity, "🧩", "orange", 6, false},
+	CategoryWeakSaveIntegrity:           {"Weak Save-File Integrity", "Save file stored in plaintext or reversibly obfuscated with no integrity protection (CWE-311/312) - trivially tampered to cheat or manipulate progress", GroupSecurity, "💾", "orange", 8, false},
+	CategoryDataPlaintextId:             {"Plaintext Data Identifier", "Persistent device/user identifier stored in cleartext or analytics tracking enabled-by-default (privacy exposure, CWE-359)", GroupSecurity, "🕵️", "yellow", 4, false},
+	CategoryModMenuInjection:            {"Injected Mod-Menu / Hook", "Injected native mod-menu or inline-hooking engine (e.g. Substrate/Dobby, FloatingModMenuService) not present in the original app - hallmark of a repacked cheat/mod build and an embedded-code-injection risk (CWE-506)", GroupSecurity, "🎛️", "red", 10, true},
+	CategoryZipSlip:                     {"Zip-Slip", "Zip entry extracted to a file path without traversal sanitization (../ path injection)", GroupSecurity, "🗜️", "red", 9, true},
+	CategoryDlopenObfuscation:           {"Obfuscated Native Load", "Native library name assembled via string concatenation before dlopen/System.loadLibrary", GroupObfuscation, "🧵", "orange", 7, true},
+	CategoryInsecureStorage:             {"Insecure Storage", "Data written to world-readable storage: MODE_WORLD_READABLE/WRITEABLE prefs or files on shared external storage (CWE-312/732)", GroupSecurity, "🗃️", "orange", 8, false},
 
 	// CRASH REPORTING — legitimate observability, not privacy tracking (plan §1.3)
 	CategoryCrashlytics:    {"Crashlytics", "Firebase Crashlytics", GroupCrashReport, "💥", "gray", 2, false},
@@ -422,10 +444,11 @@ var categoryRegistry = map[Category]ci{
 	CategoryAntiXposed:    {"Anti-Xposed", "Xposed framework detection", GroupSecurity, "⚔️", "red", 9, true},
 
 	// THREAT RULES
-	CategoryPermissionRule:          {"Permission Risk", "Rule-based permission risk detection", GroupThreatRules, "⚠️", "orange", 8, true},
-	CategoryMalwareCombo:            {"Malware Combo", "Rule-based malware combination detection", GroupThreatRules, "☣️", "red", 9, true},
-	CategoryBankingThreat:           {"Banking Threat", "Rule-based banking threat detection", GroupThreatRules, "💳", "red", 9, true},
-	CategoryAccessibilityCapability: {"Accessibility Capability", "Declared or referenced accessibility, screen capture and input capabilities; not proof of abuse", GroupThreatRules, "♿", "blue", 2, false},
+	CategoryPermissionRule:           {"Permission Risk", "Rule-based permission risk detection", GroupThreatRules, "⚠️", "orange", 8, true},
+	CategoryMalwareCombo:             {"Malware Combo", "Rule-based malware combination detection", GroupThreatRules, "☣️", "red", 9, true},
+	CategoryBankingThreat:            {"Banking Threat", "Rule-based banking threat detection", GroupThreatRules, "💳", "red", 9, true},
+	CategoryAccessibilityCapability:  {"Accessibility Capability", "Declared or referenced accessibility, screen capture and input capabilities; not proof of abuse", GroupThreatRules, "♿", "blue", 2, false},
+	CategoryNotificationInterception: {"Notification Interception", "Notification listener and status-bar interception capability; use and exfiltration require separate evidence", GroupThreatRules, "🔔", "blue", 4, false},
 
 	// OBFUSCATION
 	CategoryObfuscatedString: {"Obfuscated String", "String obfuscation detected", GroupObfuscation, "🔤", "blue", 5, false},
@@ -434,7 +457,7 @@ var categoryRegistry = map[Category]ci{
 	// covered by CategoryDynamicLoad / CategoryDexNetworkLoad.
 	CategoryObfuscatedCode: {"Obfuscated Code", "Obfuscated/encoded payload indicators (e.g., Base64 decode)", GroupObfuscation, "🧩", "orange", 7, false},
 	CategoryEncryptedData:  {"Encrypted Data", "Encrypted data storage", GroupObfuscation, "🔐", "blue", 6, false},
-	CategoryDynamicLoad:    {"Dynamic Load", "Dynamic class/code loading", GroupObfuscation, "⚡", "orange", 7, true},
+	CategoryDynamicLoad:    {"Runtime code loading", "Runtime class or native code loading; source trust and behavior require separate evidence", GroupCodeLoading, "⚡", "gray", 4, false},
 	CategoryDexNetworkLoad: {"DEX From Network", "DEX download + dynamic loading indicators", GroupObfuscation, "⚡", "red", 9, true},
 	CategoryPacker:         {"Packer", "Application packer/protector signature", GroupObfuscation, "📦", "red", 9, true},
 	CategoryObfuscator:     {"Obfuscator", "Code obfuscator signature", GroupObfuscation, "🔤", "yellow", 5, false},
@@ -443,14 +466,16 @@ var categoryRegistry = map[Category]ci{
 	CategoryNetwork:         {"Network", "Network operations / connectivity signals", GroupNetwork, "🌐", "gray", 4, false},
 	CategoryAPIKey:          {"API Key", "Hardcoded API key", GroupNetwork, "🔑", "yellow", 6, false},
 	CategoryServerCheck:     {"Server Check", "Server-side validation call", GroupNetwork, "🌐", "orange", 7, true},
-	CategoryNetworkCall:     {"Network Call", "HTTP/network request", GroupNetwork, "📡", "gray", 4, false},
+	CategoryNetworkCall:     {"Network API references", "Referenced network API operations; configuration calls do not count independent requests", GroupNetwork, "📡", "gray", 4, false},
 	CategoryNetworkEndpoint: {"Network Endpoint", "Hardcoded URL/endpoint (potential server)", GroupNetwork, "🔗", "yellow", 6, false},
 	CategoryDataFlow:        {"Data-flow Finding", "Static data-flow path retained by the summary engine; reachability requires verification", GroupSecurity, "🔀", "yellow", 7, false},
 	CategoryHardcodedIP:     {"IP address reference", "Static numeric address; role and maliciousness require separate evidence", GroupNetwork, "📍", "gray", 4, false},
 	CategorySuspiciousURL:   {"Suspicious URL", "Suspicious URL/C2 indicator (TLD/webhook/etc.)", GroupNetwork, "🕸️", "red", 9, true},
+	CategoryEmailAddress:    {"Email Address", "Hardcoded email address; recipients and usage require separate evidence", GroupNetwork, "✉️", "gray", 4, false},
 
 	// MANIFEST & CUSTOM
-	CategoryManifestInfo:       {"Manifest Info", "AndroidManifest package/name metadata", GroupTechnical, "🧾", "gray", 3, false},
+	CategoryManifestInfo:       {"Manifest Info", "AndroidManifest package/name metadata", GroupManifest, "🧾", "gray", 3, false},
+	CategoryManifestCapability: {"Manifest capability declarations", "Declared permissions and component filters; runtime grants and behavior are not established", GroupManifest, "🧾", "gray", 3, false},
 	CategoryManifestPermission: {"Manifest Permission", "Declared Android permissions in manifest", GroupSecurity, "🛡️", "yellow", 6, false},
 	CategoryCustomKeyword:      {"Custom Keyword", "User-specified keyword/IOC hit", GroupOther, "🔎", "yellow", 5, false},
 

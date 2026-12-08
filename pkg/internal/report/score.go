@@ -26,6 +26,13 @@ type SuspicionBreakdown struct {
 	Profile          *rating.RiskProfile // typed risk profile; nil for legacy results
 }
 
+func summaryRiskLabel(summary SummaryView) string {
+	if summary.RiskLabel != "" {
+		return summary.RiskLabel
+	}
+	return summary.RiskLevel.String()
+}
+
 // SuspicionScore derives the canonical breakdown straight from the analysis
 // result, with piracy-site URL matches discounted (see piracySiteDiscount).
 func SuspicionScore(result *types.AnalysisResult) SuspicionBreakdown {

@@ -22,6 +22,9 @@ func gateFileMatches(analysis *types.FileAnalysis) int {
 	}
 	kept := analysis.Matches[:0]
 	for i := range analysis.Matches {
+		if ordinaryURLDecodeMatch(analysis, &analysis.Matches[i]) {
+			continue
+		}
 		if precisionGateKeeps(analysis.Path, &analysis.Matches[i]) {
 			kept = append(kept, analysis.Matches[i])
 		}
@@ -32,6 +35,29 @@ func gateFileMatches(analysis *types.FileAnalysis) int {
 		precisionSuppressedTotal.Add(int64(suppressed))
 	}
 	return suppressed
+}
+
+// A reference to the standard URI/path codec is not evidence of string
+// obfuscation. Keep independent decryption/XOR findings in the same method.
+func ordinaryURLDecodeMatch(file *types.FileAnalysis, m *types.Match) bool {
+	if m.Category != types.CategoryObfuscatedString {
+		return false
+	}
+	for _, text := range []string{m.Text, m.ResolvedContext} {
+		if strings.Contains(text, "Ljava/net/URLDecoder;->decode(") || strings.Contains(text, "URLDecoder.decode(") {
+			return true
+		}
+	}
+	if file.SmaliClass != nil && m.Line > 0 {
+		for _, method := range file.SmaliClass.Methods {
+			for _, call := range method.Invokes {
+				if call.Line == m.Line && call.Class == "Ljava/net/URLDecoder;" && call.Method == "decode" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // precisionGateKeeps adapts one types.Match to a precisiongate.Candidate.

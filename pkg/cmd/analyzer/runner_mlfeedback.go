@@ -369,23 +369,19 @@ func (a *App) saveToMLHistory(result *types.AnalysisResult, targetPath string) {
 		return
 	}
 
-	history, err := ml.LoadHistory(historyPath)
-	if err != nil {
-		a.output.Debug("ML history load error: %v", err)
-		return
-	}
-
 	// Создаём feedback из результата анализа
 	feedback := a.buildMLFeedback(result, targetPath)
 
-	history.Append(feedback)
-
-	if err := history.Save(); err != nil {
+	// The journal is append-only: the new record replaces the array's closing
+	// bracket in place. Loading and rewriting every past run's statistics here
+	// used to cost more than the analysis itself once the journal grew.
+	total, err := ml.AppendHistoryRecord(historyPath, feedback)
+	if err != nil {
 		a.output.Debug("ML history save error: %v", err)
 		return
 	}
 
-	a.output.Debug("Saved analysis to ML history (%d total records)", history.Len())
+	a.output.Debug("Saved analysis to ML history (%d total records)", total)
 }
 
 // countCritical подсчитывает критические находки
@@ -504,123 +500,8 @@ func buildTopFiles(result *types.AnalysisResult) []ml.FileFeedback {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// USER FEEDBACK APPLICATION - v9.0.0
+// FEEDBACK PATTERN HELPERS
 // ═══════════════════════════════════════════════════════════════════════════════
-
-// applyUserFeedbackToResults применяет user overrides к результатам анализа
-func (a *App) applyUserFeedbackToResults(result *types.AnalysisResult) error {
-	// Загружаем историю
-	historyPath, err := ml.DefaultHistoryPath()
-	if err != nil {
-		return err
-	}
-
-	history, err := ml.LoadHistory(historyPath)
-	if err != nil || history.Len() == 0 {
-		return nil // Нет истории - ничего не делаем
-	}
-
-	// Собираем все user overrides
-	noisePatterns := make([]string, 0)
-	relevantPatterns := make([]string, 0)
-	noiseKeywords := make(map[string]bool)
-	relevantKeywords := make(map[string]bool)
-
-	for _, override := range ml.ResolveUserOverrides(history.Snapshot()) {
-		switch override.Action {
-		case ml.FeedbackNoise:
-			if override.Keyword != "" {
-				noiseKeywords[ml.NormalizeFeedbackTarget(override.Keyword)] = true
-			} else if override.Path != "" {
-				noisePatterns = append(noisePatterns, override.Path)
-			}
-		case ml.FeedbackRelevant:
-			if override.Keyword != "" {
-				relevantKeywords[ml.NormalizeFeedbackTarget(override.Keyword)] = true
-			} else if override.Path != "" {
-				relevantPatterns = append(relevantPatterns, override.Path)
-			}
-		}
-	}
-
-	if len(noisePatterns) == 0 && len(relevantPatterns) == 0 &&
-		len(noiseKeywords) == 0 && len(relevantKeywords) == 0 {
-		return nil // Нет overrides
-	}
-
-	// Применяем фильтрацию
-	filteredFiles := make(map[string]*types.FileAnalysis)
-	removedCount := 0
-	boostedCount := 0
-
-	for path, file := range result.Files {
-		// Проверяем noise patterns
-		isNoise := false
-		for _, pattern := range noisePatterns {
-			if matchesPattern(path, pattern) {
-				isNoise = true
-				break
-			}
-		}
-
-		// Проверяем noise keywords в matches
-		if !isNoise {
-			for i := range file.Matches {
-				if noiseKeywords[ml.NormalizeFeedbackTarget(file.Matches[i].Pattern)] {
-					isNoise = true
-					break
-				}
-			}
-		}
-
-		if isNoise {
-			removedCount++
-			result.Stats.TotalMatches -= len(file.Matches)
-			if file.Importance >= 7 {
-				result.Stats.CriticalMatches -= countCriticalMatches(file)
-			}
-			continue // Пропускаем noise файл
-		}
-
-		// Проверяем relevant patterns - boost importance
-		isRelevant := false
-		for _, pattern := range relevantPatterns {
-			if matchesPattern(path, pattern) {
-				isRelevant = true
-				break
-			}
-		}
-
-		// Проверяем relevant keywords
-		if !isRelevant {
-			for i := range file.Matches {
-				if relevantKeywords[ml.NormalizeFeedbackTarget(file.Matches[i].Pattern)] {
-					isRelevant = true
-					break
-				}
-			}
-		}
-
-		if isRelevant {
-			// Boost importance на 20%
-			file.Importance = int(float64(file.Importance) * 1.2)
-			boostedCount++
-		}
-
-		filteredFiles[path] = file
-	}
-
-	// Обновляем результаты
-	result.Files = filteredFiles
-	result.Stats.AnalyzedFiles = len(filteredFiles)
-
-	if removedCount > 0 || boostedCount > 0 {
-		a.output.Info("Applied user feedback: removed %d noise files, boosted %d relevant files",
-			removedCount, boostedCount)
-	}
-
-	return nil
-}
 
 // matchesPattern проверяет соответствие пути паттерну
 func matchesPattern(path, pattern string) bool {
@@ -657,35 +538,43 @@ func countCriticalMatches(file *types.FileAnalysis) int {
 // USER FEEDBACK INTEGRATION - v9.0.0
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// historyOverrides returns the active user decisions from the ML history
+// journal. The light view (timestamp + overrides of each record, served from
+// the journal's sidecar index) is loaded once per process; the keyword and
+// library statistics of past runs are never decoded on the analysis path.
+func (a *App) historyOverrides() ([]ml.UserOverride, error) {
+	if a.historyShells == nil {
+		shells, err := ml.LoadHistoryShellsDefault()
+		if err != nil {
+			return nil, err
+		}
+		a.historyShells = shells
+	}
+	return a.historyShells.Overrides(), nil
+}
+
 // loadUserFeedbackToPipeline загружает user overrides из ML history в pipeline
 func (a *App) loadUserFeedbackToPipeline(p *pipeline.Pipeline) error {
-	// Получаем путь к истории
-	historyPath, err := ml.DefaultHistoryPath()
+	// Reconcile the append-only journal once. This prevents copied legacy
+	// records and corrected labels from installing contradictory filters.
+	overrides, err := a.historyOverrides()
 	if err != nil {
-		return fmt.Errorf("failed to get history path: %w", err)
+		// A corrupt journal must not silently disable the user's noise filters:
+		// the caller reports it so the user learns why feedback was not applied.
+		return fmt.Errorf("failed to load ML history: %w", err)
 	}
 
-	// Загружаем историю
-	history, err := ml.LoadHistory(historyPath)
-	if err != nil {
-		// История может не существовать - это нормально
-		return nil
-	}
-
-	if history.Len() == 0 {
+	if len(overrides) == 0 {
 		return nil
 	}
 
 	// Создаем фильтр
 	filter := pipeline.NewUserFeedbackFilter()
 
-	// Reconcile the append-only journal once. This prevents copied legacy
-	// records and corrected labels from installing contradictory filters.
-	snapshot := history.Snapshot()
 	noiseCount := 0
 	relevantCount := 0
 
-	for _, override := range ml.ResolveUserOverrides(snapshot) {
+	for _, override := range overrides {
 		switch override.Action {
 		case ml.FeedbackNoise:
 			if override.Keyword != "" {

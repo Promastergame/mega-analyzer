@@ -104,22 +104,31 @@ func isLowEntropyHead(data []byte) bool {
 const payloadMinHeadEntropy = 6.0
 
 // recoverEncryptedPayloads scans extracted assets and unclassified root
-// files for encrypted second-stage containers.
-func (p *Pipeline) recoverEncryptedPayloads() {
+// files for encrypted second-stage containers. Recovered containers are
+// recorded as artifact findings AND returned so the embedded-code queue can
+// give them the same full recursive scan as the AES matryoshka path —
+// previously they were described in memory only, so the inner APK's code
+// (DEX classes, C2 strings, native libraries) was never analyzed.
+func (p *Pipeline) recoverEncryptedPayloads() []embeddedCodePayload {
+	var recovered []embeddedCodePayload
 	if p.result == nil {
-		return
+		return recovered
 	}
 	root := p.result.TargetDir
 	if root == "" {
-		return
+		return recovered
 	}
 	keys := p.fogKeys.snapshot()
+	nativeKeys := nativePayloadKeyCandidates(root)
 
 	found := 0
 	inspected := 0
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || found >= payloadRecoveryMaxFound || inspected >= payloadRecoveryMaxFiles {
+		if found >= payloadRecoveryMaxFound || inspected >= payloadRecoveryMaxFiles {
 			return filepath.SkipAll
+		}
+		if err != nil || d.Type()&os.ModeSymlink != 0 {
+			return nil
 		}
 		if d.IsDir() {
 			name := d.Name()
@@ -147,17 +156,52 @@ func (p *Pipeline) recoverEncryptedPayloads() {
 			return nil
 		}
 
-		data, err := os.ReadFile(path)
+		// Known media and plaintext are not transform candidates and must not
+		// exhaust the 64-candidate budget before a later packed asset is seen.
+		// Probe only a bounded prefix before reading a potentially large blob.
+		file, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		head := make([]byte, 4096)
+		n, _ := io.ReadFull(file, head)
+		_ = file.Close()
+		head = head[:n]
+		if len(head) < 64 || hasKnownMagic(head) || isLowEntropyHead(head) {
+			return nil
+		}
+		data, err := readEmbeddedCodeFile(path, payloadRecoveryMaxSize)
 		if err != nil {
 			return nil
 		}
 		inspected++
-		if len(data) < 64 || hasKnownMagic(data) || isLowEntropyHead(data) {
-			return nil
+		var payloads [][]byte
+		nativePayload := recoverRepeatingXORContainer(data, nativeKeys)
+		if nativePayload != nil {
+			payloads = append(payloads, nativePayload)
+		} else {
+			payloads = p.tryRecoverContainer(data, keys)
 		}
-		for _, payload := range p.tryRecoverContainer(data, keys) {
+		for _, payload := range payloads {
 			found++
 			p.recordRecoveredPayload(rel, data, payload)
+			algorithm := "offline second-stage recovery (XOR/zlib transforms)"
+			if nativePayload != nil {
+				algorithm = "native JNI .rodata fragment candidates + repeating-key XOR/gzip; validated APK/DEX container"
+				last := &p.result.ArtifactFindings[len(p.result.ArtifactFindings)-1]
+				last.Stages = append(last.Stages, "key source: small JNI ELF .rodata; bounded fragment combinations; native code not executed")
+			}
+			kind := "apk"
+			if bytes.HasPrefix(payload, []byte("dex\n")) || bytes.HasPrefix(payload, []byte("dey\n")) {
+				kind = "dex"
+			}
+			recovered = append(recovered, embeddedCodePayload{
+				data:      payload,
+				kind:      kind,
+				source:    rel + " (offline-recovered)",
+				algorithm: algorithm,
+				decrypted: true,
+			})
 			if found >= payloadRecoveryMaxFound {
 				break
 			}
@@ -168,6 +212,7 @@ func (p *Pipeline) recoverEncryptedPayloads() {
 		logger.Warn("offline payload recovery: encrypted second-stage containers identified",
 			"count", found, "inspected", inspected)
 	}
+	return recovered
 }
 
 // tryRecoverContainer applies the offline transforms and returns recovered
@@ -279,8 +324,9 @@ func inflatePrefix(buf []byte) ([]byte, bool) {
 }
 
 // recordRecoveredPayload emits the artifact finding with an in-memory
-// summary of the recovered container. The payload itself is never written
-// to disk.
+// summary of the recovered container. The payload stays in memory (never
+// written to disk) and is queued for the embedded-code scanner, so findings
+// from the inner container follow.
 func (p *Pipeline) recordRecoveredPayload(rel string, blob, payload []byte) {
 	sum := sha256.Sum256(payload)
 	detail := "sha256=" + hex.EncodeToString(sum[:])
@@ -296,7 +342,8 @@ func (p *Pipeline) recordRecoveredPayload(rel string, blob, payload []byte) {
 		Path:     rel,
 		Severity: severity,
 		Reason: "Encrypted second-stage container recovered offline: " + detail +
-			". The blob decrypts to an executable image under static transforms; the payload is described in-memory only and was not written to disk.",
+			". The blob decrypts to an executable image under static transforms; the payload is queued for the embedded-code scanner.",
+		Stages: []string{"engine: offline container recovery (XOR/zlib)", "target: " + rel},
 	})
 	p.result.Stats.TotalMatches++
 }

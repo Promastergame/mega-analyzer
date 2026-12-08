@@ -43,7 +43,10 @@ const (
 	EndpointTypeDatabase   EndpointType = "database"
 	EndpointTypeAuth       EndpointType = "auth"
 	EndpointTypeUpdate     EndpointType = "update"
+	EndpointTypeResolver   EndpointType = "public_dns_resolver"
 )
+
+const publicDNSURLRule = "network.public_dns_resolver_url"
 
 // ── Scheme Entry ─────────────────────────────────────────────────────────────
 
@@ -212,7 +215,7 @@ func toSet(ss []string) map[string]struct{} {
 func (d *EndpointDetector) Name() string { return "endpoint_detector" }
 
 func (d *EndpointDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnalysis) {
-	if ctx.FileType == types.FileTypeResource {
+	if ctx.FileType == types.FileTypeResource || networkrefs.IsLicenseDocumentPath(analysis.Path) {
 		return
 	}
 	// Native binaries (.so) ARE scanned: game code lives in libil2cpp.so and
@@ -257,6 +260,9 @@ func (d *EndpointDetector) scanScheme(
 		absIdx := offset + idx
 
 		raw, endPos := extractURLBytes(ctx.Content, absIdx)
+		if networkrefs.IsLicenseReference(raw, "") {
+			raw = ""
+		}
 		if networkrefs.IsXMLMetadataURL(ctx.Content, absIdx) {
 			raw = ""
 		}
@@ -269,12 +275,41 @@ func (d *EndpointDetector) scanScheme(
 		if raw != "" {
 			if endpoint := normalizeEndpoint(raw); endpoint != "" {
 				host, schemeName, port, path := parseEndpoint(endpoint)
-				if host != "" && !d.shouldSkip(host, path) {
+				// URL-looking byte sequences in binary dictionaries and bundled
+				// documentation often produce hosts such as "www.a" or
+				// "www.jpg". They are not endpoint evidence: require the same
+				// hostname grammar used by recovered/network indicators before
+				// classifying a URL. IP literals remain valid endpoints.
+				if host != "" && net.ParseIP(host) == nil && !networkrefs.IsRecoveredHostname(host) && !d.hasSuspiciousTLD(strings.ToLower(host)) {
+					host = ""
+				}
+				// Preserve the detector's existing local bind/loopback skip. The
+				// reporter still retains parsed literals as contextual references.
+				if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+					host = ""
+				}
+				resolverRole := networkrefs.WebResolverRole(host, schemeName, port, path)
+				contextRole := networkrefs.ReferenceOnlyNetworkRole(endpoint)
+				if host != "" && (resolverRole != "" || contextRole != "" || !d.shouldSkip(host, path)) {
 					epType := d.classifyEndpoint(host, schemeName, port, path, se.endpointType)
+					if resolverRole != "" {
+						epType = EndpointTypeResolver
+					}
 
 					key := schemeName + "://" + host
 					if port != "" {
 						key += ":" + port
+					}
+					if resolverRole != "" {
+						key += "/" + string(EndpointTypeResolver)
+					}
+					if networkrefs.IsKnownStaticAssetURL(endpoint) {
+						// An image reference must not consume the host's ordinary
+						// endpoint witness when both occur in the same asset.
+						key += "/static_asset"
+					}
+					if contextRole != "" {
+						key += "/reference/" + contextRole
 					}
 
 					if _, dup := seen[key]; !dup {
@@ -297,7 +332,43 @@ func (d *EndpointDetector) scanScheme(
 							match.Metadata["path"] = path
 						}
 
-						applyEndpointRisk(&match, schemeName, host, epType)
+						if networkrefs.IsKnownStaticAssetURL(endpoint) {
+							match.Category = types.CategoryNetwork
+							match.Severity, match.Score, match.IsCritical = types.SeverityInfo, 0, false
+							match.EvidenceType = "static_asset_reference"
+							match.Metadata["network_role"] = "Static asset reference"
+							match.Metadata["finding_kind"] = "inventory"
+							match.Metadata["rule_id"] = "network.static_asset_reference"
+							match.Metadata["title"] = "External icon image reference"
+							match.Context = "Known icon-service image request; retained as network inventory"
+							analysis.NetworkReferences = append(analysis.NetworkReferences, types.NetworkReference{
+								URL: endpoint, Line: line, Source: "icon-service image request",
+							})
+						} else if resolverRole != "" {
+							match.Severity, match.Score = types.SeverityInfo, 0
+							match.EvidenceType = "address_inventory"
+							match.Metadata["network_role"] = resolverRole
+							match.Metadata["finding_kind"] = "inventory"
+							match.Metadata["rule_id"] = publicDNSURLRule
+							match.Metadata["title"] = "Public DNS resolver URL"
+						} else if contextRole != "" {
+							match.Category = types.CategoryNetwork
+							match.Severity, match.Score, match.IsCritical = types.SeverityInfo, 0, false
+							match.EvidenceType = "address_inventory"
+							match.Metadata["network_role"] = contextRole
+							match.Metadata["finding_kind"] = "inventory"
+							match.Metadata["rule_id"] = "network.context_reference"
+							if contextRole == networkrefs.ExternalIPLookupRole {
+								match.Metadata["rule_id"] = "network.external_ip_lookup"
+							}
+							match.Metadata["title"] = contextRole
+							match.Context = contextRole + "; static network reference, runtime use unverified"
+							analysis.NetworkReferences = append(analysis.NetworkReferences, types.NetworkReference{
+								URL: endpoint, Line: line, Source: "Known network context", Role: contextRole,
+							})
+						} else {
+							applyEndpointRisk(&match, schemeName, host, epType)
+						}
 
 						analysis.Matches = append(analysis.Matches, match)
 						(*hits)++
@@ -454,6 +525,8 @@ func (d *EndpointDetector) classifyByPath(lpath string) EndpointType {
 
 func (d *EndpointDetector) categorize(epType EndpointType) (types.Category, bool, string) {
 	switch epType {
+	case EndpointTypeResolver:
+		return types.CategoryNetworkEndpoint, false, "Public DNS resolver URL"
 	case EndpointTypeC2:
 		return types.CategorySuspiciousURL, true, "Suspicious server endpoint (potential C2/callback)"
 	case EndpointTypeDatabase:

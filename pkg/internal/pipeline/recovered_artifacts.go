@@ -124,9 +124,13 @@ func classifyRecoveredText(value, method string, offset uint32, depth int) []rec
 		return nil
 	}
 	artifacts := []recoveredArtifactPayload{newRecoveredArtifact("string", []byte(value), method, offset, depth, boundedPreview(value, 256))}
-	if parsed, err := url.Parse(value); err == nil && parsed.Hostname() != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+	if parsed, err := url.Parse(value); err == nil && parsed.Hostname() != "" && (parsed.Scheme == "http" || parsed.Scheme == "https" || parsed.Scheme == "ws" || parsed.Scheme == "wss") {
 		artifacts = append(artifacts, newRecoveredArtifact("url", []byte(value), method, offset, depth, boundedPreview(value, 256)))
-		artifacts = append(artifacts, newRecoveredArtifact("domain", []byte(strings.ToLower(parsed.Hostname())), method, offset, depth, strings.ToLower(parsed.Hostname())))
+		if ip := net.ParseIP(parsed.Hostname()); ip != nil {
+			artifacts = append(artifacts, newRecoveredArtifact("ip_address", []byte(ip.String()), method, offset, depth, ip.String()))
+		} else {
+			artifacts = append(artifacts, newRecoveredArtifact("domain", []byte(strings.ToLower(parsed.Hostname())), method, offset, depth, strings.ToLower(parsed.Hostname())))
+		}
 	} else if ip := net.ParseIP(value); ip != nil {
 		artifacts = append(artifacts, newRecoveredArtifact("ip_address", []byte(ip.String()), method, offset, depth, ip.String()))
 	} else if domainArtifactPattern.MatchString(value) && !javaClassArtifactPattern.MatchString(value) && networkrefs.IsRecoveredHostname(value) {

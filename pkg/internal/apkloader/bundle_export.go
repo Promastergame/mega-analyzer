@@ -79,10 +79,28 @@ func ExportBundleWithOptions(ctx context.Context, input, output string, opts Bun
 		return
 	}
 	coverage.TotalBytes, coverage.ScannedBytes = int64(len(data)), int64(len(data))
-	if err = os.WriteFile(filepath.Join(output, "original.bundle"), data, 0644); err != nil {
-		return
+	kind := classifyBundle(data)
+	if kind != bundleJScript {
+		if err = os.WriteFile(filepath.Join(output, "original.bundle"), data, 0644); err != nil {
+			return
+		}
 	}
-	switch classifyBundle(data) {
+	switch kind {
+	case bundleJScript:
+		coverage.Kind, coverage.Mode = "wsh_jscript", "source_only"
+		coverage.Diagnostics = append(coverage.Diagnostics, "WSH/JScript source-only static analysis; original.js.txt preserves the input as inert text, and script_analysis.json records source observations")
+		if err = os.WriteFile(filepath.Join(output, "original.js.txt"), data, 0644); err != nil {
+			return
+		}
+		analysis, scanErr := ScanJScriptContext(ctx, input, output)
+		if analysis != nil {
+			coverage.Status = analysis.Status
+			coverage.ScannedBytes = analysis.ScannedBytes
+			coverage.TotalStrings, coverage.ScannedStrings = analysis.StringsTotal, analysis.StringsScanned
+			coverage.Diagnostics = append(coverage.Diagnostics, analysis.Limitations...)
+		}
+		err = scanErr
+		return
 	case bundleJS:
 		coverage.Kind, coverage.Mode = "javascript", "original_and_decoded_strings"
 		coverage.Diagnostics = append(coverage.Diagnostics, "original.js is unchanged input; decoded_strings.json contains heuristic decoded text fragments for inspection, not executable JavaScript or recovered source")
@@ -91,6 +109,7 @@ func ExportBundleWithOptions(ctx context.Context, input, output string, opts Bun
 		}
 		engine := deobfuscation.NewJSDeobfuscator(deobfuscation.ScanJSOptions())
 		fragments := extractPrintableStrings([]byte(engine.Deobfuscate(string(data))), 4)
+		coverage.TotalStrings = len(fragments)
 		if err = ctx.Err(); err != nil {
 			return
 		}
@@ -121,6 +140,9 @@ func ExportBundleWithOptions(ctx context.Context, input, output string, opts Bun
 			}
 			_, err = writer.WriteString(prefix + string(encoded))
 			written += int64(len(prefix) + len(encoded))
+			if err == nil {
+				coverage.ScannedStrings++
+			}
 		}
 		if err == nil {
 			_, err = writer.WriteString("]")

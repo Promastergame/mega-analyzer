@@ -3,6 +3,7 @@ package trackers
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,14 @@ import (
 //   - resources / xml / strings: domain matching on Tracker.Domains
 //   - asset / config files: domain matching as a fallback
 func Scan(target string) (*Report, error) {
+	return ScanContext(context.Background(), target)
+}
+
+// ScanContext scans a directory or archive while honoring caller cancellation.
+func ScanContext(ctx context.Context, target string) (*Report, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	db, err := LoadDB()
 	if err != nil {
 		return nil, err
@@ -37,6 +46,9 @@ func Scan(target string) (*Report, error) {
 	idx := newMatcherIndex(db)
 
 	consume := func(file string, data []byte) {
+		if ctx.Err() != nil {
+			return
+		}
 		idx.scanFile(file, data)
 	}
 
@@ -45,9 +57,12 @@ func Scan(target string) (*Report, error) {
 		return nil, fmt.Errorf("stat target: %w", err)
 	}
 	if info.IsDir() {
-		err = walkDir(target, consume)
+		err = walkDirContext(ctx, target, consume)
 	} else {
-		err = walkArchive(target, consume)
+		err = walkArchiveContext(ctx, target, consume)
+	}
+	if err == nil {
+		err = ctx.Err()
 	}
 	if err != nil {
 		return nil, err
@@ -60,6 +75,15 @@ func Scan(target string) (*Report, error) {
 // ScanFiles consumes buffers broadcast by scanbus, sharing the file read with
 // other analyzers while retaining tracker matching's bounded worker pool.
 func ScanFiles(target string, files <-chan scanbus.File) (*Report, error) {
+	return ScanFilesContext(context.Background(), target, files)
+}
+
+// ScanFilesContext consumes shared scan-bus buffers and drains the producer
+// after cancellation so other broadcast consumers are not left blocked.
+func ScanFilesContext(ctx context.Context, target string, files <-chan scanbus.File) (*Report, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	db, err := LoadDB()
 	if err != nil {
 		for range files {
@@ -84,18 +108,37 @@ func ScanFiles(target string, files <-chan scanbus.File) (*Report, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for file := range files {
-				idx.scanFile(file.Path, file.Data)
+			for {
+				select {
+				case <-ctx.Done():
+					for range files {
+					}
+					return
+				case file, ok := <-files:
+					if !ok {
+						return
+					}
+					if ctx.Err() == nil {
+						idx.scanFile(file.Path, file.Data)
+					}
+				}
 			}
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	idx.finalize(rep)
 	return rep, nil
 }
 
 // walkDir scans an extracted APK directory.
 func walkDir(root string, consume func(string, []byte)) error {
+	return walkDirContext(context.Background(), root, consume)
+}
+
+func walkDirContext(ctx context.Context, root string, consume func(string, []byte)) error {
 	type job struct {
 		path string
 		rel  string
@@ -113,15 +156,29 @@ func walkDir(root string, consume func(string, []byte)) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for item := range jobs {
-				data, rerr := os.ReadFile(item.path)
-				if rerr == nil {
-					consume(filepath.ToSlash(item.rel), data)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case item, ok := <-jobs:
+					if !ok {
+						return
+					}
+					if ctx.Err() != nil {
+						continue
+					}
+					data, rerr := os.ReadFile(item.path)
+					if rerr == nil && ctx.Err() == nil {
+						consume(filepath.ToSlash(item.rel), data)
+					}
 				}
 			}
 		}()
 	}
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || info.IsDir() {
 			return nil
 		}
@@ -133,16 +190,27 @@ func walkDir(root string, consume func(string, []byte)) error {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
-		jobs <- job{path: path, rel: rel}
-		return nil
+		select {
+		case jobs <- job{path: path, rel: rel}:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	close(jobs)
 	wg.Wait()
+	if err == nil {
+		err = ctx.Err()
+	}
 	return err
 }
 
 // walkArchive iterates entries of an APK / ZIP archive.
 func walkArchive(path string, consume func(string, []byte)) error {
+	return walkArchiveContext(context.Background(), path, consume)
+}
+
+func walkArchiveContext(ctx context.Context, path string, consume func(string, []byte)) error {
 	r, err := zip.OpenReader(path)
 	if err != nil {
 		return fmt.Errorf("open zip: %w", err)
@@ -161,18 +229,36 @@ func walkArchive(path string, consume func(string, []byte)) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for f := range jobs {
-				rc, openErr := f.Open()
-				if openErr != nil {
-					continue
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case f, ok := <-jobs:
+					if !ok {
+						return
+					}
+					if ctx.Err() != nil {
+						continue
+					}
+					rc, openErr := f.Open()
+					if openErr != nil {
+						continue
+					}
+					data, _ := io.ReadAll(io.LimitReader(rc, 16<<20))
+					rc.Close()
+					if ctx.Err() == nil {
+						consume(filepath.ToSlash(f.Name), data)
+					}
 				}
-				data, _ := io.ReadAll(io.LimitReader(rc, 16<<20))
-				rc.Close()
-				consume(filepath.ToSlash(f.Name), data)
 			}
 		}()
 	}
 	for _, f := range r.File {
+		if err := ctx.Err(); err != nil {
+			close(jobs)
+			wg.Wait()
+			return err
+		}
 		if f.FileInfo().IsDir() {
 			continue
 		}
@@ -182,11 +268,17 @@ func walkArchive(path string, consume func(string, []byte)) error {
 		if int64(f.UncompressedSize64) > 16<<20 {
 			continue
 		}
-		jobs <- f
+		select {
+		case jobs <- f:
+		case <-ctx.Done():
+			close(jobs)
+			wg.Wait()
+			return ctx.Err()
+		}
 	}
 	close(jobs)
 	wg.Wait()
-	return nil
+	return ctx.Err()
 }
 
 func interestingPath(name string) bool {
@@ -228,8 +320,9 @@ type matcherIndex struct {
 	patternAC *matcher.AhoCorasick
 	domainAC  *matcher.AhoCorasick
 
-	matches map[int]*Match // tracker idx -> match (deduped)
-	mu      sync.Mutex
+	matches    map[int]*Match // tracker idx -> match (deduped)
+	unverified map[int]*Match
+	mu         sync.Mutex
 }
 
 func newMatcherIndex(db []Tracker) *matcherIndex {
@@ -238,6 +331,7 @@ func newMatcherIndex(db []Tracker) *matcherIndex {
 		patternToTracker: map[string][]int{},
 		domainToTracker:  map[string][]int{},
 		matches:          map[int]*Match{},
+		unverified:       map[int]*Match{},
 	}
 	for i, t := range db {
 		for _, p := range t.Patterns {
@@ -311,6 +405,18 @@ func (idx *matcherIndex) scanFile(file string, data []byte) {
 	if len(data) == 0 {
 		return
 	}
+	if strings.HasSuffix(strings.ToLower(file), ".dex") {
+		idx.scanDEX(file, data)
+		return
+	}
+	if strings.HasSuffix(strings.ToLower(file), ".smali") {
+		idx.scanSmali(file, data)
+		return
+	}
+	idx.scanText(file, data, "")
+}
+
+func (idx *matcherIndex) scanText(file string, data []byte, unverifiedReason string) {
 	// 1. Pattern matches — one Aho-Corasick pass over the whole file finds
 	// every pattern from patternToTracker in O(N) instead of looping over
 	// ~900 patterns with bytes.Index (O(P×N)).
@@ -328,7 +434,7 @@ func (idx *matcherIndex) scanFile(file string, data []byte) {
 		}
 		evidence := snippetAt(data, start, len(pat))
 		for _, tIdx := range idx.patternToTracker[pat] {
-			idx.record(tIdx, file, pat, "", evidence)
+			idx.recordEvidence(tIdx, file, pat, "", evidence, unverifiedReason)
 		}
 	}
 	// 2. Domain matches — same single-pass approach, over the lowercased body.
@@ -390,10 +496,18 @@ func snippetAt(data []byte, idx, length int) string {
 }
 
 func (idx *matcherIndex) record(tIdx int, file, pattern, domain, snippet string) {
+	idx.recordEvidence(tIdx, file, pattern, domain, snippet, "")
+}
+
+func (idx *matcherIndex) recordEvidence(tIdx int, file, pattern, domain, snippet, reason string) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 
-	m, ok := idx.matches[tIdx]
+	collection := idx.matches
+	if reason != "" {
+		collection = idx.unverified
+	}
+	m, ok := collection[tIdx]
 	if !ok {
 		t := idx.db[tIdx]
 		m = &Match{
@@ -402,8 +516,9 @@ func (idx *matcherIndex) record(tIdx int, file, pattern, domain, snippet string)
 			Category: classifyTracker(t),
 			Severity: severityFor(classifyTracker(t)),
 			Website:  t.Website,
+			Reason:   reason,
 		}
-		idx.matches[tIdx] = m
+		collection[tIdx] = m
 	}
 	if len(m.Hits) >= 32 {
 		return // cap evidence per tracker
@@ -424,6 +539,12 @@ func bytesStringView(data []byte) string {
 }
 
 func (idx *matcherIndex) finalize(rep *Report) {
+	for tracker, match := range idx.unverified {
+		if _, confirmed := idx.matches[tracker]; !confirmed {
+			rep.UnverifiedMatches = append(rep.UnverifiedMatches, *match)
+		}
+	}
+	sort.Slice(rep.UnverifiedMatches, func(i, j int) bool { return rep.UnverifiedMatches[i].Name < rep.UnverifiedMatches[j].Name })
 	rep.Matches = make([]Match, 0, len(idx.matches))
 	for _, m := range idx.matches {
 		rep.Matches = append(rep.Matches, *m)
@@ -439,6 +560,9 @@ func (idx *matcherIndex) finalize(rep *Report) {
 		rep.ByCategory[m.Category]++
 	}
 	rep.Score, rep.Verdict = scoreReport(rep)
+	if rep.Total == 0 && len(rep.UnverifiedMatches) > 0 {
+		rep.Verdict = "unverified"
+	}
 }
 
 func severityRank(s Severity) int {

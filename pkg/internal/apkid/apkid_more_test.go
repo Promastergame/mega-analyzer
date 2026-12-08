@@ -57,8 +57,8 @@ func TestRenderSummary(t *testing.T) {
 func TestRenderSummary_NoneObfuscator(t *testing.T) {
 	r := &Report{}
 	summary := renderSummary(r)
-	if !strings.Contains(summary, "obfuscator: none") {
-		t.Errorf("expected 'obfuscator: none', got: %s", summary)
+	if !strings.Contains(summary, "Known packer/obfuscator signatures: none") {
+		t.Errorf("expected scoped signature absence, got: %s", summary)
 	}
 }
 

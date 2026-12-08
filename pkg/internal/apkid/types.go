@@ -3,7 +3,7 @@ package apkid
 import "time"
 
 // SchemaVersion identifies the shape of Report for downstream consumers.
-const SchemaVersion = "2"
+const SchemaVersion = "3"
 
 // Category groups detections by intent.
 type Category string
@@ -38,6 +38,8 @@ type Match struct {
 	Confidence float64 `json:"confidence"`
 	// Evidence is a short snippet that triggered the match (rune-safe).
 	Evidence string `json:"evidence,omitempty"`
+	// ObservationReason explains why an inventory signature adds no risk score.
+	ObservationReason string `json:"observation_reason,omitempty"`
 }
 
 // Stats captures what actually happened during a scan so that a "clean"
@@ -50,6 +52,17 @@ type Stats struct {
 	Duration       time.Duration `json:"duration_ns"`
 }
 
+// FileCoverage records every classified entry, including files with no
+// fingerprint hits. Matches alone cannot describe multidex scan coverage.
+type FileCoverage struct {
+	File       string `json:"file"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"` // scanned | skipped
+	Bytes      int64  `json:"bytes"`
+	MatchCount int    `json:"match_count"`
+	Reason     string `json:"reason,omitempty"`
+}
+
 // Report is the top-level fingerprint report.
 type Report struct {
 	SchemaVersion string    `json:"schema_version"`
@@ -58,10 +71,15 @@ type Report struct {
 	Target        string    `json:"target"`
 	// PrimaryCompiler is a best-effort guess at the toolchain.
 	PrimaryCompiler string `json:"primary_compiler,omitempty"`
+	// BuildContext carries stronger structural evidence from the main engine.
+	// Signature matches remain available independently for reproducibility.
+	BuildContext string `json:"main_engine_build_context,omitempty"`
 	// Categories aggregates match IDs by Category for quick summaries.
 	Categories map[Category][]string `json:"categories,omitempty"`
 	// Matches is the full list, sorted by descending confidence.
 	Matches []Match `json:"matches,omitempty"`
+	// Files is scan coverage, independent of whether an entry matched a rule.
+	Files []FileCoverage `json:"files"`
 	// Summary is a short single-line digest.
 	Summary string `json:"summary,omitempty"`
 	// Score 0..100 — how "suspicious" the build chain looks. Computed from the

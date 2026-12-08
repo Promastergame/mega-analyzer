@@ -44,7 +44,8 @@ func TestIsLikelyMachineCodeTarget(t *testing.T) {
 		"x.exe":          true,
 		"x.elf":          true,
 		"x.dylib":        true,
-		"x.bin":          true,
+		"x.bin":          false,
+		"view.xml.bin":   false,
 		"x.o":            true,
 		"x.a":            true,
 		"x.sys":          true,
@@ -74,12 +75,12 @@ func TestShouldRunMachineCode(t *testing.T) {
 
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "lib.so")
-	if err := os.WriteFile(binary, []byte("ELFlike"), 0o644); err != nil {
+	if err := os.WriteFile(binary, []byte("\x7fELF\x02\x01\x01\x00"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a.opts = &CLIOptions{Target: binary}
 	if !a.shouldRunMachineCode() {
-		t.Error("auto-routing on .so should be true")
+		t.Error("auto-routing on .so with native magic should be true")
 	}
 
 	// Directory targets must NOT auto-route.
@@ -466,7 +467,12 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		os.Setenv("HOME", tmpDir)
 		os.Setenv("USERPROFILE", tmpDir)
-		defer os.RemoveAll(tmpDir)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	// os.Exit does not run deferred cleanup. Remove the suite's isolated
+	// home explicitly rather than leaving one directory after every run.
+	if tmpDir != "" {
+		_ = os.RemoveAll(tmpDir)
+	}
+	os.Exit(code)
 }

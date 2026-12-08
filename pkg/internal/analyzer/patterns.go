@@ -436,9 +436,7 @@ func matchSignatureVerification(m *types.SmaliMethod, c *types.SmaliClass, ctx *
 	var hasSignatureCall bool
 
 	for _, inv := range m.Invokes {
-		if strings.Contains(inv.Class, "Signature") ||
-			inv.Method == "checkSignatures" ||
-			inv.Method == "getPackageInfo" {
+		if isPackageSignatureCheckInvoke(inv) {
 			hasSignatureCall = true
 			evidence = append(evidence, fmt.Sprintf("Calls %s->%s", inv.Class, inv.Method))
 			lines = append(lines, inv.Line)
@@ -447,6 +445,10 @@ func matchSignatureVerification(m *types.SmaliMethod, c *types.SmaliClass, ctx *
 			evidence = append(evidence, "Uses MessageDigest (hashing)")
 			lines = append(lines, inv.Line)
 		}
+	}
+	if hasPackageInfoSignatureRead(m) {
+		hasSignatureCall = true
+		evidence = append(evidence, "Reads PackageInfo signing data")
 	}
 
 	if !hasSignatureCall {
@@ -482,11 +484,15 @@ func matchAntiTamperHash(m *types.SmaliMethod, c *types.SmaliClass, ctx *pattern
 			evidence = append(evidence, "Uses MessageDigest for hashing")
 			lines = append(lines, inv.Line)
 		}
-		if strings.Contains(inv.Class, "Signature") || inv.Method == "checkSignatures" || inv.Method == "getPackageInfo" {
+		if isPackageSignatureCheckInvoke(inv) {
 			hasPkgOrSig = true
 			evidence = append(evidence, fmt.Sprintf("Calls signature API: %s", inv.Method))
 			lines = append(lines, inv.Line)
 		}
+	}
+	if hasPackageInfoSignatureRead(m) {
+		hasPkgOrSig = true
+		evidence = append(evidence, "Reads PackageInfo signing data")
 	}
 
 	if hasDigest && hasPkgOrSig {
@@ -498,6 +504,49 @@ func matchAntiTamperHash(m *types.SmaliMethod, c *types.SmaliClass, ctx *pattern
 		}
 	}
 	return nil
+}
+
+// isPackageSignatureCheckInvoke recognizes Android package-signing APIs, not
+// cryptographic classes whose names happen to contain "Signature" (such as
+// HSS/LMS signature schemes). getPackageInfo alone only reads metadata and is
+// handled separately when code also reads the PackageInfo signing fields.
+func isPackageSignatureCheckInvoke(inv types.Invoke) bool {
+	class := strings.ToLower(strings.ReplaceAll(inv.Class, ".", "/"))
+	packageManager := strings.Contains(class, "android/content/pm/packagemanager") ||
+		strings.Contains(class, "android/content/pm/ipackagemanager")
+	switch inv.Method {
+	case "checkSignatures":
+		// The method name is sufficiently specific for old fixtures that omit
+		// an owner; when an owner is present, require the Android package API.
+		return class == "" || packageManager
+	case "hasSigningCertificate":
+		return packageManager
+	default:
+		return false
+	}
+}
+
+func hasPackageInfoSignatureRead(m *types.SmaliMethod) bool {
+	hasPackageInfoLookup := false
+	for _, inv := range m.Invokes {
+		class := strings.ToLower(strings.ReplaceAll(inv.Class, ".", "/"))
+		if inv.Method == "getPackageInfo" && (strings.Contains(class, "android/content/pm/packagemanager") ||
+			strings.Contains(class, "android/content/pm/ipackagemanager")) {
+			hasPackageInfoLookup = true
+			break
+		}
+	}
+	if !hasPackageInfoLookup {
+		return false
+	}
+	for _, field := range m.FieldAccesses {
+		class := strings.ToLower(strings.ReplaceAll(field.Class, ".", "/"))
+		if strings.Contains(class, "android/content/pm/packageinfo") &&
+			(field.Field == "signatures" || field.Field == "signingInfo") && field.IsRead {
+			return true
+		}
+	}
+	return false
 }
 
 func matchNetworkLicenseValidation(m *types.SmaliMethod, c *types.SmaliClass, ctx *patternContext) *types.PatternMatch {

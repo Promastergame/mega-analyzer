@@ -3,13 +3,18 @@ package pipeline
 
 import (
 	"bytes"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
+	"mega-analyzer/pkg/internal/finding"
+	"mega-analyzer/pkg/internal/manifestaudit"
 	"mega-analyzer/pkg/internal/types"
 )
 
-// dangerousPermissions — permissions classified as "dangerous" by Android (runtime permissions).
+// dangerousPermissions records Android's dangerous protection class. The grant
+// model also depends on target/runtime API and is explained for each declaration.
 var dangerousPermissions = map[string]struct{}{
 	"android.permission.READ_CALENDAR":                   {},
 	"android.permission.WRITE_CALENDAR":                  {},
@@ -49,19 +54,12 @@ var dangerousPermissions = map[string]struct{}{
 	"android.permission.READ_MEDIA_VISUAL_USER_SELECTED": {},
 }
 
-// highRiskPermissions — permissions that pose elevated security/privacy risk.
-var highRiskPermissions = map[string]struct{}{
-	"android.permission.SYSTEM_ALERT_WINDOW":                 {},
-	"android.permission.WRITE_SETTINGS":                      {},
-	"android.permission.REQUEST_INSTALL_PACKAGES":            {},
-	"android.permission.REQUEST_DELETE_PACKAGES":             {},
-	"android.permission.BIND_ACCESSIBILITY_SERVICE":          {},
-	"android.permission.BIND_DEVICE_ADMIN":                   {},
-	"android.permission.BIND_NOTIFICATION_LISTENER_SERVICE":  {},
-	"android.permission.PACKAGE_USAGE_STATS":                 {},
-	"android.permission.READ_LOGS":                           {},
-	"android.permission.CHANGE_NETWORK_STATE":                {},
+// These declarations have normal protection rather than dangerous/runtime
+// protection. App-store policy and platform lifecycle restrictions are separate
+// from the permission's protection class.
+var normalManifestPermissions = map[string]struct{}{
 	"android.permission.RECEIVE_BOOT_COMPLETED":              {},
+	"android.permission.CHANGE_NETWORK_STATE":                {},
 	"android.permission.FOREGROUND_SERVICE":                  {},
 	"android.permission.FOREGROUND_SERVICE_CAMERA":           {},
 	"android.permission.FOREGROUND_SERVICE_MICROPHONE":       {},
@@ -71,12 +69,26 @@ var highRiskPermissions = map[string]struct{}{
 	"android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE": {},
 	"android.permission.FOREGROUND_SERVICE_SPECIAL_USE":      {},
 	"android.permission.QUERY_ALL_PACKAGES":                  {},
-	"android.permission.SCHEDULE_EXACT_ALARM":                {},
 	"android.permission.USE_EXACT_ALARM":                     {},
 }
 
+// highRiskPermissions — permissions that pose elevated security/privacy risk.
+var highRiskPermissions = map[string]struct{}{
+	"android.permission.SYSTEM_ALERT_WINDOW":                {},
+	"android.permission.WRITE_SETTINGS":                     {},
+	"android.permission.REQUEST_INSTALL_PACKAGES":           {},
+	"android.permission.REQUEST_DELETE_PACKAGES":            {},
+	"android.permission.BIND_ACCESSIBILITY_SERVICE":         {},
+	"android.permission.BIND_DEVICE_ADMIN":                  {},
+	"android.permission.BIND_NOTIFICATION_LISTENER_SERVICE": {},
+	"android.permission.PACKAGE_USAGE_STATS":                {},
+	"android.permission.READ_LOGS":                          {},
+	"android.permission.SCHEDULE_EXACT_ALARM":               {},
+}
+
 // ManifestInfoDetector extracts comprehensive app metadata, security attributes,
-// permissions (with risk classification), and exported components from AndroidManifest.xml.
+// permissions (with risk classification) from AndroidManifest.xml. Component
+// inventory is owned by the structured manifest bridge.
 type ManifestInfoDetector struct {
 	// Core metadata
 	manifestPkgRe  *regexp.Regexp
@@ -98,13 +110,7 @@ type ManifestInfoDetector struct {
 	// Permissions
 	permRe *regexp.Regexp
 
-	// Exported components
-	componentRe  *regexp.Regexp
-	exportedAttr *regexp.Regexp
-	nameAttr     *regexp.Regexp
-
-	maxPerms      int
-	maxComponents int
+	maxPerms int
 }
 
 func NewManifestInfoDetector() *ManifestInfoDetector {
@@ -129,13 +135,7 @@ func NewManifestInfoDetector() *ManifestInfoDetector {
 		// Permissions: both uses-permission and uses-permission-sdk-23
 		permRe: regexp.MustCompile(`(?is)<uses-permission(?:-sdk-23)?\s[^>]*\bandroid:name\s*=\s*"([^"]+)"`),
 
-		// Component detection for exported analysis
-		componentRe:  regexp.MustCompile(`(?is)<(activity|service|receiver|provider)(\s[^>]*)/?>`),
-		exportedAttr: regexp.MustCompile(`(?i)\bandroid:exported\s*=\s*"true"`),
-		nameAttr:     regexp.MustCompile(`(?i)\bandroid:name\s*=\s*"([^"]+)"`),
-
-		maxPerms:      100,
-		maxComponents: 200,
+		maxPerms: 100,
 	}
 }
 
@@ -157,7 +157,6 @@ func (d *ManifestInfoDetector) Detect(ctx *FileDetectContext, analysis *types.Fi
 	d.extractAppAttributes(ctx, analysis)
 	d.extractSdkVersions(ctx, analysis)
 	d.extractPermissions(ctx, analysis)
-	d.extractExportedComponents(ctx, analysis)
 }
 
 // isAndroidManifest checks if the file path ends with AndroidManifest.xml
@@ -213,6 +212,9 @@ func (d *ManifestInfoDetector) extractAppAttributes(ctx *FileDetectContext, anal
 	// Application label (informational)
 	if m := d.appLabelRe.FindSubmatchIndex(ctx.Content); len(m) >= 4 {
 		label := string(ctx.Content[m[2]:m[3]])
+		if ctx.Job.Path != "" {
+			label = manifestaudit.ResolveAppLabel(filepath.Dir(ctx.Job.Path), label)
+		}
 		line := lineAt(ctx.LineOffsets, m[0])
 		analysis.Matches = append(analysis.Matches, newMatch(
 			types.CategoryManifestInfo,
@@ -227,7 +229,7 @@ func (d *ManifestInfoDetector) extractAppAttributes(ctx *FileDetectContext, anal
 		analysis.Matches = append(analysis.Matches, newMatch(
 			types.CategoryManifestInfo,
 			analysis.Path, line,
-			"Application is debuggable", "true", true,
+			"Application is debuggable", "android:debuggable=true", true,
 		))
 	}
 
@@ -238,7 +240,7 @@ func (d *ManifestInfoDetector) extractAppAttributes(ctx *FileDetectContext, anal
 			types.CategoryManifestInfo,
 			analysis.Path, line,
 			// A hardening note, not a crack indicator — never critical.
-			"Application allows backup", "true", false,
+			"Application allows backup", "android:allowBackup=true", false,
 		))
 	}
 
@@ -248,7 +250,7 @@ func (d *ManifestInfoDetector) extractAppAttributes(ctx *FileDetectContext, anal
 		analysis.Matches = append(analysis.Matches, newMatch(
 			types.CategoryManifestInfo,
 			analysis.Path, line,
-			"Cleartext traffic allowed", "true", true,
+			"Cleartext traffic allowed", "android:usesCleartextTraffic=true", true,
 		))
 	}
 
@@ -295,6 +297,10 @@ func (d *ManifestInfoDetector) extractPermissions(ctx *FileDetectContext, analys
 	}
 
 	seen := make(map[string]struct{}, len(matches))
+	targetSDK := 0
+	if target := d.targetSdkRe.FindSubmatch(ctx.Content); len(target) == 2 {
+		targetSDK, _ = strconv.Atoi(string(target[1]))
+	}
 	for _, m := range matches {
 		if len(m) < 4 {
 			continue
@@ -313,71 +319,50 @@ func (d *ManifestInfoDetector) extractPermissions(ctx *FileDetectContext, analys
 		// Classify risk level
 		desc, _ := d.classifyPermission(perm)
 
-		analysis.Matches = append(analysis.Matches, newMatch(
+		match := newMatch(
 			types.CategoryManifestPermission,
 			analysis.Path, line,
 			desc, perm, false,
-		))
+		)
+		match.Score = 0
+		match.Metadata["finding_kind"] = "inventory"
+		match.Metadata["permission_class"] = desc
+		if _, normal := normalManifestPermissions[perm]; normal {
+			match.Metadata["protection_level"] = "normal"
+		} else if _, dangerous := dangerousPermissions[perm]; dangerous {
+			match.Metadata["protection_level"] = "dangerous"
+		}
+		match.Metadata["grant_status"] = "not_established"
+		match.EvidenceType = "permission_declaration"
+		match.Explanation = &finding.Explanation{Status: "observation", Summary: desc + ": " + perm,
+			Limitations: []string{"A manifest declaration does not establish a granted permission, API use, collection, transmission or malware behavior."}}
+		if _, dangerous := dangerousPermissions[perm]; dangerous {
+			model := "unknown_platform_and_target"
+			grantNote := "The permission grant model depends on the effective target SDK and the Android version running the app; current grants are not available in static manifest evidence."
+			if targetSDK > 0 && targetSDK < 23 {
+				model = "legacy_target_compatibility"
+				grantNote = "This legacy target normally uses install-time or compatibility grants for dangerous permissions. Platform restrictions, revocation and the current grant state still require runtime evidence."
+			} else if targetSDK >= 23 {
+				model = "runtime_on_android_6_plus"
+				grantNote = "For this target, dangerous permissions normally use runtime requests on Android 6.0 and later. Earlier platforms and permission-specific restrictions may differ; a declaration is not a grant."
+			}
+			match.Metadata["permission_grant_model"] = model
+			match.Explanation.Limitations = append(match.Explanation.Limitations, grantNote)
+		}
+		analysis.Matches = append(analysis.Matches, match)
 	}
 }
 
 // classifyPermission returns (description, isSuspicious) based on permission risk level.
 func (d *ManifestInfoDetector) classifyPermission(perm string) (string, bool) {
+	if _, ok := normalManifestPermissions[perm]; ok {
+		return "Normal permission declaration", false
+	}
 	if _, ok := highRiskPermissions[perm]; ok {
 		return "High-risk permission", true
 	}
 	if _, ok := dangerousPermissions[perm]; ok {
-		return "Dangerous permission (runtime)", true
+		return "Dangerous permission declaration", true
 	}
 	return "Declared permission", false
-}
-
-// extractExportedComponents finds activities, services, receivers, and providers
-// with android:exported="true".
-func (d *ManifestInfoDetector) extractExportedComponents(ctx *FileDetectContext, analysis *types.FileAnalysis) {
-	matches := d.componentRe.FindAllSubmatchIndex(ctx.Content, d.maxComponents)
-	if len(matches) == 0 {
-		return
-	}
-
-	seen := make(map[string]struct{}, len(matches))
-	for _, m := range matches {
-		// m[0]:m[1] = full match, m[2]:m[3] = component type, m[4]:m[5] = attributes (may be -1)
-		if len(m) < 6 || m[4] < 0 || m[5] < 0 {
-			continue
-		}
-		attrs := ctx.Content[m[4]:m[5]]
-
-		// Check for android:exported="true"
-		if !d.exportedAttr.Match(attrs) {
-			continue
-		}
-
-		// Extract android:name
-		nameMatch := d.nameAttr.FindSubmatch(attrs)
-		if nameMatch == nil {
-			continue
-		}
-		name := string(bytes.TrimSpace(nameMatch[1]))
-		if name == "" {
-			continue
-		}
-
-		compType := string(ctx.Content[m[2]:m[3]])
-		key := compType + ":" + name
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-
-		line := lineAt(ctx.LineOffsets, m[0])
-		desc := "Exported " + compType
-		// Inventory entry, not a vulnerability — the launcher activity of
-		// every app is exported by design. Never critical.
-		analysis.Matches = append(analysis.Matches, newMatch(
-			types.CategoryManifestInfo,
-			analysis.Path, line,
-			desc, name, false,
-		))
-	}
 }

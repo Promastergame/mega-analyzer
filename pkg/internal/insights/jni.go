@@ -2,12 +2,15 @@ package insights
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"mega-analyzer/pkg/internal/apkloader"
 	"mega-analyzer/pkg/internal/nativeartifacts"
 )
 
@@ -16,31 +19,55 @@ var invokeRegsRe = regexp.MustCompile(`\{([^}]*)\}`)
 var jniSymbolRe = regexp.MustCompile(`Java_[A-Za-z0-9_]+`)
 
 func AnalyzeJNI(target string) (*JNIReport, error) {
-	files, err := LoadFiles(target, LoadOptions{MaxBytesPerFile: 32 << 20, IncludeBinary: true})
-	if err != nil {
+	files, err := LoadFiles(target, LoadOptions{MaxBytesPerFile: 32 << 20, IncludeBinary: true,
+		RequireComplete: true, AcceptPath: acceptsJNIPath})
+	if err != nil && !errors.Is(err, ErrIncompleteInput) {
 		return nil, err
 	}
-	report := &JNIReport{GeneratedAt: time.Now(), Target: target}
+	report := &JNIReport{GeneratedAt: time.Now(), Target: target, Status: "complete"}
 	classFiles := map[string]string{}
 	methodsByKey := map[string]NativeMethod{}
 	loadsByClass := map[string][]LibraryLoad{}
 	libsByName := map[string]NativeLibrary{}
+	var diagnostics []Finding
+	if err != nil {
+		report.Status = "incomplete"
+		diagnostics = append(diagnostics, Finding{Severity: "info", Category: "analysis_coverage", Path: target,
+			Title: "JNI input coverage incomplete", Detail: err.Error() + "; only complete loaded files were analyzed"})
+	}
+	consumeSmali := func(f ScannedFile) {
+		cls, loads, methods := scanSmaliJNI(f)
+		if cls != "" {
+			if _, seen := classFiles[cls]; seen {
+				return
+			}
+			classFiles[cls] = f.Path
+		}
+		report.LoadLibraries = append(report.LoadLibraries, loads...)
+		report.NativeMethods = append(report.NativeMethods, methods...)
+		for _, l := range loads {
+			loadsByClass[l.Class] = append(loadsByClass[l.Class], l)
+		}
+		for _, m := range methods {
+			methodsByKey[m.Class+"->"+m.Method] = m
+		}
+	}
 
 	for _, f := range files {
 		lower := strings.ToLower(f.Path)
 		switch {
 		case strings.HasSuffix(lower, ".smali"):
-			cls, loads, methods := scanSmaliJNI(f)
-			if cls != "" {
-				classFiles[cls] = f.Path
-			}
-			report.LoadLibraries = append(report.LoadLibraries, loads...)
-			report.NativeMethods = append(report.NativeMethods, methods...)
-			for _, l := range loads {
-				loadsByClass[l.Class] = append(loadsByClass[l.Class], l)
-			}
-			for _, m := range methods {
-				methodsByKey[m.Class+"->"+m.Method] = m
+			consumeSmali(f)
+		case strings.HasSuffix(lower, ".dex"):
+			err := apkloader.WalkDEXClassIRBytes(context.Background(), f.Data, func(class, ir string) error {
+				path := f.Path + "!/smali/" + strings.TrimSuffix(strings.TrimPrefix(class, "L"), ";") + ".smali"
+				consumeSmali(ScannedFile{Path: path, Data: []byte(ir), Size: int64(len(ir))})
+				return nil
+			})
+			if err != nil {
+				report.Status = "incomplete"
+				diagnostics = append(diagnostics, Finding{Severity: "info", Category: "analysis_coverage", Path: f.Path,
+					Title: "JNI DEX analysis incomplete", Detail: err.Error()})
 			}
 		case strings.HasSuffix(lower, ".so") || strings.HasSuffix(lower, ".dylib") || strings.HasSuffix(lower, ".dll"):
 			lib := scanNativeLibraryJNI(f)
@@ -126,8 +153,16 @@ func AnalyzeJNI(target string) (*JNIReport, error) {
 		return report.Bindings[i].JavaMethod < report.Bindings[j].JavaMethod
 	})
 	report.Score = scoreJNI(report)
-	report.Findings = buildJNIFindings(report)
+	report.Findings = append(buildJNIFindings(report), diagnostics...)
 	return report, nil
+}
+
+func acceptsJNIPath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".smali", ".dex", ".so", ".dylib", ".dll":
+		return true
+	}
+	return false
 }
 
 func scanSmaliJNI(f ScannedFile) (string, []LibraryLoad, []NativeMethod) {

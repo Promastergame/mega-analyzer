@@ -6,12 +6,27 @@ import (
 	"strings"
 )
 
+func bundleReportTitle(view ReportView) string {
+	if view.BundleAnalysis != nil {
+		for _, kind := range view.BundleAnalysis.Kinds {
+			if kind == "wsh_jscript" {
+				return "WSH/JScript Static Analysis Report"
+			}
+		}
+	}
+	return "JS/Hermes Bundle Analysis Report"
+}
+
 func bundleOverviewText(view ReportView) string {
 	s := view.BundleAnalysis
 	var b strings.Builder
 	fmt.Fprintf(&b, "Target: %s\nEngine: %s\nDate: %s\n", view.Meta.TargetName, view.Meta.EngineVersion, view.Meta.Timestamp)
 	fmt.Fprintf(&b, "Status: %s\nVerdict: %s\nBundle files: %d\nStrings scanned: %d / %d\nInformational observations: %d\nRisk signals: %d (not confirmed vulnerabilities)\nElapsed (prepare + scan + export): %.3fs\nDEX/Smali pipeline only: %.3fs\n", s.Status, s.Verdict, s.Files, s.StringsScanned, s.StringsTotal, s.Observations, s.RiskSignals, s.ElapsedSeconds, s.PipelineSeconds)
-	b.WriteString("\nURLs, bridge names and library feature strings are inventory, not proof of runtime use or exploitable vulnerabilities. Hermes disassembly/metadata is not recovered JavaScript; binary patch/recompile is unsupported.\n")
+	if strings.HasPrefix(bundleReportTitle(view), "WSH/") {
+		b.WriteString("\nStatic source inspection only. Embedded files are not extracted or analyzed. The source is read as text and is not executed.\n")
+	} else {
+		b.WriteString("\nURLs, bridge names and library feature strings are inventory, not proof of runtime use or exploitable vulnerabilities. Hermes disassembly/metadata is not recovered JavaScript; binary patch/recompile is unsupported.\n")
+	}
 	for _, st := range view.StaticOutputs {
 		fmt.Fprintf(&b, "\n%s: %s (%s)\n", st.Stage, st.Status, st.Path)
 		if c := st.Export; c != nil {
@@ -31,7 +46,7 @@ func bundleOverviewText(view ReportView) string {
 }
 
 func (r *HTMLReporter) buildBundleOverview(sb htmlWriter, view ReportView) {
-	sb.WriteString(`<section class="hero" id="overview"><div class="hero-content"><h1 class="hero-title">JS/Hermes Bundle Analysis Report</h1><div class="risk-badge">NOT ASSESSED — BUNDLE SCOPE ONLY</div><p>` + html.EscapeString(view.Meta.TargetName) + `</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">` + html.EscapeString(bundleOverviewText(view)) + `</pre></div></section>`)
+	sb.WriteString(`<section class="hero" id="overview"><div class="hero-content"><h1 class="hero-title">` + html.EscapeString(bundleReportTitle(view)) + `</h1><div class="risk-badge">NOT ASSESSED — BUNDLE SCOPE ONLY</div><p>` + html.EscapeString(view.Meta.TargetName) + `</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">` + html.EscapeString(bundleOverviewText(view)) + `</pre></div></section>`)
 }
 
 func (r *MarkdownRenderer) renderBundleOverview(view ReportView) {

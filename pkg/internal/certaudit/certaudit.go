@@ -19,23 +19,26 @@ import (
 
 // CertInfo holds parsed certificate details.
 type CertInfo struct {
-	Subject            string   `json:"subject"`
-	Issuer             string   `json:"issuer"`
-	SerialNumber       string   `json:"serial_number"`
-	ValidFrom          string   `json:"valid_from"`
-	ValidTo            string   `json:"valid_to"`
-	Expired            bool     `json:"expired"`
-	SignatureAlgorithm string   `json:"signature_algorithm"`
-	HashAlgorithm      string   `json:"hash_algorithm"`
-	PublicKeyAlgorithm string   `json:"public_key_algorithm"`
-	KeySize            int      `json:"key_size,omitempty"`
-	MD5                string   `json:"md5"`
-	SHA1               string   `json:"sha1"`
-	SHA256             string   `json:"sha256"`
-	SHA512             string   `json:"sha512"`
-	IsDebug            bool     `json:"is_debug"`
-	IsGoogleDebug      bool     `json:"is_google_debug"`
-	Issues             []string `json:"issues,omitempty"`
+	Subject              string   `json:"subject"`
+	Issuer               string   `json:"issuer"`
+	SerialNumber         string   `json:"serial_number"`
+	ValidFrom            string   `json:"valid_from"`
+	ValidTo              string   `json:"valid_to"`
+	Expired              bool     `json:"expired"`
+	SignatureAlgorithm   string   `json:"signature_algorithm"`
+	HashAlgorithm        string   `json:"hash_algorithm"`
+	PublicKeyAlgorithm   string   `json:"public_key_algorithm"`
+	KeySize              int      `json:"key_size,omitempty"`
+	MD5                  string   `json:"md5"`
+	SHA1                 string   `json:"sha1"`
+	SHA256               string   `json:"sha256"`
+	SHA512               string   `json:"sha512"`
+	IsDebug              bool     `json:"is_debug"`
+	IsGoogleDebug        bool     `json:"is_google_debug"`
+	SelfSigned           bool     `json:"self_signed"`
+	PublisherStatus      string   `json:"publisher_status"`
+	IdentityObservations []string `json:"identity_observations,omitempty"`
+	Issues               []string `json:"issues,omitempty"`
 }
 
 // Report holds the certificate audit result for an APK.
@@ -49,6 +52,7 @@ type Report struct {
 	Certs           []CertInfo `json:"certificates"`
 	Score           int        `json:"score"`
 	Verdict         string     `json:"verdict"`
+	SignatureStatus string     `json:"signature_status"`
 }
 
 const (
@@ -76,8 +80,9 @@ func AnalyzeAPK(apkPath string) (*Report, error) {
 	}
 
 	rep := &Report{
-		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
-		Target:      apkPath,
+		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
+		Target:          apkPath,
+		SignatureStatus: "unverified",
 	}
 
 	// V1 (JAR) signing detection
@@ -93,9 +98,6 @@ func AnalyzeAPK(apkPath string) (*Report, error) {
 					}
 				}
 			}
-			if name == "META-INF/MANIFEST.MF" {
-				rep.V1Signed = true
-			}
 		}
 	}
 
@@ -108,12 +110,16 @@ func AnalyzeAPK(apkPath string) (*Report, error) {
 	// digests and signatures check out.
 	if rep.V2Signed || rep.V3Signed {
 		if v, err := apkloader.VerifyV2V3Offline(apkPath); err == nil {
+			rep.SignatureStatus = "valid"
 			if cert, err := x509.ParseCertificate(v.SignerCertDER); err == nil {
 				rep.Certs = append(rep.Certs, *certToInfo(cert))
 			}
 		}
 	}
 	rep.Certs = dedupeCerts(rep.Certs)
+	if !rep.V1Signed && !rep.V2Signed && !rep.V3Signed {
+		rep.SignatureStatus = "unsigned"
+	}
 
 	// Janus (CVE-2017-13156): a DEX payload prepended before a ZIP local file
 	// header is only exploitable when v2/v3 signing (which covers the whole
@@ -199,6 +205,17 @@ func certToInfo(cert *x509.Certificate) *CertInfo {
 		SHA512:             fmt.Sprintf("%x", sha512Hash(cert.Raw)),
 		IsDebug:            isDebugCert(cert),
 		IsGoogleDebug:      isGoogleDebugCert(cert),
+		SelfSigned:         bytes.Equal(cert.RawSubject, cert.RawIssuer) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil,
+		PublisherStatus:    "unverified",
+	}
+	if info.SelfSigned {
+		info.PublisherStatus = "self-signed / unverified"
+	}
+	if len(cert.Subject.Organization) == 0 && len(cert.Subject.OrganizationalUnit) == 0 && len(cert.Subject.Country) == 0 {
+		info.IdentityObservations = append(info.IdentityObservations, "Subject has no organization, organizational unit or country; the common name is self-asserted")
+	}
+	if age := now.Sub(cert.NotBefore); age >= 0 && age <= 30*24*time.Hour {
+		info.IdentityObservations = append(info.IdentityObservations, "Certificate issued within the last 30 days")
 	}
 	// KeySize extraction would need crypto/rsa type assertion; skip for brevity.
 	_ = cert.PublicKey
@@ -214,9 +231,8 @@ func certToInfo(cert *x509.Certificate) *CertInfo {
 		strings.Contains(info.SignatureAlgorithm, "SHA1") {
 		info.Issues = append(info.Issues, "Weak signature algorithm")
 	}
-	if cert.NotAfter.Sub(cert.NotBefore) > 365*30*24*time.Hour {
-		info.Issues = append(info.Issues, "Very long validity period (>30 years)")
-	}
+	// Android release keys routinely remain valid for 50–100 years. A long
+	// lifetime says nothing about publisher trust and is not a security issue.
 	return info
 }
 
@@ -387,6 +403,9 @@ func le64(b []byte) uint64 {
 
 func scoreReport(rep *Report) int {
 	score := 0
+	if !rep.V1Signed && !rep.V2Signed && !rep.V3Signed {
+		score += 40 // absent APK signing is never a secure result
+	}
 	if rep.V1Signed && !rep.V2Signed {
 		score += 20 // v1-only is less secure
 	}
@@ -407,6 +426,11 @@ func scoreReport(rep *Report) int {
 			c.SignatureAlgorithm == x509.SHA1WithRSA.String() {
 			score += 20
 		}
+	}
+	if len(rep.Certs) == 0 {
+		// A detected but unreadable signing block proves no signer. Do not
+		// reward its scheme marker with a clean certificate audit.
+		score = max(score, 20)
 	}
 	if score < 0 {
 		score = 0

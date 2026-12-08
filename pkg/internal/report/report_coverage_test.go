@@ -148,8 +148,8 @@ func TestShortReportOptions_Values(t *testing.T) {
 
 func TestFullReportOptions_Values(t *testing.T) {
 	opts := FullReportOptions()
-	if !opts.ShowEmptyGroups {
-		t.Error("full report should show empty groups")
+	if opts.ShowEmptyGroups {
+		t.Error("full report should omit empty groups unless explicitly requested")
 	}
 	if opts.MaxHotspots < 50 {
 		t.Error("full report should have high hotspot limit")
@@ -161,8 +161,8 @@ func TestAllReportOptions_Values(t *testing.T) {
 	if opts.MaxHotspots != 0 {
 		t.Error("all report should have unlimited hotspots (0)")
 	}
-	if !opts.ShowEmptyGroups {
-		t.Error("all report should show empty groups")
+	if opts.ShowEmptyGroups {
+		t.Error("all report should omit empty groups unless explicitly requested")
 	}
 }
 
@@ -916,15 +916,6 @@ func TestComputeSuspicionScore(t *testing.T) {
 	}
 }
 
-func TestClassifySuspicionScore(t *testing.T) {
-	for _, s := range []int{0, 20, 40, 60, 80, 100} {
-		label, class, rec := classifySuspicionScore(s)
-		if label == "" || class == "" || rec == "" {
-			t.Errorf("classifySuspicionScore(%d) returned empty", s)
-		}
-	}
-}
-
 func TestIconFunctions(t *testing.T) {
 	_ = icon("warning")
 	_ = iconWithClass("warning", "text-red")
@@ -961,13 +952,6 @@ func TestInferFileContext(t *testing.T) {
 	}
 }
 
-func TestGaugeNeedle(t *testing.T) {
-	for i := 0; i <= 100; i += 10 {
-		_ = gaugeNeedleX(i)
-		_ = gaugeNeedleY(i)
-	}
-}
-
 func TestSortStringMap(t *testing.T) {
 	m := map[string]interface{}{
 		"b": 2,
@@ -998,39 +982,5 @@ func TestGenerateFullReport(t *testing.T) {
 	err := GenerateFullReport(r, dir)
 	if err != nil {
 		t.Fatalf("GenerateFullReport failed: %v", err)
-	}
-}
-
-// TestClassifySuspicionScoreBandsAlignedWithRating locks the verdict-band
-// alignment with the rating scale (CRITICAL level at >= 85). Measured
-// motivation (2026-11-04): a clean FOSS editor showed "HIGHLY SUSPICIOUS /
-// Do Not Install" at overall 80-100 driven by hygiene findings while its
-// malware category was LOW.
-func TestClassifySuspicionScoreBandsAlignedWithRating(t *testing.T) {
-	cases := []struct {
-		score int
-		label string
-		class string
-	}{
-		{100, "HIGHLY SUSPICIOUS", "critical"},
-		{85, "HIGHLY SUSPICIOUS", "critical"},
-		{84, "SUSPICIOUS", "high"},
-		{80, "SUSPICIOUS", "high"},
-		{65, "SUSPICIOUS", "high"},
-		{64, "MODERATE CONCERN", "medium"},
-		{40, "MODERATE CONCERN", "medium"},
-		{39, "LOW RISK", "low"},
-		{20, "LOW RISK", "low"},
-		{19, "CLEAN", "clean"},
-		{0, "CLEAN", "clean"},
-	}
-	for _, tc := range cases {
-		label, class, rec := classifySuspicionScore(tc.score)
-		if label != tc.label || class != tc.class {
-			t.Errorf("classifySuspicionScore(%d) = %q/%q, want %q/%q", tc.score, label, class, tc.label, tc.class)
-		}
-		if rec == "" {
-			t.Errorf("classifySuspicionScore(%d) returned empty recommendation", tc.score)
-		}
 	}
 }

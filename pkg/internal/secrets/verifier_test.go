@@ -109,8 +109,8 @@ func TestVerifyStructure_JWTValidBoosts(t *testing.T) {
 
 func TestVerifyStructure_PrivateKey(t *testing.T) {
 	v := VerifyStructure("secret/private-key", "-----BEGIN RSA PRIVATE KEY-----")
-	if !v.Verified {
-		t.Error("PEM marker should verify")
+	if v.Verified {
+		t.Error("PEM parser marker must not verify without a body and closing delimiter")
 	}
 }
 

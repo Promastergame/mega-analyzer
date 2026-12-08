@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"fmt"
 	"mega-analyzer/pkg/internal/networkrefs"
+	"mega-analyzer/pkg/internal/secrets"
 	"net"
 	"regexp"
 	"strings"
@@ -61,8 +62,8 @@ func NewVulnCryptoDetector() *VulnCryptoDetector {
 		{[]byte("desedekeyspec"), "3des", "Triple-DES key — prefer AES-256", types.CategoryWeakCrypto, false},
 		{[]byte(`secretkeyfactory.getinstance("des"`), "des_key", "DES key factory — 56-bit key, breakable", types.CategoryWeakCrypto, true},
 		// RSA without padding
-		{[]byte(`"rsa/ecb/nopadding"`), "rsa_nopad", "RSA/ECB/NoPadding — textbook RSA, vulnerable to many attacks", types.CategoryWeakCrypto, true},
-		{[]byte(`"rsa/none/nopadding"`), "rsa_nopad", "RSA/None/NoPadding — no semantic security", types.CategoryWeakCrypto, true},
+		{[]byte(`"rsa/ecb/nopadding"`), "rsa_nopad", "Raw RSA reference; caller-supplied encoding needs review", types.CategoryCryptoObservation, false},
+		{[]byte(`"rsa/none/nopadding"`), "rsa_nopad", "Raw RSA reference; caller-supplied encoding needs review", types.CategoryCryptoObservation, false},
 		// Random seed
 		{[]byte("securerandom().setseed("), "seeded_rng", "SecureRandom seeded with constant — deterministic output", types.CategoryWeakCrypto, true},
 	}
@@ -88,26 +89,20 @@ func (d *VulnCryptoDetector) Detect(ctx *FileDetectContext, analysis *types.File
 		detectWeakCryptoFieldInits(ctx, analysis)
 		return
 	}
+	first := len(analysis.Matches)
 	d.ac.findMatches(ctx.ContentLower, ctx, analysis)
-
-	// Combination: MD5/SHA-1 digest used near password/credential context
-	// is an escalation (password hashing with a broken algorithm).
-	hasMD5 := bytes.Contains(ctx.ContentLower, []byte(`messagedigest.getinstance("md5")`)) ||
-		bytes.Contains(ctx.ContentLower, []byte(`messagedigest.getinstance("sha-1")`))
-	if hasMD5 {
-		hasPassCtx := bytes.Contains(ctx.ContentLower, []byte("password")) ||
-			bytes.Contains(ctx.ContentLower, []byte("passwd")) ||
-			bytes.Contains(ctx.ContentLower, []byte("credentials")) ||
-			bytes.Contains(ctx.ContentLower, []byte("auth"))
-		if hasPassCtx {
-			idx := bytes.Index(ctx.ContentLower, []byte("messagedigest"))
-			analysis.Matches = append(analysis.Matches, newMatch(
-				types.CategoryWeakCrypto, analysis.Path,
-				lineAt(ctx.LineOffsets, idx),
-				"MD5/SHA-1 used for password or credential hashing — use bcrypt/PBKDF2",
-				"MessageDigest + password context",
-				true,
-			))
+	for i := first; i < len(analysis.Matches); i++ {
+		match := &analysis.Matches[i]
+		if match.Pattern == `messagedigest.getinstance("md5")` || match.Pattern == `messagedigest.getinstance("sha-1")` {
+			// This fallback has no method/register context. A password or
+			// auth string elsewhere in a source/config file cannot establish
+			// that the digest protects credentials.
+			markDigestReview(match, "Legacy digest factory reference found without AST/data-flow resolution of its security purpose.")
+		} else {
+			// Byte matches also occur in algorithm lists, documentation and
+			// configuration. Preserve the reference for review; only the
+			// structured path above establishes a crypto API operation.
+			markUnstructuredCryptoReview(match)
 		}
 	}
 }
@@ -197,6 +192,19 @@ func (d *VulnSecretDetector) Detect(ctx *FileDetectContext, analysis *types.File
 		}
 		if e.group == "sendgrid" && !looksLikeSendGridKeyAt(ctx.Content, idx) {
 			continue
+		}
+		if strings.HasPrefix(e.group, "pem_") {
+			// Parser/formatter delimiter constants are not embedded keys.
+			valid := false
+			for _, block := range secrets.PrivateKeyBlocks(string(ctx.Content), 100) {
+				if idx >= block[0] && idx < block[1] {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				continue
+			}
 		}
 		analysis.Matches = append(analysis.Matches, newMatch(
 			e.category, analysis.Path,
@@ -339,8 +347,37 @@ func (d *VulnNetworkDetector) Detect(ctx *FileDetectContext, analysis *types.Fil
 	}
 
 	d.detectCleartextURLs(ctx, analysis)
+	detectNamedTLSSocketFactory(ctx.Class, analysis)
 
 	for _, issue := range detectTLSSemantics(ctx.Content, ctx.ContentLower, ctx.FileType) {
+		if issue.native {
+			match := newMatch(types.CategoryNetwork, analysis.Path, lineAt(ctx.LineOffsets, issue.offset), issue.description, issue.evidence, false)
+			match.Severity, match.Score, match.Scored.Confidence = types.SeverityInfo, 0, issue.confidence
+			match.EvidenceType = "native_method_declaration"
+			match.Metadata = map[string]string{"rule_id": issue.ruleID, "detector": d.Name(), "finding_kind": "inventory"}
+			match.RequiredNextEvidence = "Resolve the native implementation to assess certificate validation or pinning."
+			analysis.Matches = append(analysis.Matches, match)
+			continue
+		}
+		if isOkHTTPDisabledHostnameVerifierLibrary(analysis, ctx.Class, issue) {
+			// OkHttp ships this helper as an explicit opt-out callback, but the
+			// helper's presence alone does not establish that an application
+			// client installs it. Keep the fact visible without scoring an
+			// insecure-TLS vulnerability when no app path reaches the helper.
+			match := newMatch(types.CategoryNetwork, analysis.Path,
+				lineAt(ctx.LineOffsets, issue.offset),
+				"OkHttp DisabledHostnameVerifier helper present; application use is not established",
+				issue.evidence, false)
+			match.Severity, match.Score = types.SeverityInfo, 0
+			match.EvidenceType = "library_semantic_inventory"
+			match.Metadata = map[string]string{
+				"rule_id":      issue.ruleID,
+				"detector":     d.Name(),
+				"finding_kind": "inventory",
+			}
+			analysis.Matches = append(analysis.Matches, match)
+			continue
+		}
 		match := newMatch(
 			types.CategoryInsecureTLS, analysis.Path,
 			lineAt(ctx.LineOffsets, issue.offset),
@@ -350,15 +387,25 @@ func (d *VulnNetworkDetector) Detect(ctx *FileDetectContext, analysis *types.Fil
 		match.Severity = types.SeverityHigh
 		match.EvidenceType = "semantic_method_analysis"
 		match.Metadata = map[string]string{
-			"rule_id":  issue.ruleID,
-			"detector": d.Name(),
+			"rule_id":      issue.ruleID,
+			"detector":     d.Name(),
+			"finding_kind": "vulnerability",
 		}
 		analysis.Matches = append(analysis.Matches, match)
 	}
 }
 
+func isOkHTTPDisabledHostnameVerifierLibrary(analysis *types.FileAnalysis, class *types.SmaliClass, issue tlsIssue) bool {
+	if analysis == nil || class == nil || !analysis.IsLibrary || analysis.IsAppCode ||
+		issue.ruleID != "network.tls.hostname_verifier_true" {
+		return false
+	}
+	name := strings.ToLower(strings.ReplaceAll(class.Name, ".", "/"))
+	return name == "okhttp3/internal/platform/conscryptplatform$disabledhostnameverifier"
+}
+
 func (d *VulnNetworkDetector) detectCleartextURLs(ctx *FileDetectContext, analysis *types.FileAnalysis) {
-	if !ctx.IsAppCode {
+	if !ctx.IsAppCode || networkrefs.IsLicenseDocumentPath(analysis.Path) {
 		return
 	}
 	seen := make(map[string]bool)
@@ -373,12 +420,23 @@ func (d *VulnNetworkDetector) detectCleartextURLs(ctx *FileDetectContext, analys
 			continue
 		}
 		raw, _ := extractURLBytes(ctx.Content, idx)
-		if raw == "" || seen[raw] {
+		if raw == "" || seen[raw] || networkrefs.IsLicenseReference(raw, "") {
 			continue
 		}
 		host, _, _, _ := parseEndpoint(raw)
 		ip := net.ParseIP(host)
 		if host == "" || host == "localhost" || host == "10.0.2.2" || (ip != nil && ip.IsLoopback()) {
+			continue
+		}
+		// A real reference points at a dotted domain or a non-loopback IP and
+		// stays short. Static compression dictionaries embedded in native
+		// libraries (observed: the Brotli dictionary inside libadb.so) contain
+		// prose fragments after "http://" that extract as multi-hundred-byte
+		// "URLs" with dotless hosts — not endpoints, never reachable.
+		if ip == nil && !networkrefs.IsRecoveredHostname(host) {
+			continue
+		}
+		if len(raw) > 300 {
 			continue
 		}
 		seen[raw] = true
@@ -539,7 +597,7 @@ func (d *VulnWebViewDetector) Detect(ctx *FileDetectContext, analysis *types.Fil
 	if ctx.FileType != types.FileTypeSmali {
 		return
 	}
-	if !bytes.Contains(ctx.ContentLower, []byte("webview")) {
+	if !bytes.Contains(ctx.ContentLower, []byte("webview")) && !bytes.Contains(ctx.ContentLower, []byte("websettings")) {
 		return
 	}
 

@@ -372,7 +372,7 @@ analysis depth, and the `-report {short|default|full|all}` flag sets report deta
 analysis_output/
 ├── REPORT.html                 # interactive report (open this one first)
 ├── REPORT.md                   # Markdown for issues and wikis
-├── analysis.json               # machine-readable findings
+├── analysis.json               # with -json-export=compact|app|full: machine-readable findings
 ├── analysis.sarif              # with -sarif: GitHub and GitLab code scanning
 ├── PATCHES.md                  # proposed patches
 ├── PATCHES_WITH_FIX.md         # patches with the fix applied

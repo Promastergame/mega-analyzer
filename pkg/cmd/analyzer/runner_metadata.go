@@ -52,6 +52,24 @@ func coreRunMetadata(opts *CLIOptions, cfg *config.Config, result *types.Analysi
 		result.DataFlowStats.Cancelled || result.DataFlowStats.LimitReached || result.DataFlowStats.SliceLimitReached:
 		run.Status, run.StopReason = "incomplete", "coverage_limits_or_errors"
 	}
+	if skipped := result.Coverage.SkippedAPKResources; skipped > 0 {
+		if run.Status == "complete" {
+			run.Status, run.StopReason = "incomplete", "archive_resources_omitted"
+		}
+		run.Limitations = append(run.Limitations, fmt.Sprintf("%d APK resource entries were omitted during extraction because they failed ZIP checksum validation or were marked as encrypted.", skipped))
+	}
+	if skipped := result.Coverage.SkippedAPKEntries - result.Coverage.SkippedAPKResources; skipped > 0 {
+		if run.Status == "complete" {
+			run.Status, run.StopReason = "incomplete", "archive_entries_omitted"
+		}
+		run.Limitations = append(run.Limitations, fmt.Sprintf("%d non-resource APK entries or other archive files were omitted due to ZIP integrity, compression, or extraction path limits. Remaining readable files were analyzed.", skipped))
+	}
+	if recovery := result.CodeRecovery; recovery != nil && (recovery.Status == "incomplete" || recovery.UnresolvedSources > 0 || recovery.Budgeted > 0) {
+		if run.Status == "complete" {
+			run.Status, run.StopReason = "incomplete", "embedded_code_unresolved"
+		}
+		run.Limitations = append(run.Limitations, fmt.Sprintf("Embedded code recovery is incomplete: %d unresolved sources and %d resource-limit events. The visible code cannot establish safety of the application.", recovery.UnresolvedSources, recovery.Budgeted))
+	}
 	if result.DataFlowStats.SlicesTruncated > 0 {
 		run.Limitations = append(run.Limitations, fmt.Sprintf("Data-flow analysis reached its slice budget: %d slices truncated; %d slice steps performed. Retained paths need review and undiscovered paths remain possible.", result.DataFlowStats.SlicesTruncated, result.DataFlowStats.SliceSteps))
 	}

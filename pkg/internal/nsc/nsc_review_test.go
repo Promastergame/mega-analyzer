@@ -132,7 +132,7 @@ func TestReviewRecursiveLocateEndToEnd(t *testing.T) {
 	}
 	manPath := filepath.Join(dir, "resources", "AndroidManifest.xml")
 	man := `<manifest xmlns:android="http://schemas.android.com/apk/res/android">` +
-		`<application android:debuggable="true" /></manifest>`
+		`<application android:debuggable="true" android:networkSecurityConfig="@xml/network_security_config" /></manifest>`
 	if err := os.WriteFile(manPath, []byte(man), 0o644); err != nil {
 		t.Fatal(err)
 	}

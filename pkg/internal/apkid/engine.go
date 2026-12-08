@@ -2,6 +2,7 @@ package apkid
 
 import (
 	"bytes"
+	"fmt"
 
 	dexpkg "mega-analyzer/pkg/internal/apkid/dex"
 )
@@ -57,8 +58,9 @@ func newRuleEngine(rules []Rule) *ruleEngine {
 
 // EvalResult holds the outcome of evaluating one rule against one file.
 type EvalResult struct {
-	Rule     *Rule
-	Evidence string
+	Rule              *Rule
+	Evidence          string
+	ObservationReason string
 }
 
 // EvalFile evaluates all rules against a single file and returns every rule
@@ -86,6 +88,13 @@ func (e *ruleEngine) EvalFile(
 
 		// Scope filter: skip rules that don't apply to this file type.
 		if r.Scopes != ScopeAny && (r.Scopes&scope) == 0 {
+			continue
+		}
+		// APK-scope evaluation is opt-in per rule: ScopeAny rules target real
+		// file entries, and running them over raw archive bytes would
+		// double-count stored-entry content (resources.arsc string pools are
+		// stored uncompressed inside the zip).
+		if scope == ScopeApk && r.Scopes != ScopeApk {
 			continue
 		}
 
@@ -192,6 +201,17 @@ func (e *ruleEngine) evalMatcher(
 		}
 		if loc := m.compiled.FindIndex(data); loc != nil {
 			return string(data[loc[0]:loc[1]]), true
+		}
+		return "", false
+
+	case KindContentHex:
+		if m.hexFixed == nil {
+			return "", false
+		}
+		if off := findHexPattern(data, m.hexFixed, m.hexWild); off >= 0 {
+			// Hex evidence, not raw bytes: opcode shapes are binary and the
+			// report should stay readable.
+			return fmt.Sprintf("hex %s matched at offset %#x", m.Pattern, off), true
 		}
 		return "", false
 

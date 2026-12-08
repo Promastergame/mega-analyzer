@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html"
-	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -203,6 +202,12 @@ func iconForGroup(group string) string {
 		return icon("world")
 	case types.GroupTechnical:
 		return icon("tool")
+	case types.GroupDevice:
+		return icon("device-mobile")
+	case types.GroupCodeLoading:
+		return icon("code")
+	case types.GroupManifest:
+		return icon("file-code")
 	case types.GroupResources:
 		return icon("folder")
 	default:
@@ -356,72 +361,72 @@ func inferFileContext(filePath string) string {
 }
 
 // contextDisplay returns icon, label, and CSS class for a context type (#1)
-func contextDisplay(ctx string) (icon, label, class string) {
+func (r *HTMLReporter) contextDisplay(ctx string) (icon, label, class string) {
 	switch ctx {
 	case "code":
-		return iconForContext("code"), "Code", "ctx-code"
+		return iconForContext("code"), r.ui("Code"), "ctx-code"
 	case "resource":
-		return iconForContext("resource"), "Resource", "ctx-resource"
+		return iconForContext("resource"), r.ui("Resource"), "ctx-resource"
 	case "manifest":
-		return iconForContext("manifest"), "Manifest", "ctx-manifest"
+		return iconForContext("manifest"), r.ui("Manifest"), "ctx-manifest"
 	case "asset":
-		return iconForContext("asset"), "Asset", "ctx-asset"
+		return iconForContext("asset"), r.ui("Asset file"), "ctx-asset"
 	default:
-		return iconForContext("unknown"), "Unknown", "ctx-unknown"
+		return iconForContext("unknown"), r.ui("Unknown"), "ctx-unknown"
 	}
 }
 
 // buildContextBadge generates HTML for inline context badge (#1)
-func buildContextBadge(item DetectionItem) string {
+func (r *HTMLReporter) buildContextBadge(item DetectionItem) string {
 	ctx := inferFileContext(item.File)
-	icon, label, class := contextDisplay(ctx)
+	icon, label, class := r.contextDisplay(ctx)
 	return fmt.Sprintf(`<span class="ctx-badge %s">%s %s</span>`, class, icon, label)
 }
 
 // getPatternExplanation returns human-readable explanation for a pattern (#7)
-func getPatternExplanation(category, pattern string) string {
+func (r *HTMLReporter) getPatternExplanation(category, pattern string) string {
 	lowerCat := strings.ToLower(category)
 	lowerPat := strings.ToLower(pattern)
 
 	// Known pattern explanations
 	explanations := map[string]string{
 		// Piracy sites
-		"androeed":     "Reference to androeed.ru — a known piracy/modded APK distribution site",
-		"happymod":     "Reference to HappyMod — a platform for downloading modified/cracked apps",
-		"apkpure":      "Reference to APKPure — third-party APK store, sometimes used for piracy",
-		"apkmirror":    "Reference to APKMirror — APK hosting site (generally legitimate)",
-		"mobilism":     "Reference to Mobilism — a well-known piracy forum for mobile apps",
-		"4pda":         "Reference to 4PDA — Russian tech forum known for hosting cracked apps",
-		"an1":          "Reference to AN1.com — a site distributing modded APKs",
-		"apkmody":      "Reference to APKMody — site for modded/patched APKs",
-		"rexdl":        "Reference to RexDL — site distributing cracked Android apps",
-		"revdl":        "Reference to RevDL — piracy site for modded mobile games",
-		"luckypatcher": "Reference to Lucky Patcher — a tool for patching, cracking, and modifying apps",
+		"androeed":     r.ui("Reference to androeed.ru, a site for modified APK."),
+		"happymod":     r.ui("Modified app catalog reference HappyMod."),
+		"apkpure":      r.ui("Third-party store reference APKPure."),
+		"apkmirror":    r.ui("App catalog reference APKMirror."),
+		"mobilism":     r.ui("Forum reference Mobilism."),
+		"4pda":         r.ui("Forum reference 4PDA."),
+		"an1":          r.ui("Reference to AN1.com, a catalog of modified APK."),
+		"apkmody":      r.ui("Reference to a catalog of modified APKMody."),
+		"rexdl":        r.ui("Website reference RexDL."),
+		"revdl":        r.ui("Website reference RevDL."),
+		"luckypatcher": r.ui("Reference to Lucky Patcher, an app modification tool."),
 		// Behavior indicators
-		"premium":   "References to premium/paid features — may indicate license bypass if unlocked unconditionally",
-		"crack":     "Reference to cracking — indicates app tampering or license circumvention",
-		"patch":     "Reference to patching — could indicate runtime modification of app behavior",
-		"keygen":    "Reference to key generation — may indicate license key forgery",
-		"license":   "License-related code — check if validation is being bypassed",
-		"hack":      "Reference to hacking — indicates potential tampering or exploitation",
-		"mod":       "Reference to modifications — may indicate unauthorized app alterations",
-		"pirate":    "Direct reference to piracy — strong indicator of unauthorized distribution",
-		"watermark": "Watermark-related code — may be removing attribution or DRM marks",
-		"signature": "Signature verification code — check if being bypassed for repackaging",
-		"debug":     "Debug-related code — check if debug mode is enabled in production",
-		"root":      "Root detection code — may be checking for or exploiting rooted devices",
-		"emulator":  "Emulator detection — may indicate anti-analysis or testing bypass",
-		"hook":      "Hooking/interception code — may indicate runtime manipulation (Xposed/Frida)",
-		"obfuscat":  "Obfuscation-related — code may be deliberately hidden or obscured",
-		"decrypt":   "Decryption code — check if used for unpacking hidden payloads",
-		"inject":    "Code injection reference — may indicate malicious payload insertion",
-		"tamper":    "Tamper detection — check if app integrity verification is being bypassed",
-		"unlock":    "Unlock-related code — may indicate bypassing of paid features or restrictions",
-		"subscri":   "Subscription code — check if subscription validation is circumvented",
-		"purchas":   "Purchase/payment code — verify In-App Purchase validation integrity",
-		"billing":   "Billing code — check if Google Play Billing is properly validated",
-		"validate":  "Validation code — ensure security checks are not being skipped",
-		"verif":     "Verification code — check if integrity/license verification is intact",
+		"premium":   r.ui("Paid feature reference."),
+		"crack":     r.ui("String related to app modification or licensing."),
+		"patch":     r.ui("Code modification reference."),
+		"keygen":    r.ui("Key generation reference."),
+		"license":   r.ui("License-related code."),
+		"hack":      r.ui("Modification-related keyword. Inspect its context."),
+		"mod":       r.ui("Possible reference to a modified app."),
+		"pirate":    r.ui("Unofficial distribution reference."),
+		"watermark": r.ui("Watermark reference."),
+		"signature": r.ui("Signature-related code."),
+		"debug":     r.ui("Debug code or configuration."),
+		"root":      r.ui("Root access reference."),
+		"emulator":  r.ui("Emulator check indicator."),
+		"hook":      r.ui("Call interception reference."),
+		"obfuscat":  r.ui("Code obfuscation indicator."),
+		"decrypt":   r.ui("Decryption reference."),
+		"inject":    r.ui("Code injection reference."),
+		"tamper":    r.ui("Application integrity check."),
+		"unlock":    r.ui("Feature unlock reference."),
+		"subscri":   r.ui("Subscription-related code."),
+		"purchas":   r.ui("Purchase-related code."),
+		"billing":   r.ui("Billing-related code."),
+		"validate":  r.ui("Input or condition validation."),
+		"verif":     r.ui("Authenticity or integrity check."),
 	}
 
 	// Try to match against known patterns
@@ -433,11 +438,11 @@ func getPatternExplanation(category, pattern string) string {
 
 	// Category-based fallback
 	categoryFallbacks := map[string]string{
-		"piracy":  "This pattern matches a known piracy/mod APK distribution indicator",
-		"crack":   "This pattern indicates potential app cracking or license bypass",
-		"license": "This pattern may indicate circumvention of licensing/payment systems",
-		"billing": "This pattern relates to billing/payment verification",
-		"secur":   "This pattern relates to security/integrity checks",
+		"piracy":  r.ui("Reference to distribution of modified APK."),
+		"crack":   r.ui("String related to app modification or licensing."),
+		"license": r.ui("License-related code."),
+		"billing": r.ui("Billing-related code."),
+		"secur":   r.ui("Security or integrity check."),
 	}
 
 	for key, explanation := range categoryFallbacks {
@@ -446,46 +451,7 @@ func getPatternExplanation(category, pattern string) string {
 		}
 	}
 
-	return "No additional information available"
-}
-
-// classifySuspicionScore returns label, CSS class, and recommendation (#8).
-// The bands mirror the rating scale (pkg/internal/rating: overall 0-100 = max
-// category score × 10, CRITICAL level at >= 85): a "Do Not Install" headline
-// must mean the analyzer found critical evidence, not a pile of high/hygiene
-// findings. Measured mismatch (2026-11-04): a clean FOSS editor showed
-// "HIGHLY SUSPICIOUS / Do Not Install" at 100 while its malware category was
-// LOW and confidence 29%.
-func classifySuspicionScore(score int) (label, class, recommendation string) {
-	switch {
-	case score >= 85:
-		return "HIGHLY SUSPICIOUS", "critical",
-			"Do Not Install — This application shows strong indicators of piracy, tampering, or malicious modification."
-	case score >= 65:
-		return "SUSPICIOUS", "high",
-			"Exercise Caution — Multiple concerning patterns detected. Verify the source and review the evidence before installing."
-	case score >= 40:
-		return "MODERATE CONCERN", "medium",
-			"Review Carefully — Some suspicious patterns found. May be legitimate but warrants investigation."
-	case score >= 20:
-		return "LOW RISK", "low",
-			"Likely Safe — Few indicators found. Patterns may be false positives or legitimate usage."
-	default:
-		return "CLEAN", "clean",
-			"No Significant Issues — No meaningful suspicious patterns detected."
-	}
-}
-
-// gaugeNeedleX returns X coordinate for gauge needle (#8)
-func gaugeNeedleX(score int) float64 {
-	angle := math.Pi - (float64(score)/100.0)*math.Pi
-	return 100 + 80*math.Cos(angle)
-}
-
-// gaugeNeedleY returns Y coordinate for gauge needle (#8)
-func gaugeNeedleY(score int) float64 {
-	angle := math.Pi - (float64(score)/100.0)*math.Pi
-	return 100 - 80*math.Sin(angle)
+	return r.ui("No additional details")
 }
 
 // ruleSeverityClass maps severity string to CSS class for rule-card

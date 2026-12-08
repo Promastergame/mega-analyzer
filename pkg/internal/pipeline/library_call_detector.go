@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"strings"
 
+	"mega-analyzer/pkg/internal/filter"
 	"mega-analyzer/pkg/internal/types"
 )
 
 type LibraryCallDetector struct {
 	libraryPrefixes []libraryPrefix
 	acInvoke        *detectorAC
+	sdkFilter       *filter.Filter
 }
 
 type libraryPrefix struct {
@@ -29,7 +31,7 @@ type targetMethod struct {
 }
 
 func NewLibraryCallDetector() *LibraryCallDetector {
-	d := &LibraryCallDetector{}
+	d := &LibraryCallDetector{sdkFilter: filter.NewFilter()}
 
 	d.libraryPrefixes = []libraryPrefix{
 		{
@@ -187,7 +189,13 @@ func (d *LibraryCallDetector) SupportsFile(fileType types.FileType, _ string) bo
 }
 
 func (d *LibraryCallDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnalysis) {
-	if !ctx.IsAppCode {
+	if ctx == nil || analysis == nil || !ctx.IsAppCode {
+		return
+	}
+	// Context flags may predate class/package classification. Do not label
+	// SDK-internal calls as calls made by application code.
+	path := filter.CanonicalSmaliPath(filter.EmbeddedClassificationPath(analysis.Path))
+	if analysis.IsLibrary || !d.sdkFilter.IsAppCode(path) {
 		return
 	}
 	if ctx.FileType != types.FileTypeSmali {

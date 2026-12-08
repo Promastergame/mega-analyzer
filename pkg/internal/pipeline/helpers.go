@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
+	"mega-analyzer/pkg/internal/filter"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -26,6 +28,16 @@ type FileJob struct {
 	WorkUnits int64
 	// ForceAppCode marks virtual class streams derived from a primary DEX.
 	ForceAppCode bool
+	// ParsedClass/ParsedLines carry an already-parsed smali class for jobs
+	// whose content was parsed upstream (embedded DEX index). When set and the
+	// job content is unchanged, processContent skips the second full parse.
+	ParsedClass *types.SmaliClass
+	ParsedLines []string
+	// DeferOrderStatefulDetectors is set for jobs scanned out of their
+	// deterministic order (the recovered DEX worker pool). processContent then
+	// skips detectors whose output depends on APK-wide state built by earlier
+	// files; the caller runs them in commit order (runDeferredDetectors).
+	DeferOrderStatefulDetectors bool
 }
 
 // dexClassWorkUnits reads class_defs_size from the fixed DEX header. Falling
@@ -301,13 +313,9 @@ func confirmDexViaZip(path string) bool {
 // Это служебные/мусорные папки, которые не содержат полезного кода.
 var skipDirs = map[string]bool{
 	// APKTool служебные
-	"original":    true,
-	"build":       true,
-	"unknown":     true,
-	"apktool.yml": true,
-	// Analyzer-generated meta (legacy name kept for compatibility)
-	"apktool.json":      true,
-	"omnisec-meta.json": true,
+	"original": true,
+	"build":    true,
+	"unknown":  true,
 
 	// Стандартные мусорные
 	"__MACOSX":     true,
@@ -329,7 +337,48 @@ func shouldSkipDir(name string) bool {
 	if len(name) > 0 && name[0] == '.' {
 		return true
 	}
-	return skipDirs[name]
+	if skipDirs[name] {
+		return true
+	}
+	// Релоцированные ресурсные деревья protected-APK. Экстрактор кладёт ZIP
+	// записи, чей префикс совпадает с первичным файлом (resources.arsc/<rand>/
+	// — анти-unpacker трюк), в <файл>_resources<N>/ вместо конфликта имён.
+	// Это сотни зашифрованных обломков без полезного кода: их анализ только
+	// раздувал "Application classes"/"Files scanned" (observed: 852 из 856).
+	return relocatedResourceDirRe.MatchString(name)
+}
+
+// relocatedResourceDirRe matches the extractor's directory aliases for
+// primary APK root files (see extractor.go directoryAliases).
+var relocatedResourceDirRe = regexp.MustCompile(
+	`^(?:AndroidManifest\.xml|resources\.arsc|classes\d*\.dex)_resources\d+$`)
+
+// skipFiles — analyzer-generated sidecars written next to the decoded target.
+// They are decode artifacts (packer metadata, ARSC export), not target data:
+// scanning them matched the analyzer's own reports ("AES" inside a random
+// path in omnisec-meta.json fed Encrypted Data and a phantom correlation).
+var skipFiles = map[string]bool{
+	"omnisec-meta.json":   true,
+	"resources.arsc.json": true,
+	"apktool.yml":         true,
+	"apktool.yaml":        true,
+	"apktool.json":        true,
+}
+
+func shouldSkipFile(name string) bool {
+	return skipFiles[name]
+}
+
+// classificationPath reduces a virtual file path to the container-relative
+// path the SDK/library classifier understands. Embedded-container classes
+// carry recovery provenance in front of the real in-container path
+// ("assets/eHBGlxrFwX (staged-stream-recovered)#code/androidx/core/..."), so
+// without normalization the classifier misses every known-SDK prefix and
+// scores an entire recovered androidx tree as application code (observed:
+// dozens of library FP matches and the scan budget burned before the payload
+// classes were reached).
+func classificationPath(rel string) string {
+	return filter.EmbeddedClassificationPath(rel)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

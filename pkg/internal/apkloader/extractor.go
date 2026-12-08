@@ -5,14 +5,20 @@ import (
 
 	"archive/zip"
 	"bytes"
+	"cmp"
+	"compress/flate"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"mega-analyzer/pkg/internal/apkloader/axml"
 	"mega-analyzer/pkg/internal/apkloader/obb"
+	"mega-analyzer/pkg/internal/apkzip"
 	"mega-analyzer/pkg/internal/boundedfile"
 	"mega-analyzer/pkg/internal/configs"
 	"mega-analyzer/pkg/internal/jarloader"
@@ -64,7 +70,6 @@ var suspiciousPatterns = [][]byte{
 	[]byte("reverse_tcp"),
 	[]byte("meterpreter"),
 	[]byte("metasploit"),
-	[]byte("/dev/tcp/"),
 	[]byte("keylogger"),
 	[]byte("android.permission.SEND_SMS"),
 	[]byte("android.permission.READ_SMS"),
@@ -84,10 +89,15 @@ type Extractor struct {
 	NativeSoPaths []string           // cached paths to .so files found during extraction
 	CrackPoints   []types.CrackPoint // license/premium/tamper gates from JAR & native scans
 	nativeData    map[string][]byte  // bytes scanned by analyzeNativeSo, reused by runWeaponization
+	// Byte-reference IDs actually emitted by the native scanner, indexed by
+	// source path so artifact deduplication never scans the findings corpus.
+	nativeStringReferences map[string]map[string]bool
 	// seenNumericPin dedupes native numeric-literal findings across ABI copies
 	// of the same library: a string is a property of the binary, not of each
 	// lib/<abi>/ variant.
-	seenNumericPin map[string]bool
+	seenNumericPin      map[string]bool
+	skippedAPKResources int
+	skippedAPKEntries   int
 }
 
 func NewExtractor() *Extractor {
@@ -113,21 +123,24 @@ func (e *Extractor) resetState() {
 	e.NativeSoPaths = e.NativeSoPaths[:0]
 	e.CrackPoints = e.CrackPoints[:0]
 	e.nativeData = nil
+	e.nativeStringReferences = nil
 	e.seenNumericPin = nil
+	e.skippedAPKResources = 0
+	e.skippedAPKEntries = 0
 }
 
 func (e *Extractor) PrepareInput(ctx context.Context, inputPath string) (string, error) {
 	return e.PrepareInputWithOptions(ctx, inputPath, PrepareOptions{})
 }
 
-// PrepareOptions is reserved for analysis-only extraction options. Analysis
-// always preserves DEX files and never writes Smali; DecodeAPK is the sole API
+// PrepareOptions controls analysis-only extraction. DecodeAPK is the sole API
 // that performs DEX-to-Smali materialisation.
-type PrepareOptions struct{}
+type PrepareOptions struct {
+	SkipInvalidAPKResources bool
+}
 
 func (e *Extractor) PrepareInputWithOptions(ctx context.Context, inputPath string, opts PrepareOptions) (string, error) {
 	e.resetState()
-	_ = opts
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -151,7 +164,7 @@ func (e *Extractor) PrepareInputWithOptions(ctx context.Context, inputPath strin
 		result = inputPath
 
 	case InputTypeAPKFile:
-		result, err = e.extractAPK(ctx, inputPath)
+		result, err = e.extractZipBundle(ctx, inputPath, "extract_apk", opts.SkipInvalidAPKResources)
 
 	case InputTypeDEXFile:
 		result, err = e.decompileDEX(ctx, inputPath)
@@ -170,9 +183,13 @@ func (e *Extractor) PrepareInputWithOptions(ctx context.Context, inputPath strin
 		return "", err
 	}
 
-	// Phase: ML-Apli-Ex 1-4 (Autonomous Exploitation)
-	// Runs AFTER the initial scan/extraction.
-	e.runWeaponization(result)
+	if e.SkippedAPKResources() == 0 {
+		e.runWeaponization(result)
+	} else {
+		e.stateMu.Lock()
+		e.nativeData = nil
+		e.stateMu.Unlock()
+	}
 
 	if policyErr := e.applyPolicy(inputPath); policyErr != nil {
 		return "", policyErr
@@ -206,21 +223,17 @@ func (e *Extractor) applyPolicy(inputPath string) error {
 	return nil
 }
 
-func (e *Extractor) extractAPK(ctx context.Context, apkPath string) (string, error) {
-	return e.extractZipBundle(ctx, apkPath, "extract_apk")
-}
-
 func (e *Extractor) extractArchive(ctx context.Context, archivePath string) (string, error) {
-	return e.extractZipBundle(ctx, archivePath, "extract_archive")
+	return e.extractZipBundle(ctx, archivePath, "extract_archive", false)
 }
 
-func (e *Extractor) extractZipBundle(ctx context.Context, archivePath, op string) (string, error) {
+func (e *Extractor) extractZipBundle(ctx context.Context, archivePath, op string, skipInvalidAPKResources bool) (string, error) {
 	tempDir, err := os.MkdirTemp(e.TempDir, "apk_extract_*")
 	if err != nil {
 		return "", &LoaderError{Op: "mkdir_temp", err: err}
 	}
 
-	if err := e.extractZipSafe(ctx, archivePath, tempDir); err != nil {
+	if err := e.extractZip(ctx, archivePath, tempDir, skipInvalidAPKResources); err != nil {
 		os.RemoveAll(tempDir)
 		return "", &LoaderError{Op: op, err: err}
 	}
@@ -229,9 +242,12 @@ func (e *Extractor) extractZipBundle(ctx context.Context, archivePath, op string
 		e.analyzeJavaArchive(archivePath)
 	}
 
-	// AAB / Split APK / XAPK support: if tempDir contains APK files (1 or more), extract/merge them!
+	// Only a bundle without its own manifest contains install-time splits.
+	// An APK with assets/base.apk is an outer application carrying a separate
+	// nested application; merging it would erase the outer identity and code.
 	apkFiles := e.findAPKFiles(tempDir)
-	if len(apkFiles) >= 1 {
+	_, manifestErr := os.Stat(filepath.Join(tempDir, "AndroidManifest.xml"))
+	if len(apkFiles) >= 1 && os.IsNotExist(manifestErr) {
 		e.warn("[merger] detected %d APK file(s) in bundle, merging...", len(apkFiles))
 		mergedDir, err := os.MkdirTemp(e.TempDir, "apk_merged_*")
 		if err != nil {
@@ -240,10 +256,16 @@ func (e *Extractor) extractZipBundle(ctx context.Context, archivePath, op string
 		}
 
 		merger := NewSplitMerger(e.TempDir)
-		if err := merger.Merge(ctx, e, apkFiles, mergedDir); err != nil {
+		var mergeErr error
+		if skipInvalidAPKResources {
+			mergeErr = merger.MergeForAnalysis(ctx, e, apkFiles, mergedDir)
+		} else {
+			mergeErr = merger.Merge(ctx, e, apkFiles, mergedDir)
+		}
+		if mergeErr != nil {
 			os.RemoveAll(tempDir)
 			os.RemoveAll(mergedDir)
-			return "", fmt.Errorf("split APK merge failed: %w", err)
+			return "", fmt.Errorf("split APK merge failed: %w", mergeErr)
 		}
 
 		// Clean up the original extracted split APK files
@@ -293,7 +315,11 @@ func (e *Extractor) extractZipBundle(ctx context.Context, archivePath, op string
 	return "", &LoaderError{Op: op, err: errArchiveNoSupportedFiles}
 }
 
-func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string) (resultErr error) {
+func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string) error {
+	return e.extractZip(ctx, zipPath, destDir, false)
+}
+
+func (e *Extractor) extractZip(ctx context.Context, zipPath, destDir string, skipInvalidAPKResources bool) (resultErr error) {
 	defer func() {
 		switch {
 		case errors.Is(resultErr, errZipBomb):
@@ -306,11 +332,16 @@ func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string)
 		return err
 	}
 
-	r, err := zip.OpenReader(zipPath)
+	r, err := apkzip.OpenReader(zipPath)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
+	if r.Recovery.MalformedZIP64Entries > 0 || r.Recovery.EmptyZIP64Entries > 0 {
+		artifact := zip64RecoveryArtifact(zipPath, r.Recovery)
+		e.addFindings([]types.ArtifactFinding{artifact})
+		e.warn("[%s] %s — %s", artifact.Severity, filepath.Base(zipPath), artifact.Description)
+	}
 
 	if len(r.File) > maxFileCount {
 		return errZipBomb
@@ -320,7 +351,7 @@ func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string)
 	if err != nil {
 		return fmt.Errorf("resolve extraction directory: %w", err)
 	}
-	jobsList, err := e.planZipExtraction(r.File, destDir)
+	jobsList, err := e.planZipExtraction(r.File, destDir, skipInvalidAPKResources)
 	if err != nil {
 		return err
 	}
@@ -365,17 +396,33 @@ func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string)
 		workersCount = len(jobsList)
 	}
 
+	// Dedicated read handle for fake-encrypted raw reads: independent of the
+	// zip.Reader so per-worker reads stay race-free.
+	rawFile, rawErr := os.Open(zipPath)
+	var rawReader io.ReaderAt
+	if rawErr == nil {
+		defer rawFile.Close()
+		rawReader = rawFile
+	}
 	jobs := make(chan zipExtractJob, len(jobsList))
 	for _, job := range jobsList {
-		jobs <- job
+		jobs <- zipExtractJob{file: job.file, path: job.path, isDir: job.isDir, raw: rawReader}
 	}
 	close(jobs)
 
 	var (
-		wg       sync.WaitGroup
-		errOnce  sync.Once
-		firstErr error
-		budget   atomic.Int64
+		wg                     sync.WaitGroup
+		errOnce                sync.Once
+		firstErr               error
+		budget                 atomic.Int64
+		skippedEncrypted       atomic.Int64
+		skippedChecksum        atomic.Int64
+		skippedOther           atomic.Int64
+		skippedOtherEncrypted  atomic.Int64
+		skippedCore            atomic.Int64
+		fakeEncryptedRecovered atomic.Int64
+		fakeEncryptedNames     []string
+		manifestRecoveredNames []string
 	)
 	budget.Store(int64(maxExtractSize))
 	ctx, cancel := context.WithCancel(ctx)
@@ -413,6 +460,7 @@ func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string)
 					continue
 				}
 
+				recoverable := skipInvalidAPKResources && isAPKResourceEntry(f.Name)
 				mkdirMu.Lock()
 				err := root.MkdirAll(filepath.Dir(job.path), 0755)
 				mkdirMu.Unlock()
@@ -420,9 +468,78 @@ func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string)
 					fail(fmt.Errorf("create parent for %q: %w", f.Name, err))
 					return
 				}
-
+				recoverManifest := func() bool {
+					if !skipInvalidAPKResources || !isAPKManifestEntry(f.Name) {
+						return false
+					}
+					body, ok := recoverManifestEntry(f, job.raw)
+					if !ok {
+						return false
+					}
+					if err := writeRawEntry(ctx, root, job.path, body, &budget, copyBuf); err != nil {
+						fail(fmt.Errorf("recover manifest %q: %w", f.Name, err))
+						return false
+					}
+					eMu.Lock()
+					manifestRecoveredNames = append(manifestRecoveredNames, f.Name)
+					eMu.Unlock()
+					return true
+				}
+				if skipInvalidAPKResources && f.Flags&1 != 0 {
+					// Recover a false encryption flag only when the raw bytes pass
+					// the declared size and CRC checks. Genuinely encrypted optional
+					// files are omitted with an explicit coverage limitation; DEX
+					// files remain fatal because they contain the code under review.
+					if body, ok := readFakeEncryptedEntry(f, job.raw); ok {
+						if err := writeRawEntry(ctx, root, job.path, body, &budget, copyBuf); err != nil {
+							fail(fmt.Errorf("recover %q: %w", f.Name, err))
+							return
+						}
+						fakeEncryptedRecovered.Add(1)
+						eMu.Lock()
+						fakeEncryptedNames = append(fakeEncryptedNames, f.Name)
+						eMu.Unlock()
+						if e.isUnknownFile(f.Name) {
+							safeTrackUnknown(f.Name)
+						}
+						continue
+					}
+					if recoverManifest() {
+						continue
+					}
+					if recoverable {
+						skippedEncrypted.Add(1)
+					} else if !isAPKDEXEntry(f.Name) {
+						skippedOther.Add(1)
+						skippedOtherEncrypted.Add(1)
+						if isAPKManifestEntry(f.Name) {
+							skippedCore.Add(1)
+						}
+					}
+					if recoverable || !isAPKDEXEntry(f.Name) {
+						continue
+					}
+				}
 				_, err = extractZipFile(ctx, root, f, job.path, copyBuf, &budget)
 				if err != nil {
+					if isRecoverableAPKEntryError(err) && recoverManifest() {
+						continue
+					}
+					if recoverable && errors.Is(err, zip.ErrChecksum) {
+						skippedChecksum.Add(1)
+						continue
+					}
+					if skipInvalidAPKResources && !isAPKDEXEntry(f.Name) && isRecoverableAPKEntryError(err) {
+						if recoverable {
+							skippedChecksum.Add(1)
+						} else {
+							skippedOther.Add(1)
+							if isAPKManifestEntry(f.Name) {
+								skippedCore.Add(1)
+							}
+						}
+						continue
+					}
 					fail(fmt.Errorf("extract %q: %w", f.Name, err))
 					return
 				}
@@ -451,7 +568,171 @@ func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if recoveredFake := int(fakeEncryptedRecovered.Load()); recoveredFake > 0 {
+		e.addFinding(filepath.Base(zipPath), types.SeverityHigh, fmt.Sprintf(
+			"[ARCHIVE_FAKE_ENCRYPTED_ENTRY_RECOVERED] %d ZIP entries marked encrypted in the header were stored unencrypted; CRC-verified contents were recovered and included in the analysis. Entries: %s.",
+			recoveredFake, archiveEntryEvidence(fakeEncryptedNames)))
+	}
+	if len(manifestRecoveredNames) > 0 {
+		e.addFinding("AndroidManifest.xml", types.SeverityHigh, fmt.Sprintf(
+			"[ARCHIVE_MANIFEST_ENTRY_RECOVERED] Recovered structurally validated Android manifest XML despite inconsistent ZIP integrity/compression metadata. ZIP metadata was not trusted; manifest contents remain available to permission and entry-point analysis. Entries: %s.", archiveEntryEvidence(manifestRecoveredNames)))
+	}
+	encrypted, checksum := int(skippedEncrypted.Load()), int(skippedChecksum.Load())
+	otherSkipped := int(skippedOther.Load())
+	e.stateMu.Lock()
+	e.skippedAPKResources += encrypted + checksum
+	e.skippedAPKEntries += encrypted + checksum + otherSkipped
+	e.stateMu.Unlock()
+	if count := encrypted + checksum; count > 0 {
+		// Entries the ZIP header marks encrypted are fully skipped by the
+		// extractor — a standard payload-hiding technique (tools that refuse
+		// encrypted entries never see the bytes). A checksum-only skip is
+		// ordinary corruption and stays informational; an encrypted-flag skip
+		// escalates so the finding leaves the zero-weight INFO tier.
+		severity := types.SeverityInfo
+		reason := fmt.Sprintf(
+			"[ARCHIVE_RESOURCE_ENTRIES_SKIPPED] Omitted %d APK resource entries during extraction (%d marked as encrypted, %d failed ZIP checksum validation).",
+			count, encrypted, checksum)
+		if encrypted > 0 {
+			severity = types.SeverityMedium
+			reason += " Entries marked encrypted in the ZIP header are a common payload-hiding technique and were not analyzed."
+		}
+		e.addFinding(filepath.Base(zipPath), severity, reason)
+	}
+	if otherSkipped > 0 {
+		severity := types.SeverityMedium
+		if skippedCore.Load() > 0 {
+			severity = types.SeverityHigh
+		}
+		manifestDetail := ""
+		if skippedCore.Load() > 0 {
+			manifestDetail = " AndroidManifest.xml was unavailable because its archive entry failed integrity/decoding checks; manifest permissions and entry points could not be analyzed."
+		}
+		e.addFinding(filepath.Base(zipPath), severity, fmt.Sprintf(
+			"[ARCHIVE_NONRESOURCE_ENTRIES_SKIPPED] Omitted %d non-resource APK entries (%d marked as encrypted, %d other integrity/decoding failures). The remaining readable files were analyzed; archive coverage is incomplete.%s",
+			otherSkipped, skippedOtherEncrypted.Load(), otherSkipped-int(skippedOtherEncrypted.Load()), manifestDetail))
+	}
+	return nil
+}
 
+func isAPKResourceEntry(name string) bool {
+	name = normalizeZipEntryName(name)
+	return strings.HasPrefix(name, "res/") || strings.HasPrefix(name, "resources.arsc/")
+}
+
+func isAPKManifestEntry(name string) bool {
+	return normalizeZipEntryName(name) == "AndroidManifest.xml"
+}
+
+func isAPKDEXEntry(name string) bool {
+	name = strings.ToLower(normalizeZipEntryName(name))
+	if pathpkg.Base(name) != name || !strings.HasPrefix(name, "classes") || !strings.HasSuffix(name, ".dex") {
+		return false
+	}
+	index := strings.TrimSuffix(strings.TrimPrefix(name, "classes"), ".dex")
+	if index == "" {
+		return true
+	}
+	for _, r := range index {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isRecoverableAPKEntryError(err error) bool {
+	if err == nil || errors.Is(err, errZipBomb) {
+		return false
+	}
+	return errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrChecksum) ||
+		errors.Is(err, zip.ErrFormat) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// readFakeEncryptedEntry recovers entries whose ZIP header claims encryption
+// but whose stored bytes are plain — a payload-hiding trick that hides the
+// entry from every password-gated parser while Android still installs it.
+// Both plausible layouts are tried (raw stored/deflated bytes, and a ZipCrypto
+// 12-byte header prefix) and the CRC32 decides which one is real.
+func readFakeEncryptedEntry(f *zip.File, raw io.ReaderAt) ([]byte, bool) {
+	if raw == nil || f.Flags&1 == 0 {
+		return nil, false
+	}
+	if isAPKManifestEntry(f.Name) && f.UncompressedSize64 > maxXMLBytes {
+		return nil, false
+	}
+	off, err := f.DataOffset()
+	if err != nil || f.CompressedSize64 == 0 || f.CompressedSize64 > 64<<20 {
+		return nil, false
+	}
+	comp := make([]byte, f.CompressedSize64)
+	if _, err := raw.ReadAt(comp, off); err != nil {
+		return nil, false
+	}
+	try := func(body []byte) bool {
+		return int64(len(body)) == int64(f.UncompressedSize64) && crc32CheckSum(body) == f.CRC32
+	}
+	if f.Method == zip.Store {
+		if try(comp) {
+			return comp, true
+		}
+	}
+	if len(comp) > 12 {
+		candidates := [][]byte{comp, comp[12:]}
+		for _, cand := range candidates {
+			fr := flate.NewReader(bytes.NewReader(cand))
+			body, readErr := io.ReadAll(io.LimitReader(fr, int64(f.UncompressedSize64)+1))
+			fr.Close()
+			if readErr == nil && try(body) {
+				return body, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func crc32CheckSum(body []byte) uint32 {
+	return crc32.ChecksumIEEE(body)
+}
+
+// writeRawEntry persists a fake-encrypted entry's recovered body using the
+// same temp-file + rename flow as extractZipFile.
+func writeRawEntry(ctx context.Context, root *os.Root, outPath string, body []byte, budget *atomic.Int64, buf []byte) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	tmpPath := filepath.Join(filepath.Dir(outPath), ".apkloader-"+rand.Text())
+	out, err := root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	keepTemp := false
+	defer func() {
+		if !keepTemp {
+			_ = root.Remove(tmpPath)
+		}
+	}()
+	written, copyErr := io.CopyBuffer(extractionBudgetWriter{w: out, remaining: budget}, bytes.NewReader(body), buf)
+	closeErr := out.Close()
+	if copyErr != nil || closeErr != nil {
+		budget.Add(written)
+		return fmt.Errorf("write fake-encrypted body: %w", cmp.Or(copyErr, closeErr))
+	}
+	if err := root.Rename(tmpPath, outPath); err != nil {
+		if _, statErr := root.Lstat(outPath); statErr != nil {
+			budget.Add(written)
+			return err
+		}
+		if removeErr := root.Remove(outPath); removeErr != nil && !os.IsNotExist(removeErr) {
+			budget.Add(written)
+			return removeErr
+		}
+		if err := root.Rename(tmpPath, outPath); err != nil {
+			budget.Add(written)
+			return err
+		}
+	}
+	keepTemp = true
 	return nil
 }
 
@@ -459,11 +740,49 @@ type zipExtractJob struct {
 	file  *zip.File
 	path  string
 	isDir bool
+	// raw reads the archive's own bytes for fake-encrypted entries whose
+	// payload is stored unencrypted (the flag bit is a hiding trick that
+	// standard parsers honor and Android ignores).
+	raw io.ReaderAt
 }
 
 // planZipExtraction validates central-directory metadata before any file is
 // written and resolves every entry to an unambiguous destination path.
-func (e *Extractor) planZipExtraction(files []*zip.File, destDir string) ([]zipExtractJob, error) {
+func (e *Extractor) planZipExtraction(files []*zip.File, destDir string, allowPartialAPK bool) ([]zipExtractJob, error) {
+	var longNames []string
+	longCount, longestName := 0, 0
+	for _, file := range files {
+		if len(file.Name) > 256 {
+			longCount++
+			longestName = max(longestName, len(file.Name))
+			if len(longNames) < 3 {
+				longNames = append(longNames, file.Name)
+			}
+		}
+	}
+	e.recordLongArchiveNames(longNames, longCount, longestName)
+	// Remove parser decoys before normalization, directory planning, integrity
+	// checks and artifact scanning. Renaming them to *_dup still let Hermes,
+	// DEX and ELF parsers consume the planted content.
+	filtered := make([]*zip.File, 0, len(files))
+	var decoys []string
+	decoyCount := 0
+	for _, f := range files {
+		if target := apkzip.DecoyTarget(f.Name); target != "" && !f.FileInfo().IsDir() {
+			decoyCount++
+			if len(decoys) < 64 {
+				decoys = append(decoys, fmt.Sprintf("%q -> %q (decoy_zip_entry)", f.Name, target))
+			}
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	if decoyCount > 0 {
+		sort.Strings(decoys)
+		e.addFinding("APK central directory", types.SeverityHigh, fmt.Sprintf(
+			"[ZIP_SHADOWED_CRITICAL_ENTRIES] Excluded %d noncanonical critical ZIP entries before parsing. Exact canonical entries are analyzed independently. Entries (up to 64): %s", decoyCount, strings.Join(decoys, "; ")))
+	}
+	files = filtered
 	// Packers plant decoy primary files at rooted names ("/AndroidManifest.xml",
 	// "//classes.dex") AHEAD of the real entry, so naive path normalization
 	// hands the canonical name to the decoy and the OS-visible file ends up
@@ -486,6 +805,7 @@ func (e *Extractor) planZipExtraction(files []*zip.File, destDir string) ([]zipE
 	jobs := make([]zipExtractJob, 0, len(files))
 	seen := make(map[string]zipExtractJob, len(files))
 	var declaredTotal uint64
+	var relocatedLongPaths []string
 
 	pathKey := func(p string) string {
 		p = filepath.Clean(p)
@@ -498,7 +818,8 @@ func (e *Extractor) planZipExtraction(files []*zip.File, destDir string) ([]zipE
 	originalJobs := make([]zipExtractJob, 0, len(files))
 	occupied := make(map[string]bool, len(files))
 	for _, f := range files {
-		outPath, ok := safeZipOutputPath(destDir, normalizeZipEntryName(f.Name))
+		normalName := normalizeZipEntryName(f.Name)
+		outPath, ok := plannedZipOutputPath(destDir, normalName)
 		if ok && (f.Mode().IsRegular() || f.Mode().IsDir()) {
 			originalJobs = append(originalJobs, zipExtractJob{file: f, path: outPath, isDir: f.Mode().IsDir()})
 			occupied[pathKey(outPath)] = true
@@ -572,8 +893,16 @@ func (e *Extractor) planZipExtraction(files []*zip.File, destDir string) ([]zipE
 
 	for _, f := range files {
 		normalName := normalizeZipEntryName(f.Name)
-		outPath, ok := safeZipOutputPath(destDir, normalName)
+		outPath, ok := plannedZipOutputPath(destDir, normalName)
 		if !ok {
+			// Length limits are a host extraction restriction, not evidence
+			// that an archive member escapes the extraction root. Validate
+			// containment separately so long traversal names still alert.
+			if _, contained := safeZipOutputPathUnbounded(destDir, normalName); contained && zipEntryPathTooLong(normalName) {
+				// plannedZipOutputPath normally relocates safe overlong names;
+				// retain this guard for an unexpected shortening failure.
+				continue
+			}
 			if normalName == "" {
 				// A name that is empty after normalization (e.g. a bare "\"
 				// entry) carries no path at all: skip it as junk without
@@ -599,21 +928,27 @@ func (e *Extractor) planZipExtraction(files []*zip.File, destDir string) ([]zipE
 
 		isDir := mode.IsDir()
 		if !isDir {
-			if f.Method != zip.Store && f.Method != zip.Deflate {
+			if f.Method != zip.Store && f.Method != zip.Deflate &&
+				(!allowPartialAPK || isAPKDEXEntry(f.Name)) {
 				return nil, fmt.Errorf("%w: method %d in %q", zip.ErrAlgorithm, f.Method, f.Name)
 			}
-			if f.UncompressedSize64 > uint64(zipEntryLimit(f.Name)) {
-				return nil, fmt.Errorf("%w: %q is %d bytes", errZipBomb, f.Name, f.UncompressedSize64)
-			}
-			if f.UncompressedSize64 > uint64(maxExtractSize)-declaredTotal {
-				return nil, errZipBomb
-			}
-			declaredTotal += f.UncompressedSize64
+			// For analysis-only manifest recovery, both ZIP size fields may be
+			// decoys. Its actual bytes are still limited by maxXMLBytes below;
+			// keep strict metadata limits for code and every other member.
+			if !(allowPartialAPK && isAPKManifestEntry(f.Name)) {
+				if f.UncompressedSize64 > uint64(zipEntryLimit(f.Name)) {
+					return nil, fmt.Errorf("%w: %q is %d bytes", errZipBomb, f.Name, f.UncompressedSize64)
+				}
+				if f.UncompressedSize64 > uint64(maxExtractSize)-declaredTotal {
+					return nil, errZipBomb
+				}
+				declaredTotal += f.UncompressedSize64
 
-			if f.CompressedSize64 > 0 {
-				ratio := float64(f.UncompressedSize64) / float64(f.CompressedSize64)
-				if ratio > maxZipRatio {
-					return nil, fmt.Errorf("%w: %.0fx ratio in %q", errZipBomb, ratio, f.Name)
+				if f.CompressedSize64 > 0 {
+					ratio := float64(f.UncompressedSize64) / float64(f.CompressedSize64)
+					if ratio > maxZipRatio {
+						return nil, fmt.Errorf("%w: %.0fx ratio in %q", errZipBomb, ratio, f.Name)
+					}
 				}
 			}
 		}
@@ -661,8 +996,20 @@ func (e *Extractor) planZipExtraction(files []*zip.File, destDir string) ([]zipE
 		job := zipExtractJob{file: f, path: outPath, isDir: isDir}
 		seen[key] = job
 		jobs = append(jobs, job)
+		if !isDir && zipEntryPathTooLong(normalName) {
+			rel, _ := filepath.Rel(destDir, outPath)
+			relocatedLongPaths = append(relocatedLongPaths, f.Name+" -> "+filepath.ToSlash(rel))
+		}
 	}
 
+	if len(relocatedLongPaths) > 0 {
+		e.addFindings([]types.ArtifactFinding{{
+			Path: "APK central directory", Title: "Archive paths safely relocated", Severity: types.SeverityInfo,
+			Reason:      fmt.Sprintf("[ARCHIVE_PATH_LIMIT_ENTRIES_RELOCATED] Relocated %d safe archive files whose names exceed host extraction path limits; their contents remain included in analysis.", len(relocatedLongPaths)),
+			Payload:     boundedArchiveNameEvidence(relocatedLongPaths),
+			PayloadFull: strings.Join(relocatedLongPaths, "\n"),
+		}})
+	}
 	return jobs, nil
 }
 
@@ -711,21 +1058,68 @@ func isExactZipEntryName(name string) bool {
 
 func safeZipOutputPath(destDir, name string) (string, bool) {
 	name = normalizeZipEntryName(name)
-	if name == "" || strings.IndexByte(name, 0) >= 0 {
+	if zipEntryPathTooLong(name) {
 		return "", false
 	}
+	return safeZipOutputPathUnbounded(destDir, name)
+}
+
+// plannedZipOutputPath keeps safe overlong members in the analysis set by
+// moving them under a deterministic short name. Windows rejects paths close
+// to MAX_PATH even though the ZIP member itself is contained and harmless;
+// silently dropping those members creates a coverage blind spot. The digest
+// preserves a one-to-one mapping between distinct original names while the
+// basename remains useful in the extracted tree and report.
+func plannedZipOutputPath(destDir, name string) (string, bool) {
+	name = normalizeZipEntryName(name)
+	if out, ok := safeZipOutputPath(destDir, name); ok {
+		return out, true
+	}
+	if !zipEntryPathTooLong(name) {
+		return "", false
+	}
+	if _, contained := safeZipOutputPathUnbounded(destDir, name); !contained {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(name))
+	base := pathpkg.Base(name)
+	if base == "." || base == "/" || base == "" {
+		base = "entry"
+	}
+	base = sanitizeWindowsSegment(base)
+	if base == "" {
+		base = "entry"
+	}
+	if len(base) > 80 {
+		base = base[:80]
+	}
+	shortName := "__mega_longpath__" + string(filepath.Separator) + hex.EncodeToString(sum[:12]) + "_" + base
+	return safeZipOutputPathUnbounded(destDir, shortName)
+}
+
+func zipEntryPathTooLong(name string) bool {
 	// Anti-analysis archives ship entries whose names approach the zip-format
 	// maximum (65535 bytes); the OS layer then fails the write and aborts the
 	// whole extraction. Windows caps each path component at 255 UTF-16 units
 	// and the whole path at 260 without the \\?\ prefix — reject overlong
 	// names up front so they are skipped like other decoys.
 	if len(name) > 240 {
-		return "", false
+		return true
 	}
 	for _, part := range strings.Split(name, "/") {
 		if len(part) > 120 {
-			return "", false
+			return true
 		}
+	}
+	return false
+}
+
+// safeZipOutputPathUnbounded checks path safety independently of host limits.
+// Callers must still enforce zipEntryPathTooLong before writing a member.
+func safeZipOutputPathUnbounded(destDir, name string) (string, bool) {
+	name = normalizeZipEntryName(name)
+	if name == "" || strings.IndexByte(name, 0) >= 0 {
+		return "", false
 	}
 	// Reject every parent component, including a/../b that would otherwise
 	// normalize back inside the root, and Windows alternate data streams.
@@ -1064,9 +1458,18 @@ func (e *Extractor) scanHeuristics(path string, fileSize int64) []string {
 	}
 	data := buf[:n]
 
+	// The native parser already emits these byte references with a stable rule
+	// ID and boundary-aware evidence. Keep other artifact heuristics, including
+	// on unrecognized files or when the native scanner did not produce the hit.
+	nativeReferences := map[string]bool{}
+	e.stateMu.Lock()
+	for marker := range e.nativeStringReferences[path] {
+		nativeReferences[marker] = true
+	}
+	e.stateMu.Unlock()
 	var hits []string
 	for _, pattern := range suspiciousPatterns {
-		if bytes.Contains(data, pattern) {
+		if bytes.Contains(data, pattern) && !nativeReferences[string(pattern)] {
 			hits = append(hits, fmt.Sprintf("pattern match: %q", pattern))
 		}
 	}
@@ -1230,8 +1633,13 @@ func (e *Extractor) analyzeNativeSo(path string) {
 
 	// We only do the BASE scan here.
 	// ML-Aetrium/Apli-Ex is now a separate post-scan phase.
-	report, err := ScanNativeWithRust(data)
-	rustScanRan := err == nil && report != nil
+	var report *NativeScanReport
+	if IsARMNativeELF(data) {
+		report, _ = AnalyzeNativeGo(data)
+	} else {
+		report, err = ScanNativeWithRust(data)
+	}
+	rustScanRan := !IsARMNativeELF(data) && err == nil && report != nil
 	if err != nil || report == nil {
 		// Rust scanner unavailable (not linked) or failed вЂ” fall back to the
 		// pure-Go ELF/PE/Mach-O analyzer so machine-code analysis still works
@@ -1244,26 +1652,37 @@ func (e *Extractor) analyzeNativeSo(path string) {
 			}
 			return
 		}
-	} else if goRep, ok := AnalyzeNativeGo(data); ok {
+	} else if rustScanRan {
 		// Rust scan succeeded вЂ” corroborate and enrich it with the pure-Go
 		// analyzer (entropy/packer detection, JNI surface, extra import/string
 		// signals) so the machine-code verdict reflects both passes.
-		enrichNativeReport(report, goRep)
+		if goRep, ok := AnalyzeNativeGo(data); ok {
+			enrichNativeReport(report, goRep)
+		}
 	}
+	refineNativePostMerge(report, data)
+	refineLibcxxRuntimeInventory(report, path, data)
 
 	// Add hardening findings
-	if report.Hardening.NX != nil && !*report.Hardening.NX {
-		e.addFinding(path, types.SeverityMedium, "Hardening: NX (No-Execute) is disabled")
+	if strings.EqualFold(report.TargetFormat, "elf") && report.Verdict != "parse-error" {
+		h := report.Hardening
+		relro := h.Relro
+		if relro == "" {
+			relro = "unknown"
+		}
+		pie := nativeMitigationState(h.PIE)
+		if h.PIE == nil && !nativeReportContainsFinding(report, "elf-executable") {
+			pie = "not applicable to a shared object"
+		}
+		e.addFinding(path, types.SeverityInfo, fmt.Sprintf(
+			"ELF hardening (%s): NX=%s, PIE=%s, RELRO=%s, BIND_NOW=%s, canary symbol=%s, FORTIFY symbol=%s, stripped=%s",
+			report.TargetArch, nativeMitigationState(h.NX), pie, relro, nativeMitigationState(h.BindNow),
+			nativeMitigationState(h.StackCanary), nativeMitigationState(h.FortifySource), nativeMitigationState(h.Stripped)))
 	}
-	if report.Hardening.PIE != nil && !*report.Hardening.PIE {
-		e.addFinding(path, types.SeverityMedium, "Hardening: PIE (Position Independent Executable) is disabled")
-	}
-	if report.Hardening.Relro == "none" {
-		e.addFinding(path, types.SeverityMedium, "Hardening: RELRO is disabled")
-	}
-	if report.Hardening.StackCanary != nil && !*report.Hardening.StackCanary {
-		e.addFinding(path, types.SeverityMedium, "Hardening: Stack canary is missing")
-	}
+	// Hardening posture above is inventory. The scanner's Findings below
+	// carry assessed weaknesses once, with format/applicability evidence.
+	// Recreating findings from the summary booleans duplicates them and
+	// mistakes an absent C symbol for a proven missing mitigation.
 
 	// Add security findings
 	for _, f := range report.Findings {
@@ -1276,15 +1695,22 @@ func (e *Extractor) analyzeNativeSo(path string) {
 		}
 
 		reason := fmt.Sprintf("[%s] %s: %s (Evidence: %s)", f.Category, f.Title, f.Description, f.Evidence)
-		finding := types.ArtifactFinding{
-			Path:     path,
-			Severity: severity,
-			Reason:   reason,
+		artifact := types.ArtifactFinding{
+			Path:        path,
+			Severity:    severity,
+			Title:       f.Title,
+			Description: f.Description,
+			Reason:      reason,
+			Stages:      append(append([]string(nil), f.Stages...), "native-id: "+f.ID, "native-category: "+f.Category, "native-assessment: "+f.Assessment),
+		}
+		if len(f.ContextReferences) > 0 {
+			artifact.Reason = f.Title + ": " + f.Description
+			artifact.Evidence = NativeContextEvidence(f.ContextReferences, path)
 		}
 		if f.Payload != nil {
-			finding.Payload = *f.Payload
+			artifact.Payload = *f.Payload
 		}
-		e.addFindings([]types.ArtifactFinding{finding})
+		e.addFindings([]types.ArtifactFinding{artifact})
 	}
 
 	// Static dropper battery: import-set hash, embedded-payload sections,
@@ -1308,7 +1734,9 @@ func (e *Extractor) analyzeNativeSo(path string) {
 	// Native crack points + embedded secrets (pure-Go symbol/string scan вЂ” works
 	// without the Rust bridge).
 	for _, cp := range DetectNativeCrackPoints(data, path) {
-		e.addCrackPoint(cp)
+		if !isNativeProtectionString(cp) {
+			e.addCrackPoint(cp)
+		}
 		e.addFindings([]types.ArtifactFinding{crackPointArtifact(cp, "native")})
 	}
 	// The APK-artifact extraction path has no CLI flag plumbed through it yet,
@@ -1348,6 +1776,11 @@ func (e *Extractor) runWeaponization(resultDir string) {
 		}
 
 		// Run the full 1-4 phase pipeline
+		if IsARMNativeELF(data) {
+			// ARM instruction analysis is owned by the Go engine. The
+			// optional Rust graph dispatcher currently has no ARM decoder.
+			continue
+		}
 		report, err := ScanNativeWithAetrium(data, anchors, true)
 		if err != nil || report == nil {
 			continue
@@ -1462,6 +1895,19 @@ func (e *Extractor) addFindings(fs []types.ArtifactFinding) {
 			e.seenNumericPin[key] = true
 		}
 		e.Findings = append(e.Findings, f)
+		for _, stage := range f.Stages {
+			marker, ok := strings.CutPrefix(stage, "native-id: str-")
+			if !ok {
+				continue
+			}
+			if e.nativeStringReferences == nil {
+				e.nativeStringReferences = make(map[string]map[string]bool)
+			}
+			if e.nativeStringReferences[f.Path] == nil {
+				e.nativeStringReferences[f.Path] = make(map[string]bool)
+			}
+			e.nativeStringReferences[f.Path][marker] = true
+		}
 	}
 }
 
@@ -1614,6 +2060,19 @@ func (e *Extractor) warn(format string, args ...interface{}) {
 
 func (e *Extractor) GetWarnings() []string                { return e.Warnings }
 func (e *Extractor) GetFindings() []types.ArtifactFinding { return e.Findings }
+func (e *Extractor) SkippedAPKResources() int {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	return e.skippedAPKResources
+}
+
+// SkippedAPKEntries returns every APK entry omitted after bounded integrity
+// checks. It includes resource entries and optional non-resource artifacts.
+func (e *Extractor) SkippedAPKEntries() int {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	return e.skippedAPKEntries
+}
 
 // GetCrackPoints returns license/premium/tamper gates discovered in JAR and
 // native artifacts during extraction (parallel to GetFindings).
@@ -1679,7 +2138,7 @@ func decodeAndSaveManifest(path string) (*axml.Manifest, error) {
 		return nil, nil
 	}
 
-	manifest, err := axml.Decode(data)
+	manifest, err := axml.DecodeTolerant(data)
 	if err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
 	}
@@ -1822,9 +2281,23 @@ func sanitizeWindowsPath(path string) string {
 	normalized := strings.ReplaceAll(path, "\\", "/")
 	segments := strings.Split(normalized, "/")
 	for i, seg := range segments {
-		segments[i] = sanitizeReservedWindowsName(seg)
+		segments[i] = sanitizeWindowsSegment(sanitizeReservedWindowsName(seg))
 	}
 	return strings.Join(segments, string(os.PathSeparator))
+}
+
+func sanitizeWindowsSegment(segment string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '<', '>', '"', '|', '?', '*':
+			return '_'
+		default:
+			if r >= 0 && r < 0x20 {
+				return '_'
+			}
+			return r
+		}
+	}, segment)
 }
 
 func sanitizeReservedWindowsName(name string) string {

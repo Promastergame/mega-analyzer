@@ -747,7 +747,7 @@
         {"value": "xposedbridge", "weight": 1.0}
       ],
       "patterns_regex": [
-        "xposed\\w*",
+        "\\bxposed\\w*",
         "de\\.robv\\.android\\.xposed"
       ],
       "confidence": 0.85,
@@ -844,13 +844,11 @@
       "patterns": [
         {"value": "sj.qq.com", "weight": 1.0},
         {"value": "myapp.com", "weight": 1.0},
-        {"value": "com.tencent.android.qqdownloader", "weight": 1.0},
-        {"value": "tencent_sdk", "weight": 0.8}
+        {"value": "com.tencent.android.qqdownloader", "weight": 1.0}
       ],
       "aliases": ["应用宝", "yingyongbao", "tencent_store"],
       "watermarks": [{"value": "myapp", "confidence": 0.7}],
       "patterns_regex": [
-        "com\\.tencent\\.\\w+",
         "sj\\.qq\\."
       ],
       "confidence": 0.7,

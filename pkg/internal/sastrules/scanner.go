@@ -3,8 +3,10 @@ package sastrules
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,8 +17,10 @@ import (
 	"time"
 
 	"mega-analyzer/pkg/internal/matcher"
+	"mega-analyzer/pkg/internal/networkrefs"
 	"mega-analyzer/pkg/internal/precisiongate"
 	"mega-analyzer/pkg/internal/scanbus"
+	"mega-analyzer/pkg/internal/secrets"
 )
 
 // compiledRule binds the source Rule to its pre-compiled regexes
@@ -67,18 +71,22 @@ func (e *Engine) buildAnchorIndex() {
 	var anchors []string
 	e.anchorToRules = make(map[int][]int)
 	for ruleIdx := range e.rules {
-		anchor := e.rules[ruleIdx].anchor
-		if anchor == "" {
+		ruleAnchors := guaranteedRuleAnchors(&e.rules[ruleIdx])
+		if len(ruleAnchors) == 0 {
 			e.unanchored = append(e.unanchored, ruleIdx)
 			continue
 		}
-		idx, ok := anchorIndex[anchor]
-		if !ok {
-			idx = len(anchors)
-			anchorIndex[anchor] = idx
-			anchors = append(anchors, anchor)
+		// Every regex alternative has a required literal. Finding any one is
+		// enough to evaluate the original rule, which still decides the match.
+		for _, anchor := range ruleAnchors {
+			idx, ok := anchorIndex[anchor]
+			if !ok {
+				idx = len(anchors)
+				anchorIndex[anchor] = idx
+				anchors = append(anchors, anchor)
+			}
+			e.anchorToRules[idx] = append(e.anchorToRules[idx], ruleIdx)
 		}
-		e.anchorToRules[idx] = append(e.anchorToRules[idx], ruleIdx)
 	}
 	if len(anchors) > 0 {
 		e.anchorAC = matcher.NewAhoCorasick(anchors)
@@ -158,6 +166,15 @@ func (e *Engine) Stats() int { return len(e.rules) }
 
 // Scan walks `target` (APK or directory) and returns a SAST report.
 func (e *Engine) Scan(target string) (*Report, error) {
+	return e.ScanContext(context.Background(), target)
+}
+
+// ScanContext is Scan with cancellation propagated through file walks, DEX
+// parsing and per-file rule evaluation.
+func (e *Engine) ScanContext(ctx context.Context, target string) (*Report, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rep := newReport(target)
 	if e == nil || len(e.rules) == 0 {
 		rep.Verdict = "no_rules"
@@ -169,20 +186,40 @@ func (e *Engine) Scan(target string) (*Report, error) {
 		return nil, fmt.Errorf("stat target: %w", err)
 	}
 
+	sourceClasses := sourceClassPathsContext(ctx, target)
 	var repMu sync.Mutex
+	var scanErr error
 	consume := func(file string, data []byte) {
-		matches := e.scanFile(file, data)
+		if ctx.Err() != nil {
+			return
+		}
+		matches, scanned, classes, err := e.scanInputContext(ctx, file, data, sourceClasses)
 		repMu.Lock()
-		rep.FilesScanned++
-		rep.BytesScanned += int64(len(data))
+		if err != nil && scanErr == nil {
+			scanErr = err
+		}
+		if scanned {
+			rep.FilesScanned++
+			rep.BytesScanned += int64(len(data))
+		}
+		rep.DecodedClasses += classes
+		if err != nil && len(rep.CoverageNotes) < 8 {
+			rep.CoverageNotes = append(rep.CoverageNotes, err.Error())
+		}
 		rep.Matches = append(rep.Matches, matches...)
 		repMu.Unlock()
 	}
 
 	if info.IsDir() {
-		err = walkDir(target, consume)
+		err = walkDirContext(ctx, target, consume)
 	} else {
-		err = walkArchive(target, consume)
+		err = walkArchiveContext(ctx, target, consume)
+	}
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = scanErr
 	}
 	if err != nil {
 		return nil, err
@@ -194,6 +231,16 @@ func (e *Engine) Scan(target string) (*Report, error) {
 // ScanFiles consumes immutable buffers from a shared scan bus. It preserves
 // the normal report semantics while avoiding another filesystem/archive walk.
 func (e *Engine) ScanFiles(target string, files <-chan scanbus.File) (*Report, error) {
+	return e.ScanFilesContext(context.Background(), target, files)
+}
+
+// ScanFilesContext consumes shared scan-bus buffers and stops processing when
+// ctx is canceled while continuing to drain the producer channel so the other
+// broadcast consumers can exit cleanly.
+func (e *Engine) ScanFilesContext(ctx context.Context, target string, files <-chan scanbus.File) (*Report, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rep := newReport(target)
 	if e == nil || len(e.rules) == 0 {
 		rep.Verdict = "no_rules"
@@ -208,26 +255,46 @@ func (e *Engine) ScanFiles(target string, files <-chan scanbus.File) (*Report, e
 	if workers > 8 {
 		workers = 8
 	}
+	sourceClasses := sourceClassPathsContext(ctx, target)
 	var repMu sync.Mutex
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for file := range files {
-				if len(file.Data) > 8<<20 {
-					continue
+			for {
+				select {
+				case <-ctx.Done():
+					for range files {
+					}
+					return
+				case file, ok := <-files:
+					if !ok {
+						return
+					}
+					if ctx.Err() != nil {
+						continue
+					}
+					matches, scanned, classes, scanErr := e.scanInputContext(ctx, file.Path, file.Data, sourceClasses)
+					repMu.Lock()
+					if scanned {
+						rep.FilesScanned++
+						rep.BytesScanned += int64(len(file.Data))
+					}
+					rep.DecodedClasses += classes
+					if scanErr != nil && len(rep.CoverageNotes) < 8 {
+						rep.CoverageNotes = append(rep.CoverageNotes, scanErr.Error())
+					}
+					rep.Matches = append(rep.Matches, matches...)
+					repMu.Unlock()
 				}
-				matches := e.scanFile(file.Path, file.Data)
-				repMu.Lock()
-				rep.FilesScanned++
-				rep.BytesScanned += int64(len(file.Data))
-				rep.Matches = append(rep.Matches, matches...)
-				repMu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return rep, err
+	}
 	finalize(rep)
 	return rep, nil
 }
@@ -247,8 +314,16 @@ type ruleHit struct {
 }
 
 func (e *Engine) scanFile(file string, data []byte) []Match {
+	matches, _ := e.scanFileContext(context.Background(), file, data)
+	return matches
+}
+
+func (e *Engine) scanFileContext(ctx context.Context, file string, data []byte) ([]Match, error) {
 	if e == nil || len(data) == 0 {
-		return nil
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	candidates := make([]bool, len(e.rules))
 	for _, idx := range e.unanchored {
@@ -261,9 +336,15 @@ func (e *Engine) scanFile(file string, data []byte) []Match {
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	hits := make([]ruleHit, 0, 4)
 	for ri := range e.rules {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !candidates[ri] {
 			continue
 		}
@@ -274,7 +355,7 @@ func (e *Engine) scanFile(file string, data []byte) []Match {
 		}
 	}
 	if len(hits) == 0 {
-		return nil
+		return nil, nil
 	}
 	offsets := sastLineOffsets(data)
 	matches := make([]Match, 0, len(hits))
@@ -283,9 +364,16 @@ func (e *Engine) scanFile(file string, data []byte) []Match {
 		if !applyPrecisionGate(&m, data, hit.loc, file) {
 			continue // proven false-positive pattern; suppressed by precision gate
 		}
+		if sdkContextOnly(m) {
+			continue
+		}
+		if reason := sastObservationReason(m, data); reason != "" {
+			m.ObservationReason = reason
+			m.Severity = SevInfo
+		}
 		matches = append(matches, m)
 	}
-	return matches
+	return matches, nil
 }
 
 // ipDisclosureRuleID identifies the MobSF rule that flags any dotted
@@ -301,14 +389,50 @@ var versionCtxRe = regexp.MustCompile(`(?i)version|sdk|build|release|revision|ad
 // quadRe extracts the bare dotted quad from a raw rule match.
 var quadRe = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}`)
 
+// vpnCtxRe marks a file as VpnService routing configuration. RFC1918 quads
+// inside such files are the Builder's TUN address (addAddress("10.x.y.z"))
+// and route setup — local interface configuration, not disclosed
+// infrastructure endpoints.
+var vpnCtxRe = regexp.MustCompile(`(?i)VpnService|addRoute|addAddress|tun0|/dev/tun`)
+
+// rfc1918QuadRe matches private-address-space dotted quads (10/8,
+// 172.16/12, 192.168/16).
+var rfc1918QuadRe = regexp.MustCompile(`^(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})$`)
+
+// oidFragment reports whether a quad is a slice of a longer dotted-decimal
+// chain — ASN.1 OID strings in the dex string pool (1.2.840.10045.4.3.2)
+// yield public-IP lookalikes such as "45.4.3.2", and SHA-2 OID chains yield
+// "101.3.4.2".
+func oidFragment(data []byte, start, end int) bool {
+	return networkrefs.IsOIDReference(data, start, end)
+}
+
 // findRealIP returns the first match location that survives the
 // false-positive filters (version context, loopback and placeholder
-// quads), or nil when every hit looks benign.
+// quads, VPN TUN/route addresses, ASN.1 OID fragments), or nil when
+// every hit looks benign.
 func findRealIP(re *regexp.Regexp, data []byte) []int {
+	if !hasIPv4QuadCandidate(data) {
+		return nil
+	}
+	vpnCtx := vpnCtxRe.Match(data)
 	for _, loc := range re.FindAllIndex(data, 100) {
 		quad := quadRe.Find(data[loc[0]:loc[1]])
 		if quad == nil || isPlaceholderQuad(string(quad)) {
 			continue
+		}
+		// A local route/address literal is configuration inventory rather
+		// than disclosure of external infrastructure, in XML or app code.
+		if ip := net.ParseIP(string(quad)); ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
+			continue
+		}
+		if vpnCtx && rfc1918QuadRe.MatchString(string(quad)) {
+			continue
+		}
+		if rel := bytes.Index(data[loc[0]:loc[1]], quad); rel >= 0 {
+			if oidFragment(data, loc[0]+rel, loc[0]+rel+len(quad)) {
+				continue
+			}
 		}
 		start := loc[0] - 160
 		if start < 0 {
@@ -322,10 +446,31 @@ func findRealIP(re *regexp.Regexp, data []byte) []int {
 	return nil
 }
 
+// Every match of the IPv4 rule contains four ASCII digit groups separated by
+// dots. This deliberately accepts overlong groups and out-of-range values:
+// the original regex and context checks still decide whether to report them.
+func hasIPv4QuadCandidate(data []byte) bool {
+	groups, digits := 0, false
+	for _, value := range data {
+		if value >= '0' && value <= '9' {
+			if groups == 3 {
+				return true
+			}
+			digits = true
+		} else if value == '.' && digits {
+			groups++
+			digits = false
+		} else {
+			groups, digits = 0, false
+		}
+	}
+	return false
+}
+
 // isPlaceholderQuad reports whether the dotted quad is loopback or an
 // all-zero / broadcast placeholder rather than a meaningful address.
 func isPlaceholderQuad(q string) bool {
-	return q == "0.0.0.0" || q == "255.255.255.255" || strings.HasPrefix(q, "127.")
+	return q == "0.0.0.0" || q == "255.255.255.255" || q == "10.0.2.2" || strings.HasPrefix(q, "127.")
 }
 
 // match evaluates the compiled rule against file bytes.
@@ -337,6 +482,13 @@ func (r *compiledRule) match(data []byte) bool {
 // firstMatch evaluates the rule once and returns the earliest positive match.
 // This avoids the old match-then-FindIndex second regex pass.
 func (r *compiledRule) firstMatch(data []byte) ([]int, bool) {
+	if r.src.ID == "secret_private_key_block" {
+		blocks := secrets.PrivateKeyBlocks(string(data), 100)
+		if len(blocks) == 0 {
+			return nil, false
+		}
+		return blocks[0], true
+	}
 	if r.src.ID == ipDisclosureRuleID && r.src.PatternType == PatRegex {
 		loc := findRealIP(r.pattern, data)
 		return loc, loc != nil
@@ -514,11 +666,31 @@ func hitAtIndexed(data []byte, bestIdx int, offsets []int) (int, int, string) {
 	if end > len(data) {
 		end = len(data)
 	}
-	snippet := strings.TrimSpace(string(data[bestIdx:end]))
+	snippet := sanitizeSnippet(data[bestIdx:end])
 	if len(snippet) > 160 {
 		snippet = snippet[:160] + "…"
 	}
 	return line, col, snippet
+}
+
+// sanitizeSnippet truncates a raw hit window at the first NUL byte and
+// replaces remaining C0 control characters, so hits inside binary blobs (a
+// DEX string pool after a regex key match) render as readable text instead
+// of a hexadecimal "binary evidence" dump.
+func sanitizeSnippet(raw []byte) string {
+	if i := bytes.IndexByte(raw, 0x00); i >= 0 {
+		raw = raw[:i]
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, c := range raw {
+		if c < 0x20 && c != '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func compileRule(setName string, r Rule) (compiledRule, bool) {
@@ -608,6 +780,10 @@ func normalizeSeverity(s string) Severity {
 }
 
 func walkDir(root string, consume func(string, []byte)) error {
+	return walkDirContext(context.Background(), root, consume)
+}
+
+func walkDirContext(ctx context.Context, root string, consume func(string, []byte)) error {
 	type job struct {
 		path string
 		rel  string
@@ -625,34 +801,59 @@ func walkDir(root string, consume func(string, []byte)) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for item := range jobs {
-				data, rerr := os.ReadFile(item.path)
-				if rerr == nil {
-					consume(filepath.ToSlash(item.rel), data)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case item, ok := <-jobs:
+					if !ok {
+						return
+					}
+					if ctx.Err() != nil {
+						continue
+					}
+					data, rerr := os.ReadFile(item.path)
+					if rerr == nil && ctx.Err() == nil {
+						consume(filepath.ToSlash(item.rel), data)
+					}
 				}
 			}
 		}()
 	}
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || info.IsDir() {
 			return nil
 		}
-		if !interestingPath(path) {
+		if !interestingPath(path) && !isDEXPath(path) {
 			return nil
 		}
-		if info.Size() > 8<<20 {
+		if info.Size() > sastFileLimit(path) {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
-		jobs <- job{path: path, rel: rel}
-		return nil
+		select {
+		case jobs <- job{path: path, rel: rel}:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	close(jobs)
 	wg.Wait()
+	if err == nil {
+		err = ctx.Err()
+	}
 	return err
 }
 
 func walkArchive(path string, consume func(string, []byte)) error {
+	return walkArchiveContext(context.Background(), path, consume)
+}
+
+func walkArchiveContext(ctx context.Context, path string, consume func(string, []byte)) error {
 	r, err := zip.OpenReader(path)
 	if err != nil {
 		return fmt.Errorf("open zip: %w", err)
@@ -671,32 +872,56 @@ func walkArchive(path string, consume func(string, []byte)) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for f := range jobs {
-				rc, openErr := f.Open()
-				if openErr != nil {
-					continue
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case f, ok := <-jobs:
+					if !ok {
+						return
+					}
+					if ctx.Err() != nil {
+						continue
+					}
+					rc, openErr := f.Open()
+					if openErr != nil {
+						continue
+					}
+					data, _ := io.ReadAll(io.LimitReader(rc, sastFileLimit(f.Name)+1))
+					rc.Close()
+					if ctx.Err() == nil {
+						consume(filepath.ToSlash(f.Name), data)
+					}
 				}
-				data, _ := io.ReadAll(io.LimitReader(rc, 8<<20))
-				rc.Close()
-				consume(filepath.ToSlash(f.Name), data)
 			}
 		}()
 	}
 	for _, f := range r.File {
+		if err := ctx.Err(); err != nil {
+			close(jobs)
+			wg.Wait()
+			return err
+		}
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		if !interestingPath(f.Name) {
+		if !interestingPath(f.Name) && !isDEXPath(f.Name) {
 			continue
 		}
-		if int64(f.UncompressedSize64) > 8<<20 {
+		if int64(f.UncompressedSize64) > sastFileLimit(f.Name) {
 			continue
 		}
-		jobs <- f
+		select {
+		case jobs <- f:
+		case <-ctx.Done():
+			close(jobs)
+			wg.Wait()
+			return ctx.Err()
+		}
 	}
 	close(jobs)
 	wg.Wait()
-	return nil
+	return ctx.Err()
 }
 
 func interestingPath(name string) bool {
@@ -713,6 +938,15 @@ func interestingPath(name string) bool {
 }
 
 func finalize(r *Report) {
+	findings := r.Matches[:0]
+	for _, m := range r.Matches {
+		if m.ObservationReason != "" {
+			r.Observations = append(r.Observations, m)
+			continue
+		}
+		findings = append(findings, m)
+	}
+	r.Matches = findings
 	sort.Slice(r.Matches, func(i, j int) bool {
 		if r.Matches[i].Severity != r.Matches[j].Severity {
 			return severityRank(r.Matches[i].Severity) > severityRank(r.Matches[j].Severity)
@@ -748,6 +982,8 @@ func finalize(r *Report) {
 	}
 	r.Score = score
 	switch {
+	case len(r.Matches) == 0 && len(r.CoverageNotes) > 0:
+		r.Verdict = "not_analyzed"
 	case len(r.Matches) == 0:
 		r.Verdict = "clean"
 	case score >= 50:

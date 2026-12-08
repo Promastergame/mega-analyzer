@@ -116,6 +116,28 @@ func TestWebViewAST_LocalAssetOnlyNoRemoteFinding(t *testing.T) {
 	}
 }
 
+func TestWebViewAST_UnresolvedURLDoesNotClaimRemoteContent(t *testing.T) {
+	matches := runWebViewAST(t, `
+.class public Lcom/app/WebViewActivity;
+.method public load(Ljava/lang/String;)V
+    .locals 3
+    invoke-virtual {v0}, Landroid/webkit/WebView;->getSettings()Landroid/webkit/WebSettings;
+    move-result-object v1
+    const/4 v2, 0x1
+    invoke-virtual {v1, v2}, Landroid/webkit/WebSettings;->setJavaScriptEnabled(Z)V
+    invoke-virtual {v0, v1, v2}, Landroid/webkit/WebView;->addJavascriptInterface(Ljava/lang/Object;Ljava/lang/String;)V
+    invoke-virtual {v0, p1}, Landroid/webkit/WebView;->loadUrl(Ljava/lang/String;)V
+    return-void
+.end method
+`)
+	if len(webViewMatches(matches, types.CategoryWebViewJSBridge)) != 1 {
+		t.Fatalf("expected generic JS bridge observation, got %v", matches)
+	}
+	if len(webViewMatches(matches, types.CategoryWebViewRemoteJS)) != 0 {
+		t.Fatalf("unresolved URL must not be reported as remote content, got %v", matches)
+	}
+}
+
 func TestWebViewAST_UniversalAccessEnabledAndUnresolved(t *testing.T) {
 	// true → High finding; unresolvable argument → medium-confidence only.
 	enabled := runWebViewAST(t, `

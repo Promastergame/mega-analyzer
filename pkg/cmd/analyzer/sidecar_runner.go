@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 
 	"mega-analyzer/pkg/internal/types"
@@ -10,6 +11,10 @@ import (
 // family receives a read-only view of the main result and accumulates findings
 // in its own result, avoiding concurrent writes to AnalysisResult.
 func (a *App) runSidecarModules(result *types.AnalysisResult, target, outputDir, originalAPKPath string) {
+	a.runSidecarModulesContext(context.Background(), result, target, outputDir, originalAPKPath)
+}
+
+func (a *App) runSidecarModulesContext(ctx context.Context, result *types.AnalysisResult, target, outputDir, originalAPKPath string) {
 	if a == nil || result == nil {
 		return
 	}
@@ -17,7 +22,7 @@ func (a *App) runSidecarModules(result *types.AnalysisResult, target, outputDir,
 	type moduleRun func(*types.AnalysisResult)
 	runs := []moduleRun{
 		func(local *types.AnalysisResult) { a.runInsightModules(local, target, outputDir) },
-		func(local *types.AnalysisResult) { a.runMobSFModules(local, target, outputDir) },
+		func(local *types.AnalysisResult) { a.runMobSFModulesContext(ctx, local, target, outputDir) },
 		func(local *types.AnalysisResult) { a.runMediumModules(local, target, outputDir, originalAPKPath) },
 	}
 
@@ -63,5 +68,6 @@ func moduleResultView(src *types.AnalysisResult) *types.AnalysisResult {
 		Deobfuscation:     src.Deobfuscation,
 		CrackPoint:        src.CrackPoint,
 		Anomalies:         src.Anomalies,
+		Findings:          src.Findings,
 	}
 }

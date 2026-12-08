@@ -272,3 +272,6 @@ body.art-dialog-open .artifacts-grid{visibility:hidden}
   .art-shell-foot{padding:6px 10px!important}
   .art-code-search-bar{padding:4px 8px!important}
 }
+
+/* Engine detections vs sidecar artifacts split inside artifact-findings */
+.section-subtitle{font-size:15px;font-weight:700;margin:20px 0 10px;opacity:.85;letter-spacing:.2px}

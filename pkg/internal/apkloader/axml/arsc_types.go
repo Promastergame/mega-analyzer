@@ -158,3 +158,33 @@ func (t *ResourceTable) ResolveName(id uint32) string {
 	}
 	return ""
 }
+
+// ResolveByName returns the entry's default-config value looked up by
+// symbolic type and name ("string", "app_name"). Returns "" when the entry
+// is absent or carries no value. Complements ResolveID for callers that
+// hold a "@type/name" reference instead of a numeric resource ID.
+func (t *ResourceTable) ResolveByName(typ, name string) string {
+	for pi := range t.Packages {
+		for ti := range t.Packages[pi].Types {
+			if t.Packages[pi].Types[ti].Name != typ {
+				continue
+			}
+			for ei := range t.Packages[pi].Types[ti].Entries {
+				if t.Packages[pi].Types[ti].Entries[ei].Name != name {
+					continue
+				}
+				entry := &t.Packages[pi].Types[ti].Entries[ei]
+				for vi := range entry.Values {
+					if entry.Values[vi].Config == "default" || entry.Values[vi].Config == "" {
+						return entry.Values[vi].Value
+					}
+				}
+				if len(entry.Values) > 0 {
+					return entry.Values[0].Value
+				}
+				return ""
+			}
+		}
+	}
+	return ""
+}

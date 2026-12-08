@@ -21,6 +21,11 @@ func TestDetectNativeCrackPoints_Strings(t *testing.T) {
 	points := DetectNativeCrackPoints(buf.Bytes(), "libfoo.so")
 	var root, tamper bool
 	for _, p := range points {
+		artifact := crackPointArtifact(p, "native")
+		if artifact.Severity != types.SeverityInfo || p.Confidence >= 0.5 || p.Suggestion != "" ||
+			!strings.HasPrefix(artifact.Reason, "Native protection string [") {
+			t.Errorf("raw string was presented as a crack point: %+v / %+v", p, artifact)
+		}
 		switch p.Category {
 		case "root":
 			root = true
@@ -67,6 +72,15 @@ func TestNativeSecretFindings(t *testing.T) {
 	}
 	if !sawFull {
 		t.Error("expected PayloadFull to carry the unmasked secret when reveal is true")
+	}
+}
+
+func TestNativeCredentialHeaderNameIsNotASecret(t *testing.T) {
+	data := []byte("authorization\x00x-refresh-token\x00x-refresh-token: Qzx0Y5JHxM9n4Wqz7rA1\x00")
+	for _, hit := range NativeSecretFindings(data, "libtest.so", true, false) {
+		if hit.PayloadFull == "x-refresh-token" {
+			t.Fatalf("found header name as an embedded credential: %+v", hit)
+		}
 	}
 }
 

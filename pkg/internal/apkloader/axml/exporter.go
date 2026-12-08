@@ -64,10 +64,14 @@ func ExportTable(table *ResourceTable, outDir string) error {
 	// Write public.xml
 	if len(publicEntries) > 0 {
 		valuesDir := filepath.Join(outDir, "values")
-		if err := os.MkdirAll(valuesDir, 0755); err != nil {
+		if err := ensureExportDirectory(valuesDir); err != nil {
 			return err
 		}
-		if err := writePublicXml(filepath.Join(valuesDir, "public.xml"), publicEntries); err != nil {
+		publicPath := filepath.Join(valuesDir, "public.xml")
+		if err := prepareExportFile(publicPath); err != nil {
+			return err
+		}
+		if err := writePublicXml(publicPath, publicEntries); err != nil {
 			return err
 		}
 	}
@@ -78,7 +82,7 @@ func ExportTable(table *ResourceTable, outDir string) error {
 		targetDir := filepath.Join(outDir, dirName)
 
 		if len(types) > 0 {
-			if err := os.MkdirAll(targetDir, 0755); err != nil {
+			if err := ensureExportDirectory(targetDir); err != nil {
 				return err
 			}
 		}
@@ -88,13 +92,75 @@ func ExportTable(table *ResourceTable, outDir string) error {
 			if typeName == "plurals" {
 				fileName = "plurals.xml"
 			}
-			if err := writeValuesXml(filepath.Join(targetDir, fileName), typeName, elements); err != nil {
+			outputPath := filepath.Join(targetDir, fileName)
+			if err := prepareExportFile(outputPath); err != nil {
+				return err
+			}
+			if err := writeValuesXml(outputPath, typeName, elements); err != nil {
 				return err
 			}
 		}
 	}
 
 	return nil
+}
+
+// ensureExportDirectory creates an output directory, moving any blocking
+// non-directory archive entry aside so exported resource files can be written.
+func ensureExportDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		if err := moveExportConflict(path); err != nil {
+			return err
+		}
+		return os.Mkdir(path, 0755)
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return err
+	}
+	if err := ensureExportDirectory(parent); err != nil {
+		return err
+	}
+	return os.Mkdir(path, 0755)
+}
+
+// prepareExportFile reserves an exported file path. A directory at that exact
+// path came from the archive and may contain scan-worthy payloads, so preserve
+// it under a sibling name instead of deleting it or aborting resource export.
+func prepareExportFile(path string) error {
+	if err := ensureExportDirectory(filepath.Dir(path)); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode().IsRegular() {
+		return nil
+	}
+	return moveExportConflict(path)
+}
+
+func moveExportConflict(path string) error {
+	for counter := 1; counter <= 1000; counter++ {
+		candidate := fmt.Sprintf("%s_archive_conflict%d", path, counter)
+		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+			return os.Rename(path, candidate)
+		} else if err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("cannot preserve archive entry blocking resource export at %q", path)
 }
 
 func resolveAttrName(id uint32) string {

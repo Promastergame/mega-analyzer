@@ -55,15 +55,16 @@ func TestPendingIntentAST_MixedSafeAndUnsafe(t *testing.T) {
 	if matches[0].MethodName != "unsafe" {
 		t.Errorf("finding attributed to %q, want unsafe", matches[0].MethodName)
 	}
-	// flags=0 as a plain const is a fully-known flag value: no or-int
-	// assembly can contribute extra bits, so this is the classic
-	// missing-FLAG_IMMUTABLE vulnerability (eval corpus v6:
-	// pi-missing-immutable / pi-mixed-safe-and-unsafe expect vuln).
-	if matches[0].Category != types.CategoryPendingIntentVuln {
-		t.Errorf("plain-const flags=0 must be a vuln, got %v", matches[0].Category)
+	// Keep the known implicitly mutable surface separate from the explicitly
+	// immutable call, without treating missing flags as a proven defect.
+	if matches[0].Category != types.CategoryPendingIntentReview {
+		t.Errorf("plain-const flags=0 must retain neutral API inventory, got %v", matches[0].Category)
 	}
-	if matches[0].IsCritical || matches[0].Severity != types.SeverityMedium {
-		t.Error("missing-FLAG_IMMUTABLE vuln must be MEDIUM severity, not critical")
+	if matches[0].IsCritical || matches[0].Severity != types.SeverityInfo {
+		t.Error("missing flags alone must be informational inventory")
+	}
+	if item := typedFindingFromMatch(matches[0], ""); item.Kind != "inventory" || len(item.CWE) != 0 || item.Explanation == nil || item.Explanation.Status != "needs_review" {
+		t.Errorf("known mutable surface was presented as a proven vulnerability: %#v", item)
 	}
 }
 
@@ -82,6 +83,32 @@ func TestPendingIntentAST_ExplicitMutable(t *testing.T) {
 	}
 	if matches[0].Context == "" || matches[0].Confidence != "high" {
 		t.Errorf("unexpected metadata: confidence=%q", matches[0].Confidence)
+	}
+	if item := typedFindingFromMatch(matches[0], ""); item.Kind != "inventory" || item.Severity != "info" || len(item.CWE) != 0 {
+		t.Errorf("explicit mutation alone must not establish exploitability: %#v", item)
+	}
+}
+
+func TestPendingIntentAST_NotificationIntentStillRequiresRecipientReview(t *testing.T) {
+	matches := piMatches(runPendingIntentAST(t, `
+.class public Lcom/app/Alarms;
+.method public static setForeground(Landroid/app/Service;Ljava/lang/Class;)V
+    .locals 5
+    new-instance v0, Landroid/content/Intent;
+    invoke-direct {v0, p0, p1}, Landroid/content/Intent;-><init>(Landroid/content/Context;Ljava/lang/Class;)V
+    const/4 v1, 0x0
+    invoke-static {p0, v1, v0, v1}, Landroid/app/PendingIntent;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+    move-result-object v2
+    invoke-virtual {v3, v2}, Landroid/app/Notification$Builder;->setContentIntent(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;
+    return-void
+.end method
+`))
+	if len(matches) != 1 {
+		t.Fatalf("expected retained implicit-mutability review, got %v", matches)
+	}
+	item := typedFindingFromMatch(matches[0], "")
+	if item.Kind != "inventory" || len(item.CWE) != 0 || matches[0].Explanation == nil || len(matches[0].Explanation.NextChecks) == 0 {
+		t.Fatalf("notification use was suppressed or overclaimed: %#v", item)
 	}
 }
 

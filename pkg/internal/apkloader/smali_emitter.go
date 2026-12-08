@@ -31,8 +31,19 @@ func generateSmaliClassBytes(class *ClassDef, parser *DEXParser) []byte {
 }
 
 func generateSmaliClassBytesWithHeaders(class *ClassDef, parser *DEXParser, headers bool) []byte {
+	return generateSmaliClassBytesMode(class, parser, headers, false)
+}
+
+// compactBodies is reserved for classes already checked by IsTrivialDEXPadding.
+// Blank instruction lines preserve signature locations while avoiding the
+// formatting and control-flow structures needed by a complete disassembly.
+func generateSmaliClassBytesMode(class *ClassDef, parser *DEXParser, headers, compactBodies bool) []byte {
 	var buf bytes.Buffer
-	buf.Grow(4096)
+	if compactBodies {
+		buf.Grow(512)
+	} else {
+		buf.Grow(4096)
+	}
 
 	if headers {
 		buf.WriteString("# Disassembled from DEX by Mega-Analyzer\n")
@@ -120,10 +131,10 @@ func generateSmaliClassBytesWithHeaders(class *ClassDef, parser *DEXParser, head
 	}
 
 	for _, m := range class.DirectMethods {
-		writeSmaliMethodBuf(&buf, m, parser)
+		writeSmaliMethodBufMode(&buf, m, parser, compactBodies)
 	}
 	for _, m := range class.VirtualMethods {
-		writeSmaliMethodBuf(&buf, m, parser)
+		writeSmaliMethodBufMode(&buf, m, parser, compactBodies)
 	}
 
 	return buf.Bytes()
@@ -275,6 +286,10 @@ func writeSmaliMethod(buf *strings.Builder, m *EncodedMethod, parser *DEXParser)
 }
 
 func writeSmaliMethodBuf(buf *bytes.Buffer, m *EncodedMethod, parser *DEXParser) {
+	writeSmaliMethodBufMode(buf, m, parser, false)
+}
+
+func writeSmaliMethodBufMode(buf *bytes.Buffer, m *EncodedMethod, parser *DEXParser, compactBody bool) {
 	buf.WriteString(".method ")
 	writeAccessFlagsToBuf(buf, m.AccessFlags)
 	buf.WriteString(m.Name)
@@ -338,12 +353,46 @@ func writeSmaliMethodBuf(buf *bytes.Buffer, m *EncodedMethod, parser *DEXParser)
 		}
 		buf.WriteByte('\n')
 
-		writeSmaliInsnsBuf(buf, code, parser)
+		if compactBody {
+			writeTrivialPaddingInsnLines(buf, code, parser)
+		} else {
+			writeSmaliInsnsBuf(buf, code, parser)
+		}
 	} else {
 		buf.WriteString("    # abstract or native\n")
 	}
 
 	buf.WriteString(".end method\n\n")
+}
+
+func writeTrivialPaddingInsnLines(buf *bytes.Buffer, code *CodeItem, parser *DEXParser) {
+	for pos := 0; pos < len(code.Insns); {
+		op := uint8(code.Insns[pos])
+		size := int(opcodeMetaTable[op].Size)
+		// Metadata is attacker-controlled. Unusual field/type names can inject
+		// extra disassembly lines; retain the full emitter for those methods so
+		// their signature line ranges remain identical too.
+		if op >= 0x52 && op <= 0x5f {
+			field := parser.GetFieldByID(uint32(code.Insns[pos+1]))
+			if field != nil && (strings.ContainsAny(field.ClassName, "\r\n") || strings.ContainsAny(field.FieldName, "\r\n") || strings.ContainsAny(field.TypeName, "\r\n")) {
+				writeSmaliInsnsBuf(buf, code, parser)
+				return
+			}
+		} else if op == 0x70 {
+			method := parser.GetMethodByID(uint32(code.Insns[pos+1]))
+			if method != nil && strings.ContainsAny(method.ReturnType, "\r\n") {
+				writeSmaliInsnsBuf(buf, code, parser)
+				return
+			}
+		}
+		pos += size
+	}
+	// Validated padding has no branches, payloads or exception labels, and
+	// each allowed instruction renders to exactly one source line.
+	for pos := 0; pos < len(code.Insns); {
+		buf.WriteByte('\n')
+		pos += int(opcodeMetaTable[uint8(code.Insns[pos])].Size)
+	}
 }
 
 func writeSmaliInsnsBuf(buf *bytes.Buffer, code *CodeItem, parser *DEXParser) {

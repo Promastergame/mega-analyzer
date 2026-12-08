@@ -4,10 +4,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html"
+	"path"
 	"sort"
 	"strings"
 
 	"mega-analyzer/pkg/internal/decisionai"
+	"mega-analyzer/pkg/internal/types"
 	"mega-analyzer/pkg/media"
 )
 
@@ -83,97 +85,192 @@ func (r *HTMLReporter) buildMediaForensicsSection(sb htmlWriter, view HTMLReport
 	}
 
 	sb.WriteString(`<section class="section" id="media-forensics">`)
-	sb.WriteString(fmt.Sprintf(`<h2 class="section-title">%s <span>Media Forensics & Steganography</span></h2>`, icon("camera")))
-	sb.WriteString(`<p class="section-desc">Analysis of embedded threats, polyglots, and recovered data in media files (Images, Audio, PDF)</p>`)
+	sb.WriteString(fmt.Sprintf(`<h2 class="section-title">%s <span>`+r.ui("Media analysis")+`</span></h2>`, icon("camera")))
+	sb.WriteString(`<p class="section-desc">` + r.ui("Container structure, format mismatches and embedded data. The file score measures structural anomalies.") + `</p>`)
 
 	sb.WriteString(`<div class="media-container">`)
 	sb.WriteString(`<style>#media-forensics .media-thumb.is-sensitive-hidden img{filter:blur(24px);opacity:.45}#media-forensics .media-preview-toggle{cursor:pointer;padding:6px 12px;border:1px solid var(--border-default);border-radius:6px;background:var(--bg-secondary);color:var(--text-primary)}</style>`)
 
+	reports := make(map[string]MediaReportView, len(view.Report.MediaReports))
 	for _, md := range view.Report.MediaReports {
-		sb.WriteString(fmt.Sprintf(`<div class="media-card border-%s">`, md.SeverityClass))
+		reports[md.Path] = md
+	}
+	grouped := make(map[string]bool)
+	for index, assembly := range recoveredMediaAssemblies(view.Report.CodeRecovery) {
+		r.buildMediaAssembly(sb, index, assembly, reports)
+		for _, file := range assembly.sources {
+			grouped[file] = true
+		}
+	}
+	for _, md := range view.Report.MediaReports {
+		if !grouped[md.Path] {
+			r.buildMediaCard(sb, md)
+		}
+	}
+	sb.WriteString(`</div><script>` + mediaJS + `</script></section>`)
+}
 
-		// Header
-		sb.WriteString(`<div class="media-header">`)
-		sb.WriteString(fmt.Sprintf(`<span class="badge badge-%s">%s Score %d/100</span>`, md.SeverityClass, iconForRiskClass(md.SeverityClass), md.RiskScore))
-		sb.WriteString(fmt.Sprintf(`<span class="media-path mono">%s</span>`, html.EscapeString(md.Path)))
+type mediaAssembly struct {
+	sources   []string
+	kind      string
+	fragments []types.RecoveredFragment
+}
+
+func recoveredMediaAssemblies(recovery *types.CodeRecoverySummary) []mediaAssembly {
+	if recovery == nil {
+		return nil
+	}
+	var assemblies []mediaAssembly
+	for _, a := range recovery.Artifacts {
+		if a.Status != "verified" || a.SourceProofKind != "static_code_reconstruction" || a.Depth != 1 {
+			continue
+		}
+		var sources []string
+		for _, fragment := range a.Fragments {
+			sources = append(sources, fragment.Path)
+		}
+		if len(sources) == 0 {
+			sources = types.RecoveredAssetSourcePaths(a.Metadata["source_path"])
+		}
+		if len(sources) >= 2 {
+			assemblies = append(assemblies, mediaAssembly{sources: sources, kind: strings.ToUpper(a.Kind), fragments: a.Fragments})
+		}
+	}
+	return assemblies
+}
+
+func (r *HTMLReporter) buildMediaAssembly(sb htmlWriter, index int, assembly mediaAssembly, reports map[string]MediaReportView) {
+	lang := r.mdOpts.Language
+	selected := 0
+	for i, file := range assembly.sources {
+		md, best := reports[file], reports[assembly.sources[selected]]
+		if md.RiskScore > best.RiskScore || (md.HasMediaData && !best.HasMediaData) {
+			selected = i
+		}
+	}
+	sb.WriteString(`<div class="media-assembly" data-media-assembly>`)
+	fmt.Fprintf(sb, `<div class="media-assembly-header"><h3>%s</h3><a href="#code-recovery">%s</a></div><div class="media-fragments" role="group" aria-label="%s">`,
+		fmt.Sprintf(lang.pick("Source files for the recovered %s (%d)", "Файлы в составе восстановленного %s (%d)"), html.EscapeString(assembly.kind), len(assembly.sources)),
+		r.ui("Recovered code"), lang.pick("Select a fragment", "Выберите фрагмент"))
+	for i, file := range assembly.sources {
+		id := fmt.Sprintf("media-%d-fragment-%d", index, i)
+		fmt.Fprintf(sb, `<input type="radio" name="media-assembly-%d" id="%s-select" aria-controls="%s"%s><label for="%s-select" title="%s">%s</label>`,
+			index, id, id, ifStr(i == selected, " checked", ""), id, html.EscapeString(file), html.EscapeString(path.Base(file)))
+		fmt.Fprintf(sb, `<div id="%s" data-media-fragment><p class="media-fragment-position">%s</p>`, id,
+			fmt.Sprintf(lang.pick("Fragment %d of %d in reconstruction order", "Фрагмент %d из %d в порядке сборки"), i+1, len(assembly.sources)))
+		if i < len(assembly.fragments) {
+			fragment := assembly.fragments[i]
+			fmt.Fprintf(sb, `<dl class="region-facts"><div><dt>%s</dt><dd><code>0x%x</code></dd></div><div><dt>%s</dt><dd>%d</dd></div><div><dt>%s</dt><dd><code>%s</code></dd></div>`,
+				lang.pick("Offset in joined data", "Смещение в сборке"), fragment.Offset, r.ui("Bytes"), fragment.Size,
+				lang.pick("First bytes (hex)", "Первые байты (hex)"), html.EscapeString(fragment.PrefixHex))
+			fmt.Fprintf(sb, `<div><dt>%s</dt><dd>%.2f</dd></div>`, lang.pick("Entropy (bits per byte)", "Энтропия (бит/байт)"), fragment.Entropy)
+			sb.WriteString(`</dl>`)
+		}
+		md, ok := reports[file]
+		if !ok {
+			md = MediaReportView{Path: file, SeverityClass: "info"}
+		}
+		r.buildMediaCard(sb, md)
 		sb.WriteString(`</div>`)
+	}
+	sb.WriteString(`</div></div>`)
+}
 
-		// Polyglot Info
-		if md.IsPolyglot {
-			sb.WriteString(`<div class="media-polyglot">`)
-			sb.WriteString(fmt.Sprintf(`<span class="polyglot-primary">%s Primary Format: %s</span>`, iconForMediaFormat(md.PrimaryFormat), strings.ToUpper(md.PrimaryFormat)))
-			if len(md.HiddenFormats) > 0 {
-				sb.WriteString(`<span class="polyglot-hidden-label">Hidden Formats:</span>`)
-				for _, hf := range md.HiddenFormats {
-					sb.WriteString(fmt.Sprintf(`<span class="polyglot-hidden">%s %s</span>`, iconForMediaFormat(hf), html.EscapeString(strings.ToUpper(hf))))
-				}
-			}
-			sb.WriteString(`</div>`)
-		}
+func (r *HTMLReporter) buildMediaCard(sb htmlWriter, md MediaReportView) {
+	sb.WriteString(fmt.Sprintf(`<div class="media-card border-%s">`, md.SeverityClass))
 
-		// Embedded Regions
-		if len(md.Regions) > 0 {
-			sb.WriteString(`<div class="media-regions">`)
-			sb.WriteString(fmt.Sprintf(`<div class="regions-title">%s Detected Embedded Regions</div>`, icon("crosshair")))
-			sb.WriteString(`<table class="mc-hardening"><thead><tr><th>Offset</th><th>Size</th><th>Type</th><th>Severity</th><th>Why flagged</th></tr></thead><tbody>`)
-			for _, reg := range md.Regions {
-				why := reg.Reason
-				if why == "" {
-					why = "-"
-				}
-				sb.WriteString(fmt.Sprintf(`<tr><td class="mono">%s</td><td>%s</td><td class="media-region-type">%s %s</td><td><span class="text-%s">%.2f</span></td><td style="font-size:12px; color:#94a3b8; max-width:420px;">%s</td></tr>`,
-					reg.Offset, humanSize(int64(reg.Size)), iconForRegionType(reg.Type), html.EscapeString(reg.Type), reg.SeverityClass, reg.Severity, html.EscapeString(why)))
-			}
-			sb.WriteString(`</tbody></table>`)
-			sb.WriteString(`</div>`)
-		}
-
-		// Recovered Data
-		if len(md.RecoveredData) > 0 {
-			sb.WriteString(`<div class="media-recovered">`)
-			sb.WriteString(fmt.Sprintf(`<div class="recovered-title">%s Recovered Metadata</div>`, icon("database")))
-			sb.WriteString(`<ul class="recovered-list">`)
-			keys := make([]string, 0, len(md.RecoveredData))
-			for key := range md.RecoveredData {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
-			for _, key := range keys {
-				sb.WriteString(fmt.Sprintf(`<li>%s<strong>%s:</strong> <span class="mono">%s</span></li>`,
-					iconForRecoveredKey(key), html.EscapeString(key), html.EscapeString(md.RecoveredData[key])))
-			}
-			sb.WriteString(`</ul>`)
-			sb.WriteString(`</div>`)
-		}
-
-		// Extended forensic detail (full EXIF dump, XMP, PNG chunk table,
-		// ICC profile, embedded thumbnail, trailing/overlay data) - present
-		// even for files that scored 0 risk, since a full metadata picture
-		// (e.g. "which camera took this") is useful on its own.
-		if md.Extra != nil {
-			writeMediaThumbnailWithPreview(sb, md.Extra, md.ThumbnailPreview, md.NoImageBlur)
-			writeMediaTrailingData(sb, md.Extra)
-			writeMediaICCProfile(sb, md.Extra)
-			writeMediaXMP(sb, md.Extra)
-			writeMediaAllTags(sb, md.Extra)
-			writeMediaPNGChunks(sb, md.Extra)
-		}
-
-		sb.WriteString(`</div>`) // end media-card
+	lang := r.mdOpts.Language
+	fmt.Fprintf(sb, `<header class="media-header"><div class="media-file"><span class="media-file-icon">%s</span><div><h3>%s</h3><code>%s</code>`,
+		iconForMediaFormat(strings.TrimPrefix(path.Ext(md.Path), ".")), html.EscapeString(path.Base(md.Path)), html.EscapeString(md.Path))
+	if md.Size > 0 {
+		fmt.Fprintf(sb, `<span class="media-file-size">%s</span>`, humanSize(md.Size))
+	}
+	sb.WriteString(`</div></div>`)
+	if md.HasMediaData {
+		fmt.Fprintf(sb, `<div class="media-index"><span>%s</span><strong>%d<small> / 100</small></strong></div>`, lang.pick("Structural anomaly", "Отклонение структуры"), md.RiskScore)
+	}
+	sb.WriteString(`</header>`)
+	if !md.HasMediaData {
+		fmt.Fprintf(sb, `<p class="media-no-details">%s</p>`, lang.pick("The report records this fragment as part of the reconstruction. Individual media analysis details are unavailable.", "Фрагмент входит в сборку. Отдельных результатов анализа для этого файла в отчёте нет."))
 	}
 
-	sb.WriteString(`</div><script>(function(){var section=document.getElementById('media-forensics');if(!section)return;section.addEventListener('click',function(event){var button=event.target.closest('[data-thumbnail-toggle]');if(!button||!section.contains(button))return;var thumb=button.closest('.media-thumb');var hidden=thumb.classList.toggle('is-sensitive-hidden');button.textContent=hidden?'Показать':'Скрыть';button.setAttribute('aria-expanded',String(!hidden));});})();</script></section>`)
+	// Polyglot Info
+	if md.IsPolyglot {
+		sb.WriteString(`<div class="media-polyglot">`)
+		sb.WriteString(fmt.Sprintf(`<span class="polyglot-primary">`+r.ui("%s Primary format · %s")+`</span>`, iconForMediaFormat(md.PrimaryFormat), html.EscapeString(strings.ToUpper(md.PrimaryFormat))))
+		if len(md.HiddenFormats) > 0 {
+			sb.WriteString(`<span class="polyglot-hidden-label">` + r.ui("Embedded formats") + `</span>`)
+			for _, hf := range md.HiddenFormats {
+				sb.WriteString(fmt.Sprintf(`<span class="polyglot-hidden">%s %s</span>`, iconForMediaFormat(hf), html.EscapeString(strings.ToUpper(hf))))
+			}
+		}
+		sb.WriteString(`</div>`)
+	}
+
+	if len(md.Regions) > 0 {
+		sb.WriteString(`<ul class="media-region-list">`)
+		for _, reg := range md.Regions {
+			key, _, _ := strings.Cut(reg.Type, ":")
+			title := reg.Type
+			switch key {
+			case string(media.SignalZIPEOCD):
+				title = lang.pick("ZIP end-of-directory record", "Концевая запись каталога ZIP")
+			case "high_entropy":
+				title = lang.pick("High byte entropy", "Высокая энтропия данных")
+			}
+			fmt.Fprintf(sb, `<li><h4>%s %s</h4><dl class="region-facts"><div><dt>%s</dt><dd>%s</dd></div><div><dt>%s</dt><dd>%s</dd></div><div><dt>%s</dt><dd>%.2f</dd></div></dl>`,
+				iconForRegionType(key), html.EscapeString(title), r.ui("Offset"), html.EscapeString(reg.Offset), r.ui("Size"), humanSize(int64(reg.Size)), lang.pick("Signal strength", "Сила признака"), reg.Severity)
+			if reg.Reason != "" || title != reg.Type {
+				fmt.Fprintf(sb, `<details class="region-detail"><summary>%s</summary><code>%s</code><p>%s</p></details>`, lang.pick("Detector evidence", "Данные детектора"), html.EscapeString(reg.Type), html.EscapeString(reg.Reason))
+			}
+			sb.WriteString("</li>")
+		}
+		sb.WriteString("</ul>")
+	}
+
+	// Recovered Data
+	if len(md.RecoveredData) > 0 {
+		sb.WriteString(`<div class="media-recovered">`)
+		sb.WriteString(fmt.Sprintf(`<div class="recovered-title">`+r.ui("%s Extracted metadata")+`</div>`, icon("database")))
+		sb.WriteString(`<ul class="recovered-list">`)
+		keys := make([]string, 0, len(md.RecoveredData))
+		for key := range md.RecoveredData {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			sb.WriteString(fmt.Sprintf(`<li>%s<strong>%s:</strong> <span class="mono">%s</span></li>`,
+				iconForRecoveredKey(key), html.EscapeString(key), html.EscapeString(md.RecoveredData[key])))
+		}
+		sb.WriteString(`</ul>`)
+		sb.WriteString(`</div>`)
+	}
+
+	// Extended forensic detail (full EXIF dump, XMP, PNG chunk table,
+	// ICC profile, embedded thumbnail, trailing/overlay data) - present
+	// even for files that scored 0 risk, since a full metadata picture
+	// (e.g. "which camera took this") is useful on its own.
+	if md.Extra != nil {
+		r.writeMediaThumbnailWithPreview(sb, md.Extra, md.ThumbnailPreview, md.NoImageBlur)
+		r.writeMediaTrailingData(sb, md.Extra)
+		r.writeMediaICCProfile(sb, md.Extra)
+		r.writeMediaXMP(sb, md.Extra)
+		r.writeMediaAllTags(sb, md.Extra)
+		r.writeMediaPNGChunks(sb, md.Extra)
+	}
+
+	sb.WriteString(`</div>`) // end media-card
 }
 
 // writeMediaThumbnail renders the embedded EXIF thumbnail (IFD1), if any, as
 // an inline base64 data URI - encoded here at render time, never stored
 // pre-encoded, so the size cap on the raw bytes (see media.maxThumbnailBytes)
 // is what actually bounds memory/report size.
-func writeMediaThumbnail(sb htmlWriter, extra *media.MediaMetadata) {
-	writeMediaThumbnailWithPreview(sb, extra, nil, false)
+func (r *HTMLReporter) writeMediaThumbnail(sb htmlWriter, extra *media.MediaMetadata) {
+	r.writeMediaThumbnailWithPreview(sb, extra, nil, false)
 }
 
-func writeMediaThumbnailWithPreview(sb htmlWriter, extra *media.MediaMetadata, preview *decisionai.ImagePreview, noBlur bool) {
+func (r *HTMLReporter) writeMediaThumbnailWithPreview(sb htmlWriter, extra *media.MediaMetadata, preview *decisionai.ImagePreview, noBlur bool) {
 	if len(extra.Thumbnail) == 0 {
 		return
 	}
@@ -189,9 +286,9 @@ func writeMediaThumbnailWithPreview(sb htmlWriter, extra *media.MediaMetadata, p
 		sb.WriteString(`<div class="media-thumb">`)
 	}
 	sb.WriteString(fmt.Sprintf(`<img src="%s" alt="Embedded EXIF thumbnail" loading="lazy" />`, dataURI))
-	sb.WriteString(fmt.Sprintf(`<span class="media-thumb-caption">%s Embedded thumbnail (%s)</span>`, icon("image"), humanSize(int64(extra.ThumbnailSizeBytes))))
+	sb.WriteString(fmt.Sprintf(`<span class="media-thumb-caption">`+r.ui("%s Embedded thumbnail (%s)")+`</span>`, icon("image"), humanSize(int64(extra.ThumbnailSizeBytes))))
 	if hidePreview {
-		sb.WriteString(`<button type="button" class="media-preview-toggle" data-thumbnail-toggle aria-expanded="false">Показать</button>`)
+		sb.WriteString(`<button type="button" class="media-preview-toggle" data-thumbnail-toggle data-show="` + r.ui("Show") + `" data-hide="` + r.ui("Hide") + `" aria-expanded="false">` + r.ui("Show") + `</button>`)
 	}
 	sb.WriteString(`</div>`)
 }
@@ -199,17 +296,17 @@ func writeMediaThumbnailWithPreview(sb htmlWriter, extra *media.MediaMetadata, p
 // writeMediaTrailingData flags bytes found after the file's logical end
 // (PNG IEND / JPEG EOI) - a classic overlay/polyglot/steganography signal,
 // surfaced whether or not it was already reflected in HiddenFormats.
-func writeMediaTrailingData(sb htmlWriter, extra *media.MediaMetadata) {
+func (r *HTMLReporter) writeMediaTrailingData(sb htmlWriter, extra *media.MediaMetadata) {
 	td := extra.TrailingData
 	if td == nil {
 		return
 	}
 	sb.WriteString(`<div class="media-trailing">`)
 	if td.DetectedFormat != "" {
-		sb.WriteString(fmt.Sprintf(`%s <strong>Trailing data detected:</strong> %s bytes after logical end (offset 0x%x), identified as <span class="mono">%s</span>`,
+		sb.WriteString(fmt.Sprintf(`%s <strong>`+r.ui("Trailing data")+`</strong> `+r.ui("%s after the end of the file (offset 0x%x), format")+` <span class="mono">%s</span>`,
 			icon("alert-triangle"), humanSize(int64(td.Size)), td.Offset, html.EscapeString(td.DetectedFormat)))
 	} else {
-		sb.WriteString(fmt.Sprintf(`%s <strong>Trailing data detected:</strong> %s bytes after logical end (offset 0x%x), format not recognized`,
+		sb.WriteString(fmt.Sprintf(`%s <strong>`+r.ui("Trailing data")+`</strong> `+r.ui("%s after the end of the file (offset 0x%x), unknown format"),
 			icon("alert-circle"), humanSize(int64(td.Size)), td.Offset))
 	}
 	sb.WriteString(`</div>`)
@@ -217,13 +314,13 @@ func writeMediaTrailingData(sb htmlWriter, extra *media.MediaMetadata) {
 
 // writeMediaICCProfile renders a one-line summary of an embedded ICC color
 // profile (PNG iCCP), when its header was parsed successfully.
-func writeMediaICCProfile(sb htmlWriter, extra *media.MediaMetadata) {
+func (r *HTMLReporter) writeMediaICCProfile(sb htmlWriter, extra *media.MediaMetadata) {
 	icc := extra.ICCProfile
 	if icc == nil {
 		return
 	}
 	sb.WriteString(`<div class="media-icc">`)
-	sb.WriteString(fmt.Sprintf(`%s <strong>ICC Profile:</strong> %s`, icon("adjustments"), html.EscapeString(icc.ProfileDescription)))
+	sb.WriteString(fmt.Sprintf(`%s <strong>`+r.ui("ICC profile")+`</strong> %s`, icon("adjustments"), html.EscapeString(icc.ProfileDescription)))
 	if icc.ColorSpace != "" {
 		sb.WriteString(fmt.Sprintf(` <span class="mono">%s</span>`, html.EscapeString(icc.ColorSpace)))
 	}
@@ -236,12 +333,12 @@ func writeMediaICCProfile(sb htmlWriter, extra *media.MediaMetadata) {
 
 // writeMediaXMP renders parsed XMP (Dublin-Core/Exif/tiff/photoshop) fields
 // as a key/value list, collapsible alongside the raw packet for full review.
-func writeMediaXMP(sb htmlWriter, extra *media.MediaMetadata) {
+func (r *HTMLReporter) writeMediaXMP(sb htmlWriter, extra *media.MediaMetadata) {
 	if len(extra.XMP) == 0 {
 		return
 	}
 	sb.WriteString(`<details class="media-xmp">`)
-	sb.WriteString(fmt.Sprintf(`<summary>%s XMP Metadata (%d fields)</summary>`, icon("tag"), len(extra.XMP)))
+	sb.WriteString(fmt.Sprintf(`<summary>`+r.ui("%s XMP metadata (fields: %d)")+`</summary>`, icon("tag"), len(extra.XMP)))
 	sb.WriteString(`<ul class="recovered-list">`)
 	keys := make([]string, 0, len(extra.XMP))
 	for k := range extra.XMP {
@@ -254,7 +351,7 @@ func writeMediaXMP(sb htmlWriter, extra *media.MediaMetadata) {
 	}
 	sb.WriteString(`</ul>`)
 	if extra.XMPRaw != "" {
-		sb.WriteString(`<details class="media-xmp-raw"><summary>Raw XMP packet</summary>`)
+		sb.WriteString(`<details class="media-xmp-raw"><summary>` + r.ui("Raw XMP data") + `</summary>`)
 		sb.WriteString(fmt.Sprintf(`<pre class="mono">%s</pre>`, html.EscapeString(extra.XMPRaw)))
 		sb.WriteString(`</details>`)
 	}
@@ -265,13 +362,13 @@ func writeMediaXMP(sb htmlWriter, extra *media.MediaMetadata) {
 // the file carries across IFD0/ExifSubIFD/GPS, recognized or not) in a
 // collapsible table - the forensic "show me everything" view that a curated
 // field list can never fully replace (MakerNote, InteropIFD, etc.).
-func writeMediaAllTags(sb htmlWriter, extra *media.MediaMetadata) {
+func (r *HTMLReporter) writeMediaAllTags(sb htmlWriter, extra *media.MediaMetadata) {
 	if len(extra.AllTags) == 0 {
 		return
 	}
 	sb.WriteString(`<details class="media-alltags">`)
-	sb.WriteString(fmt.Sprintf(`<summary>%s All EXIF Tags (%d)</summary>`, icon("list-details"), len(extra.AllTags)))
-	sb.WriteString(`<table class="mc-hardening"><thead><tr><th>IFD</th><th>Tag</th><th>Name</th><th>Type</th><th>Value</th></tr></thead><tbody>`)
+	sb.WriteString(fmt.Sprintf(`<summary>`+r.ui("%s EXIF tags (%d)")+`</summary>`, icon("list-details"), len(extra.AllTags)))
+	sb.WriteString(`<table class="mc-hardening"><thead><tr><th>IFD</th><th>` + r.ui("Tag") + `</th><th>` + r.ui("Name") + `</th><th>` + r.ui("Type") + `</th><th>` + r.ui("Value") + `</th></tr></thead><tbody>`)
 	for _, tg := range extra.AllTags {
 		name := tg.Name
 		if name == "" {
@@ -289,13 +386,13 @@ func writeMediaAllTags(sb htmlWriter, extra *media.MediaMetadata) {
 // type, size, CRC validity - "очень полезно для форензики": a hand-crafted
 // or steganography-laden PNG often shows up here as unexpected chunk types,
 // suspicious sizes, or a chunk with an invalid CRC.
-func writeMediaPNGChunks(sb htmlWriter, extra *media.MediaMetadata) {
+func (r *HTMLReporter) writeMediaPNGChunks(sb htmlWriter, extra *media.MediaMetadata) {
 	if len(extra.PNGChunks) == 0 {
 		return
 	}
 	sb.WriteString(`<details class="media-pngchunks">`)
-	sb.WriteString(fmt.Sprintf(`<summary>%s PNG Chunk Table (%d chunks)</summary>`, icon("box"), len(extra.PNGChunks)))
-	sb.WriteString(`<table class="mc-hardening"><thead><tr><th>Offset</th><th>Type</th><th>Size</th><th>CRC</th></tr></thead><tbody>`)
+	sb.WriteString(fmt.Sprintf(`<summary>`+r.ui("%s PNG chunks (%d)")+`</summary>`, icon("box"), len(extra.PNGChunks)))
+	sb.WriteString(`<table class="mc-hardening"><thead><tr><th>` + r.ui("Offset") + `</th><th>` + r.ui("Type") + `</th><th>` + r.ui("Size") + `</th><th>CRC</th></tr></thead><tbody>`)
 	for _, c := range extra.PNGChunks {
 		crcIcon := icon("check-circle-feedback")
 		crcClass := "text-low"

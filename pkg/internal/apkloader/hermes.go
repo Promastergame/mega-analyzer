@@ -65,6 +65,7 @@ const (
 	bundleHermes
 	bundleUnity
 	bundleJS
+	bundleJScript
 )
 
 // ScanHermes is the compatibility wrapper for the detailed, cancellable scan.
@@ -84,7 +85,11 @@ func classifyBundle(data []byte) bundleKind {
 			return bundleUnity
 		}
 	}
-	if looksLikeJS(data[:mapClamp(len(data), 4096)]) {
+	isJS, isWSH := classifyTextScript(data)
+	if isWSH {
+		return bundleJScript
+	}
+	if isJS || looksLikeJS(data[:mapClamp(len(data), 4096)]) {
 		return bundleJS
 	}
 	return bundleUnknown
@@ -109,6 +114,10 @@ func looksLikeJS(probe []byte) bool {
 	for _, tok := range []string{
 		"__d(", "__BUNDLE_START_TIME__", "require(", "module.exports",
 		"function", "React", "var ", "const ", "let ", "=>",
+		// MathJax localization modules are ordinary JavaScript but do not
+		// use the React/Metro markers above. Keep them on the JS path so the
+		// bundle scanner does not label them as unknown binary assets.
+		"MathJax.", "Localization.addTranslation",
 	} {
 		if strings.Contains(s, tok) {
 			return true
@@ -151,6 +160,21 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 	var extracted []string
 	structured := false
 	switch classifyBundle(data) {
+	case bundleJScript:
+		coverage.Kind, coverage.Mode = "wsh_jscript", "source_only"
+		analysis, scanErr := ScanJScriptContext(ctx, path, "")
+		if analysis == nil {
+			coverage.Status = "failed"
+			if scanErr != nil {
+				coverage.Diagnostics = append(coverage.Diagnostics, scanErr.Error())
+			}
+			return nil, scanErr
+		}
+		coverage.Status = analysis.Status
+		coverage.ScannedBytes = analysis.ScannedBytes
+		coverage.TotalStrings, coverage.ScannedStrings = analysis.StringsTotal, analysis.StringsScanned
+		coverage.Diagnostics = append(coverage.Diagnostics, analysis.Limitations...)
+		return JScriptFindings(analysis, relPath), scanErr
 	case bundleHermes:
 		findingType = "Hermes Bytecode Bundle"
 		coverage.Kind, coverage.Mode, coverage.Version = "hermes_bytecode", "string_table", HermesBytecodeVersion(data)
@@ -188,6 +212,7 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 	}
 	if !structured {
 		extracted = extractPrintableStrings(data, 4)
+		coverage.TotalStrings, coverage.ScannedStrings = len(extracted), len(extracted)
 	}
 	if coverage.Mode == "printable_strings" && coverage.Kind == "hermes_bytecode" && coverage.Status == "failed" && len(extracted) > 0 {
 		coverage.Status = "partial"
@@ -226,6 +251,12 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 		// 1. Scan for HTTP/WebSocket endpoints anywhere inside the structured
 		// string. HBC strings often contain a JSON fragment around the URL.
 		for _, endpoint := range endpointRegex.FindAllString(s, -1) {
+			// License and documentation links embedded in source comments are
+			// provenance, not application network indicators. They should not
+			// become IOC/network rows in the report.
+			if bundleDocumentationURL(endpoint) {
+				continue
+			}
 			reason := fmt.Sprintf("[%s] URL reference (runtime use unverified): %s", findingType, endpoint)
 			stages := []string{"hermes", "endpoint", "inventory"}
 			if bundleDocumentationURL(endpoint) {
@@ -514,5 +545,6 @@ func bundleDocumentationURL(raw string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	return strings.HasPrefix(host, "docs.") || host == "github.com" || host == "stackoverflow.com" || host == "dev.to" || host == "reactnative.dev" || host == "reactnavigation.org"
+	path := strings.ToLower(u.EscapedPath())
+	return strings.HasPrefix(host, "docs.") || host == "github.com" || host == "stackoverflow.com" || host == "dev.to" || host == "reactnative.dev" || host == "reactnavigation.org" || host == "apache.org" || host == "www.apache.org" || strings.Contains(path, "/licenses/")
 }

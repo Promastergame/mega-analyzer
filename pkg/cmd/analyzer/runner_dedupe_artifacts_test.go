@@ -52,3 +52,44 @@ func TestDedupeArtifactFindingsKeepsDifferentFindings(t *testing.T) {
 		t.Fatal("dedupeArtifactFindings() must be a no-op for 0/1 findings")
 	}
 }
+
+func TestDedupeArtifactFindingsGroupsNativeRuleWithDistinctMeasurements(t *testing.T) {
+	items := []types.ArtifactFinding{
+		{Path: `C:\temp\lib\arm64-v8a\transport.so`, Severity: types.SeverityInfo, Reason: "entropy 7.6", Payload: "measurement 7.6", Stages: []string{"native-id: entropy-elevated"}},
+		{Path: `C:\temp\lib\x86\transport.so`, Severity: types.SeverityLow, Reason: "entropy 7.8", Payload: "measurement 7.8", Stages: []string{"native-id: entropy-elevated"}},
+	}
+	got := dedupeArtifactFindings(items)
+	if len(got) != 1 || len(got[0].ABIs) != 2 || len(got[0].Paths) != 2 || !strings.Contains(got[0].Payload, "7.6") || !strings.Contains(got[0].Payload, "7.8") || got[0].Severity != types.SeverityLow {
+		t.Fatalf("ABI measurement lost: %+v", got)
+	}
+	if len(got[0].Evidence) != 2 || got[0].Evidence[0].Snippet != "measurement 7.6" || got[0].Evidence[0].Location.File != items[0].Path || got[0].Evidence[1].Snippet != "measurement 7.8" || got[0].Evidence[1].Location.File != items[1].Path {
+		t.Fatalf("lost measurement-to-ABI attribution: %+v", got[0].Evidence)
+	}
+	// Equal basenames in unrelated containers and ordinary report files stay separate.
+	items[1].Path = `C:\temp\embedded.apk\lib\x86\transport.so`
+	if got := dedupeArtifactFindings(items); len(got) != 2 {
+		t.Fatalf("merged unrelated containers: %+v", got)
+	}
+	items[0].Path, items[1].Path = "one/report.json", "two/report.json"
+	items[1].Reason, items[1].Payload = items[0].Reason, items[0].Payload
+	if got := dedupeArtifactFindings(items); len(got) != 2 {
+		t.Fatalf("merged non-native reports: %+v", got)
+	}
+}
+
+func TestDedupeAPKIDArtifactsPreservesSignatureAndTarget(t *testing.T) {
+	var items []types.ArtifactFinding
+	for _, abi := range []string{"arm64-v8a", "armeabi-v7a"} {
+		for _, id := range []string{"anti_debug.frida", "anti_debug.ptrace"} {
+			items = append(items, types.ArtifactFinding{Path: "lib/" + abi + "/a.so", Reason: "APKiD " + id,
+				Stages: []string{"module: apkid", "apkid-id: " + id, "target: lib/" + abi + "/a.so"}})
+		}
+	}
+	got := dedupeArtifactFindings(items)
+	if len(got) != 2 || len(got[0].ABIs) != 2 || len(got[1].ABIs) != 2 || len(got[0].Evidence) != 2 {
+		t.Fatalf("APKiD merge lost native targets: %+v", got)
+	}
+	if twice := dedupeArtifactFindings(got); len(twice) != 2 || len(twice[0].Evidence) != 2 {
+		t.Fatalf("late merge is not idempotent: %+v", twice)
+	}
+}

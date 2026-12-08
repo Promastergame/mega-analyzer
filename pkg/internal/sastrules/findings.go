@@ -2,7 +2,9 @@ package sastrules
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 )
 
 // APIInventorySetName is the embedded rule set that catalogues Android
@@ -20,8 +22,43 @@ const MaxFindingsPerRule = 5
 // FindingEntry is one report-ready finding derived from raw matches.
 type FindingEntry struct {
 	Path     string
+	Line     int
 	Severity Severity
 	Reason   string
+}
+
+// secretTokenRe splits out long credential-shaped tokens for masking.
+var secretTokenRe = regexp.MustCompile(`[A-Za-z0-9_\-]{16,}`)
+
+// maskSecretPreview masks long credential-shaped tokens so the report shows
+// the shape of the secret (AIzaCyG5w…, AKIAIOSF…) without the secret itself.
+func maskSecretPreview(snippet string) string {
+	if snippet == "" {
+		return snippet
+	}
+	masked := secretTokenRe.ReplaceAllStringFunc(snippet, func(tok string) string {
+		if len(tok) < 16 {
+			return tok
+		}
+		return tok[:8] + "…"
+	})
+	if len(masked) > 96 {
+		masked = masked[:96] + "…"
+	}
+	return masked
+}
+
+// findingReason renders one report-ready reason line. Secret rules append a
+// masked line preview so the finding names the file, line and the credential
+// shape instead of repeating the rule title alone.
+func findingReason(m *Match) string {
+	reason := fmt.Sprintf("[%s] %s", m.RuleID, m.Title)
+	if strings.HasPrefix(m.RuleID, "secret_") && m.Line > 0 && m.Snippet != "" {
+		reason = fmt.Sprintf("%s (line %d: %s)", reason, m.Line, maskSecretPreview(m.Snippet))
+	} else if m.Line > 0 {
+		reason = fmt.Sprintf("%s (%s:%d)", reason, m.File, m.Line)
+	}
+	return reason
 }
 
 // SummarizeFindings converts raw matches into report findings with
@@ -43,6 +80,9 @@ func SummarizeFindings(rep *Report) []FindingEntry {
 	apiFiles := map[string]bool{}
 	for i := range rep.Matches {
 		m := &rep.Matches[i]
+		if m.ObservationReason != "" {
+			continue
+		}
 		if m.RuleSet == APIInventorySetName {
 			apiHits++
 			apiRules[m.RuleID] = true
@@ -53,8 +93,9 @@ func SummarizeFindings(rep *Report) []FindingEntry {
 		if perRule[m.RuleID] <= MaxFindingsPerRule {
 			out = append(out, FindingEntry{
 				Path:     m.File,
+				Line:     m.Line,
 				Severity: m.Severity,
-				Reason:   fmt.Sprintf("[%s] %s", m.RuleID, m.Title),
+				Reason:   findingReason(m),
 			})
 			continue
 		}

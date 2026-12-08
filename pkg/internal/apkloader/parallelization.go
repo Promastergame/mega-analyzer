@@ -17,8 +17,10 @@ type ParallelConfig struct {
 	// MaxGoroutines is a shared upper bound for concurrent heavy analyses.
 	// Values <= 0 use the safe default derived from GOMAXPROCS.
 	MaxGoroutines int
-	// MemoryLimitMB is a Go runtime soft heap limit. Zero disables this guard.
-	// Native allocations remain outside this budget, so a conservative default is used.
+	// MemoryLimitMB is a Go runtime soft heap limit. Zero disables this guard
+	// and leaves GC pacing to the runtime (GOGC/GOMEMLIMIT). A fixed default
+	// does not fit samples of arbitrary size: once the live heap passes a soft
+	// limit the runtime collects continuously and spends most of its CPU in GC.
 	MemoryLimitMB     uint64
 	MethodBatchSize   int
 	ClassBatchSize    int
@@ -30,7 +32,8 @@ type ParallelConfig struct {
 // DefaultParallelConfig returns default parallelization configuration.
 const (
 	defaultMaxParallelWorkers = 8
-	defaultMemoryLimitMB      = 1024
+	// No implicit heap cap. Operators opt in through -mem-limit-mb or GOMEMLIMIT.
+	defaultMemoryLimitMB = 0
 )
 
 func DefaultParallelConfig() *ParallelConfig {
@@ -474,7 +477,7 @@ func (mo *MemoryOptimizer) ApplyRuntimeLimit() {
 	limit := mo.maxMemory
 	mo.mu.RUnlock()
 	if limit > 0 {
-		// Let operators override the conservative project default without a rebuild.
+		// An explicit environment setting wins over a configured limit.
 		if _, userConfigured := os.LookupEnv("GOMEMLIMIT"); !userConfigured {
 			debug.SetMemoryLimit(int64(limit))
 		}

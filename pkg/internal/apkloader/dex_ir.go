@@ -42,14 +42,18 @@ type OwnedDEXMethod struct {
 // DEXClassIR is the owned unit handed from the synchronous lazy parser to the
 // bounded production class queue.
 type DEXClassIR struct {
-	ClassName string
-	IR        []byte
-	Methods   []OwnedDEXMethod
+	ClassName      string
+	IR             []byte
+	Methods        []OwnedDEXMethod
+	TrivialPadding bool
 }
 
 // OwnedDEXOptions controls cheap method triage performed during the single DEX
 // parse. MinCandidateScore defaults to 2.
 type OwnedDEXOptions struct {
+	// PriorityClassPrefix processes the manifest application namespace first.
+	// Other classes remain in the stream; this only orders bounded analysis.
+	PriorityClassPrefix    string
 	EnableHyperion         bool
 	MinCandidateScore      int
 	MaxReachableDepth      int
@@ -64,6 +68,18 @@ type OwnedDEXOptions struct {
 	// retaining class units. Used by the streaming path so peak memory stays
 	// flat for huge DEX files instead of growing with the class count.
 	SkipClassIR bool
+	// OmitTrivialPaddingIR is used when indexing the original DEX for nested
+	// loaders after its ordinary scan. Only instruction-validated padding is
+	// omitted from this second text view; its callee environment is retained.
+	OmitTrivialPaddingIR bool
+	// CompactTrivialPaddingIR retains declarations, registers and source line
+	// ranges for instruction-validated padding without formatting its inert
+	// instructions. Only signature-only analysis consumers should enable it;
+	// decode/export callers keep complete instruction text by default.
+	CompactTrivialPaddingIR bool
+	// IncludeStringCryptoHelpers retains bounded instance wrappers as well as
+	// static helpers for pure reconstruction across sibling DEX images.
+	IncludeStringCryptoHelpers bool
 }
 
 // OwnedDEXBundle is finalized before deobfuscation workers start, making
@@ -194,7 +210,7 @@ func (p *DEXParser) WalkClassOwnedProgress(
 	if options.MinCandidateScore <= 0 {
 		options.MinCandidateScore = 4
 	}
-	classes := p.GetClasses()
+	classes := prioritizeDEXClasses(p.GetClasses(), options.PriorityClassPrefix)
 	total := 0
 	for _, class := range classes {
 		if class != nil && class.ClassName != "" {
@@ -212,11 +228,13 @@ func (p *DEXParser) WalkClassOwnedProgress(
 		if class == nil || class.ClassName == "" {
 			continue
 		}
+		padding := p.IsTrivialDEXPadding(class)
 		unit := DEXClassIR{
-			ClassName: cloneStr(class.ClassName),
-			IR:        generateSmaliClassBytes(class, p),
+			ClassName:      cloneStr(class.ClassName),
+			IR:             p.classAnalysisIR(class, padding, options),
+			TrivialPadding: padding,
 		}
-		if options.EnableHyperion {
+		if options.EnableHyperion && !unit.TrivialPadding {
 			unit.Methods = p.liftOwnedCandidateMethods(class, options.MinCandidateScore)
 			for i := range unit.Methods {
 				detachOwnedDEXMethod(&unit.Methods[i])
@@ -313,7 +331,7 @@ func (p *DEXParser) StreamOwnedBundle(ctx context.Context, options OwnedDEXOptio
 		return nil
 	}
 	options = normalizeOwnedDEXOptions(options)
-	classes := p.GetClasses()
+	classes := prioritizeDEXClasses(p.GetClasses(), options.PriorityClassPrefix)
 	total := 0
 	for _, class := range classes {
 		if class != nil && class.ClassName != "" {
@@ -343,11 +361,13 @@ func (p *DEXParser) StreamOwnedBundle(ctx context.Context, options OwnedDEXOptio
 		}
 		// generateSmaliClassBytes returns a fresh buffer per call, so
 		// ownership transfers to the consumer with no extra copy.
+		padding := p.IsTrivialDEXPadding(class)
 		unit := DEXClassIR{
-			ClassName: cloneStr(class.ClassName),
-			IR:        generateSmaliClassBytes(class, p),
+			ClassName:      cloneStr(class.ClassName),
+			IR:             p.classAnalysisIR(class, padding, options),
+			TrivialPadding: padding,
 		}
-		if options.EnableHyperion {
+		if options.EnableHyperion && !unit.TrivialPadding {
 			unit.Methods = p.liftOwnedCandidateMethods(class, options.MinCandidateScore)
 			for i := range unit.Methods {
 				detachOwnedDEXMethod(&unit.Methods[i])
@@ -383,6 +403,7 @@ func (p *DEXParser) collectOwnedEnvironment(ctx context.Context, classes []*Clas
 		}
 	}
 	var roots []OwnedDEXMethod
+	cryptoHelperMethods, cryptoHelperUnits := 0, 0
 	for _, class := range classes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -393,11 +414,28 @@ func (p *DEXParser) collectOwnedEnvironment(ctx context.Context, classes []*Clas
 		// No IR text here: candidate methods feed the cross-class roots and
 		// are dropped right away; the streaming caller re-lifts per-class
 		// methods on demand during emission.
-		if options.EnableHyperion {
+		if options.EnableHyperion && !p.IsTrivialDEXPadding(class) {
 			roots = append(roots, p.liftOwnedCandidateMethods(class, options.MinCandidateScore)...)
+			if options.IncludeStringCryptoHelpers {
+				helpers := p.ownStringCryptoHelpers(class, options.MaxReachableMethods-cryptoHelperMethods, options.MaxOwnedCodeUnits-cryptoHelperUnits)
+				for _, helper := range helpers {
+					cryptoHelperUnits += len(helper.CodeUnits)
+				}
+				cryptoHelperMethods += len(helpers)
+				roots = append(roots, helpers...)
+			}
 		}
 		p.releaseClassCode(class)
 	}
+	uniqueRoots := roots[:0]
+	rootSeen := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		if !rootSeen[root.Descriptor()] {
+			rootSeen[root.Descriptor()] = true
+			uniqueRoots = append(uniqueRoots, root)
+		}
+	}
+	roots = uniqueRoots
 	owned := append([]OwnedDEXMethod(nil), roots...)
 	seen := make(map[string]struct{}, len(owned))
 	for _, method := range owned {
@@ -410,7 +448,7 @@ func (p *DEXParser) collectOwnedEnvironment(ctx context.Context, classes []*Clas
 	var pending []pendingMethod
 	for _, root := range roots {
 		for _, raw := range root.RawInsns {
-			if raw.Op == 0x71 || raw.Op == 0x77 {
+			if raw.Op == 0x71 || raw.Op == 0x77 || options.IncludeStringCryptoHelpers && raw.IsInvoke() {
 				if ref, ok := root.References.Methods[raw.RefIdx]; ok {
 					pending = append(pending, pendingMethod{descriptor: ref.Descriptor(), depth: 1})
 				}
@@ -432,7 +470,7 @@ func (p *DEXParser) collectOwnedEnvironment(ctx context.Context, classes []*Clas
 			continue
 		}
 		method := encoded[item.descriptor]
-		if method == nil || method.AccessFlags&accessFlagStatic == 0 {
+		if method == nil || !options.IncludeStringCryptoHelpers && method.AccessFlags&accessFlagStatic == 0 {
 			continue
 		}
 		code := method.EnsureCode()
@@ -445,7 +483,7 @@ func (p *DEXParser) collectOwnedEnvironment(ctx context.Context, classes []*Clas
 		owned = append(owned, callee)
 		codeUnits += len(code.Insns)
 		for _, insn := range callee.RawInsns {
-			if insn.Op == 0x71 || insn.Op == 0x77 {
+			if insn.Op == 0x71 || insn.Op == 0x77 || options.IncludeStringCryptoHelpers && insn.IsInvoke() {
 				if ref, ok := callee.References.Methods[insn.RefIdx]; ok {
 					pending = append(pending, pendingMethod{descriptor: ref.Descriptor(), depth: item.depth + 1})
 				}
@@ -530,7 +568,7 @@ func (p *DEXParser) collectOwnedEnvironment(ctx context.Context, classes []*Clas
 						}
 					}
 				}
-				if raw.Op == 0x71 || raw.Op == 0x77 {
+				if raw.Op == 0x71 || raw.Op == 0x77 || options.IncludeStringCryptoHelpers && raw.IsInvoke() {
 					ref, ok := clinit.References.Methods[raw.RefIdx]
 					if !ok {
 						continue
@@ -540,7 +578,7 @@ func (p *DEXParser) collectOwnedEnvironment(ctx context.Context, classes []*Clas
 						continue
 					}
 					callee := encoded[descriptor]
-					if callee == nil || callee.AccessFlags&accessFlagStatic == 0 || len(owned) >= options.MaxReachableMethods {
+					if callee == nil || !options.IncludeStringCryptoHelpers && callee.AccessFlags&accessFlagStatic == 0 || len(owned) >= options.MaxReachableMethods {
 						continue
 					}
 					calleeCode := callee.EnsureCode()
@@ -625,7 +663,7 @@ func (p *DEXParser) CollectOwnedBundle(ctx context.Context, options OwnedDEXOpti
 		return &OwnedDEXBundle{}, nil
 	}
 	options = normalizeOwnedDEXOptions(options)
-	classes := p.GetClasses()
+	classes := prioritizeDEXClasses(p.GetClasses(), options.PriorityClassPrefix)
 	env, err := p.collectOwnedEnvironment(ctx, classes, options)
 	if err != nil {
 		return nil, err
@@ -644,8 +682,13 @@ func (p *DEXParser) CollectOwnedBundle(ctx context.Context, options OwnedDEXOpti
 		if class == nil || class.ClassName == "" {
 			continue
 		}
-		unit := DEXClassIR{ClassName: class.ClassName, IR: generateSmaliClassBytes(class, p)}
-		if options.EnableHyperion {
+		padding := p.IsTrivialDEXPadding(class)
+		if padding && options.OmitTrivialPaddingIR {
+			p.releaseClassCode(class)
+			continue
+		}
+		unit := DEXClassIR{ClassName: class.ClassName, IR: p.classAnalysisIR(class, padding, options), TrivialPadding: padding}
+		if options.EnableHyperion && !unit.TrivialPadding {
 			unit.Methods = p.liftOwnedCandidateMethods(class, options.MinCandidateScore)
 		}
 		bundle.Classes = append(bundle.Classes, unit)
@@ -656,6 +699,13 @@ func (p *DEXParser) CollectOwnedBundle(ctx context.Context, options OwnedDEXOpti
 	}
 	detachOwnedDEXBundle(bundle)
 	return bundle, nil
+}
+
+func (p *DEXParser) classAnalysisIR(class *ClassDef, padding bool, options OwnedDEXOptions) []byte {
+	if padding && options.CompactTrivialPaddingIR {
+		return generateSmaliClassBytesMode(class, p, !DisableSmaliHeaders.Load(), true)
+	}
+	return generateSmaliClassBytes(class, p)
 }
 
 func cloneStr(s string) string {

@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -17,13 +19,12 @@ import (
 	"mega-analyzer/pkg/gamemode"
 	"mega-analyzer/pkg/internal/apkloader"
 	"mega-analyzer/pkg/internal/artifacts"
-	"mega-analyzer/pkg/internal/attackchain"
 	"mega-analyzer/pkg/internal/cache"
 	"mega-analyzer/pkg/internal/config"
-	"mega-analyzer/pkg/internal/correlation"
 	"mega-analyzer/pkg/internal/decisionai"
 	"mega-analyzer/pkg/internal/deobfuscation"
 	"mega-analyzer/pkg/internal/evidencegraph"
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/ipaloader"
 	"mega-analyzer/pkg/internal/pipeline"
 	"mega-analyzer/pkg/internal/report"
@@ -49,6 +50,7 @@ type App struct {
 	theme    Theme
 	output   *Output
 	profiler *Profiler // pprof profiler
+	perf     *perfDiagnostics
 
 	extractor         *apkloader.Extractor
 	tempDir           string // для cleanup в конце анализа
@@ -66,6 +68,12 @@ type App struct {
 	lastPatchPoints []ml.PatchPoint
 	outputCleaned   bool
 
+	// historyShells is the light view of the ML history journal (user overrides
+	// only), loaded once per process on first use by loadUserFeedbackToPipeline
+	// and reused by every later stage. The journal itself is appended to by
+	// saveToMLHistory without ever being decoded in full here.
+	historyShells *ml.HistoryShells
+
 	// exitCode задаётся assessExit (только с -exit-codes).
 	exitCode int
 
@@ -80,6 +88,12 @@ type App struct {
 	logFile      *os.File
 	logWriter    io.Writer
 	savedLogPath string
+
+	// A Run owns its output logger. Keeping it scoped releases analyzer.log
+	// before callers clean the output directory and lets another Run use its
+	// own output path without closing an embedding caller's logger.
+	runLogger      *logger.Logger
+	previousLogger *logger.Logger
 
 	// tui holds the interactive wizard's state when it was used to gather
 	// options, so the Results screen can be populated with the real
@@ -102,7 +116,40 @@ func (a *App) Run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if opts.DebugProfile {
+		diagnosticsDir := filepath.Join(opts.Output, "diagnostics")
+		if opts.Output == "" {
+			diagnosticsDir = filepath.Join("analysis_output", "diagnostics")
+		}
+		if opts.CPUProfile == "" {
+			opts.CPUProfile = filepath.Join(diagnosticsDir, "cpu.pprof")
+		}
+		if opts.MemProfile == "" {
+			opts.MemProfile = filepath.Join(diagnosticsDir, "heap.pprof")
+		}
+		if opts.PprofAddr == "" {
+			opts.PprofAddr = "127.0.0.1:0"
+		}
+	}
 	a.opts = opts
+
+	// GC tuning. Scans allocate tens of GB of short-lived garbage and a packed
+	// app holds ~2 GB live at its peak, so the GC target decides peak RSS.
+	// ANALYZER_GC_PERCENT, -gc-percent and GOGC all override the choice; a
+	// higher target trades RSS for throughput. See gc_defaults.go for the
+	// memory-frugal default of small hosts.
+	if opts.GCPercent > 0 {
+		debug.SetGCPercent(opts.GCPercent)
+	} else if os.Getenv("GOGC") == "" {
+		if percent := defaultGCPercent(totalPhysicalMemory()); percent > 0 {
+			debug.SetGCPercent(percent)
+		}
+	}
+	if opts.MemLimitMB > 0 {
+		debug.SetMemoryLimit(int64(opts.MemLimitMB) << 20)
+	}
+
+	defer a.closeRunLogger()
 
 	// --save_log: make sure the log file is flushed and closed when Run returns.
 	defer func() {
@@ -142,6 +189,23 @@ func (a *App) Run(args []string) error {
 				}
 				a.profiler.Stop()
 			}
+		}()
+	}
+	if opts.DebugProfile {
+		defer func() {
+			if a.perf == nil {
+				return
+			}
+			dir := filepath.Join(a.opts.Output, "diagnostics")
+			if a.opts.Output == "" {
+				dir = filepath.Join("analysis_output", "diagnostics")
+			}
+			if err := a.perf.stopAndWrite(dir); err != nil {
+				a.output.Warning("Failed to write performance diagnostics: %v", err)
+			} else {
+				a.output.Info("Performance diagnostics saved to %s", dir)
+			}
+			a.perf = nil
 		}()
 	}
 
@@ -482,7 +546,9 @@ func (a *App) Run(args []string) error {
 	analysisStarted := time.Now()
 
 	// 7. Prepare target (распаковка APK/DEX если нужно)
+	prepareDone := a.perf.beginStage("target_preparation")
 	absTarget, err := a.prepareTarget(ctx, cfg)
+	prepareDone(err)
 	if err != nil {
 		return err
 	}
@@ -568,8 +634,8 @@ func (a *App) Run(args []string) error {
 	}
 
 	// 9.6 Machine-Code side-car scan — full native reports for every .so
-	// when --scan-native is enabled together with an APK / directory target.
-	if a.opts.MachineCode {
+	// JNI boundary analysis also needs native evidence from bundled libraries.
+	if !a.isSourceOnlyJScript() && (a.opts.MachineCode || a.opts.EnableJNI) {
 		mcReports, err := a.runMachineCodeSidecar(absTarget, a.opts.Output)
 		if err != nil {
 			a.output.Warning("Machine-code side-car scan failed: %v", err)
@@ -587,22 +653,18 @@ func (a *App) Run(args []string) error {
 	if outputDir == "" {
 		outputDir = "analysis_output"
 	}
-	// Static correlation now receives the real analysis result. This activates
-	// Android exploit-chain templates without re-running the scanner.
-	if cfg.EnableCorrelations {
-		engine := correlation.NewEngine(attackchain.DefaultChains())
-		correlated := engine.Run(correlation.Input{Static: result, SessionID: filepath.Base(absTarget)})
-		if correlated != nil {
-			correlationDir := filepath.Join(outputDir, "correlation")
-			if _, _, writeErr := correlation.WriteReports(correlated, correlationDir); writeErr != nil {
-				a.output.Warning("Static correlation report write failed: %v", writeErr)
-			} else {
-				a.output.Info("Static correlation: %d findings, %d attack chains", correlated.Stats.TotalFindings, correlated.Stats.TotalChains)
-			}
-		}
+	// Correlation runs during report finalization, after sidecars and typed
+	// finding refresh. Retain whether the selected profile enabled it.
+	result.AttackChainSummary = &types.AttackChainSummary{Status: "disabled"}
+	if cfg.EnableCorrelations && !a.isSourceOnlyJScript() {
+		result.AttackChainSummary.Status = "pending"
 	}
 
-	a.runSidecarModules(result, absTarget, outputDir, a.originalAPKPath)
+	sidecarsDone := a.perf.beginStage("sidecar_modules")
+	if !a.isSourceOnlyJScript() {
+		a.runSidecarModulesContext(ctx, result, absTarget, outputDir, a.originalAPKPath)
+	}
+	sidecarsDone(nil)
 
 	// 9.7 Integrated website analysis (status, passive, or active vulnscan)
 	if a.opts.WebScan {
@@ -922,6 +984,14 @@ func (a *App) initialize() error {
 			a.output.Warning("Failed to start CPU profiling: %v", err)
 		}
 	}
+	if a.opts.DebugProfile {
+		a.perf = newPerfDiagnostics()
+		if addr := a.profiler.Addr(); addr != "" {
+			a.output.Info("Performance diagnostics enabled; live pprof: http://%s/debug/pprof/", addr)
+		} else {
+			a.output.Info("Performance diagnostics enabled; capturing CPU and heap profiles")
+		}
+	}
 
 	// Banner
 	a.output.PrintBanner()
@@ -960,11 +1030,30 @@ func (a *App) setupLogger() error {
 		}
 	}
 
-	return logger.Init(logger.Config{
+	runLogger, err := logger.New(logger.Config{
 		Level:          level,
 		OutputPath:     logPath,
 		DisableConsole: disableConsole,
 	})
+	if err != nil {
+		return err
+	}
+	a.closeRunLogger()
+	a.previousLogger = logger.Get()
+	a.runLogger = runLogger
+	logger.SetGlobal(runLogger)
+	return nil
+}
+
+func (a *App) closeRunLogger() {
+	if a.runLogger == nil {
+		return
+	}
+	if logger.Get() == a.runLogger {
+		logger.SetGlobal(a.previousLogger)
+	}
+	a.runLogger.Close()
+	a.runLogger, a.previousLogger = nil, nil
 }
 
 // ════════════════════════════════════════════════════���══════════════════════════
@@ -1071,7 +1160,7 @@ func (a *App) extractAPKorDEX(ctx context.Context, cfg *config.Config, filePath 
 	// PrepareInput определит тип и распакует. Ни один профиль анализа не
 	// материализует Smali на диск; -decode использует отдельный DecodeAPK API.
 	_ = cfg
-	extractedPath, err := a.extractor.PrepareInputWithOptions(ctx, filePath, apkloader.PrepareOptions{})
+	extractedPath, err := a.extractor.PrepareInputWithOptions(ctx, filePath, apkloader.PrepareOptions{SkipInvalidAPKResources: true})
 	if err != nil {
 		return "", apperrors.WrapWithHint(err, "failed to extract APK/DEX")
 	}
@@ -1080,6 +1169,12 @@ func (a *App) extractAPKorDEX(ctx context.Context, cfg *config.Config, filePath 
 	a.tempDir = extractedPath
 
 	a.output.Success("Extracted to: %s", extractedPath)
+	if skipped := a.extractor.SkippedAPKResources(); skipped > 0 {
+		a.output.Warning("Skipped %d APK resource entries during extraction. Report coverage is incomplete.", skipped)
+	}
+	if skipped := a.extractor.SkippedAPKEntries() - a.extractor.SkippedAPKResources(); skipped > 0 {
+		a.output.Warning("Skipped %d non-resource APK entries during extraction. Readable code was retained; report coverage is incomplete.", skipped)
+	}
 	return extractedPath, nil
 }
 
@@ -1208,9 +1303,9 @@ func (a *App) mergeCrossFormatCrackPoints(result *types.AnalysisResult) {
 // per ABI copy of the same native library (lib/arm64-v8a/x.so,
 // lib/x86_64/x.so, …). A clean 4-ABI APK reported the same JNI-surface,
 // raw-syscall and numeric-PIN finding five and three times, tripling the
-// artifact section without adding information. The first occurrence is kept
-// and annotated; genuinely different findings (distinct payload or wording)
-// are never merged.
+// artifact section without adding information. Stable native rule IDs group
+// by library while retaining distinct descriptions, evidence and ABI paths.
+// Older artifacts without rule IDs retain their text/payload identity.
 func dedupeArtifactFindings(findings []types.ArtifactFinding) []types.ArtifactFinding {
 	if len(findings) <= 1 {
 		return findings
@@ -1222,13 +1317,46 @@ func dedupeArtifactFindings(findings []types.ArtifactFinding) []types.ArtifactFi
 	seen := make(map[findingKey]int, len(findings))
 	out := make([]types.ArtifactFinding, 0, len(findings))
 	for _, f := range findings {
+		family, abi := types.AndroidLibraryABI(f.Path)
 		k := findingKey{
-			lib:     strings.ToLower(filepath.Base(f.Path)),
+			lib:     f.Path,
 			reason:  f.Reason,
 			payload: f.Payload,
 		}
+		if abi != "" {
+			k.lib = family
+			f.ABIs = appendUniqueArtifactValues(f.ABIs, []string{abi})
+			f.Paths = appendUniqueArtifactValues(f.Paths, []string{f.Path})
+			if len(f.Evidence) == 0 {
+				snippet := f.Payload
+				if snippet == "" {
+					snippet = f.Reason
+				}
+				f.Evidence = []finding.Evidence{finding.NewEvidence("sidecar", f.Reason, snippet, finding.Location{File: f.Path, Line: max(1, f.Line)})}
+			}
+			for _, stage := range f.Stages {
+				if strings.HasPrefix(stage, "native-id: ") || strings.HasPrefix(stage, "apkid-id: ") {
+					k.reason, k.payload = stage, ""
+					break
+				}
+			}
+		}
 		if idx, dup := seen[k]; dup {
-			if !strings.Contains(out[idx].Reason, "ABI copy of this library") {
+			out[idx].ABIs = appendUniqueArtifactValues(out[idx].ABIs, f.ABIs)
+			out[idx].Paths = appendUniqueArtifactValues(out[idx].Paths, f.Paths)
+			out[idx].Evidence = slices.Clone(out[idx].Evidence)
+			for _, evidence := range f.Evidence {
+				if !slices.Contains(out[idx].Evidence, evidence) {
+					out[idx].Evidence = append(out[idx].Evidence, evidence)
+				}
+			}
+			if abi != "" {
+				out[idx].Payload = mergeArtifactText(out[idx].Payload, f.Payload)
+				out[idx].PayloadFull = mergeArtifactText(out[idx].PayloadFull, f.PayloadFull)
+				out[idx].Reason = mergeArtifactText(out[idx].Reason, f.Reason)
+				out[idx].Severity = max(out[idx].Severity, f.Severity)
+			}
+			if !strings.Contains(out[idx].Reason, "ABI copies of this library") {
 				out[idx].Reason += " (same finding in other ABI copies of this library)"
 			}
 			continue
@@ -1237,6 +1365,30 @@ func dedupeArtifactFindings(findings []types.ArtifactFinding) []types.ArtifactFi
 		out = append(out, f)
 	}
 	return out
+}
+
+func appendUniqueArtifactValues(dst, src []string) []string {
+	dst = append([]string(nil), dst...)
+	for _, value := range src {
+		if !slices.Contains(dst, value) {
+			dst = append(dst, value)
+		}
+	}
+	slices.Sort(dst)
+	return dst
+}
+
+func mergeArtifactText(a, b string) string {
+	const note = " (same finding in other ABI copies of this library)"
+	var values []string
+	for _, text := range []string{a, b} {
+		for _, value := range strings.Split(strings.ReplaceAll(text, note, ""), "\n") {
+			if value != "" && !slices.Contains(values, value) {
+				values = append(values, value)
+			}
+		}
+	}
+	return strings.Join(values, "\n")
 }
 
 // cleanup удаляет временные файлы (если не --keep-temp)
@@ -1288,6 +1440,9 @@ func (a *App) validateTarget() (string, error) {
 
 func (a *App) buildConfig() *config.Config {
 	cfg := config.DefaultConfig()
+	if a.opts.DebugProfile {
+		cfg.EnableTracing = true
+	}
 
 	// ──── Шаг 1: применяем профиль (базовые настройки) ────
 	a.applyProfile(cfg)
@@ -1412,11 +1567,16 @@ func (a *App) applyProfile(cfg *config.Config) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string) (*types.AnalysisResult, time.Duration, error) {
+	if a.isSourceOnlyJScript() {
+		return a.runJScriptSourceAnalysis(ctx, cfg, target)
+	}
 	a.output.Info("Starting analysis...")
 
 	a.output.Info("Initializing pipeline (patterns, cache)...")
 	pipeStarted := time.Now()
+	initDone := a.perf.beginStage("pipeline_initialization")
 	p, err := pipeline.NewPipeline(cfg)
+	initDone(err)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to create pipeline: %w", err)
 	}
@@ -1443,8 +1603,17 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 
 	startTime := time.Now()
 
+	scanDone := a.perf.beginStage("pipeline_run")
 	result, err := p.Run(ctx, target)
+	scanDone(err)
+	if a.perf != nil {
+		a.perf.addPipelineStages(p.GetStageTimings(), p.GetTraceStages())
+	}
 	if result != nil {
+		if a.extractor != nil {
+			result.Coverage.SkippedAPKResources = a.extractor.SkippedAPKResources()
+			result.Coverage.SkippedAPKEntries = a.extractor.SkippedAPKEntries()
+		}
 		stopErr := err
 		if stopErr == nil {
 			stopErr = ctx.Err()
@@ -1482,9 +1651,11 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 			// so a slow scan can no longer starve classification.
 			const gnnStageTimeout = 120 * time.Second
 			gnnCtx, gnnCancel := context.WithTimeout(context.WithoutCancel(ctx), gnnStageTimeout)
+			gnnDone := a.perf.beginStage("gnn_classification")
 			if err := a.runGNNClassification(gnnCtx, result, gnnWeights); err != nil {
 				a.output.Warning("GNN classification error: %v", err)
 			}
+			gnnDone(nil)
 			gnnCancel()
 			a.output.Info("Timing: GNN classification took %s", time.Since(gnnStarted).Round(time.Millisecond))
 		} else {
@@ -1494,10 +1665,17 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 			result.GNNDiagnostics = diagnostics
 		}
 	} else {
-		a.output.Info("Skipping GNN vulnerability classification by request")
+		// Honest reporting: a user-requested skip (-skip-gnn) and an interrupted
+		// run are different limitations; the report used to collapse both into
+		// one opaque "disabled_or_interrupted" reason.
+		reason := "interrupted_during_scan"
+		if a.opts.SkipGNN {
+			reason = "disabled_by_flag"
+		}
+		a.output.Info("Skipping GNN classification (%s)", reason)
 		diagnostics, _ := newGNNDiagnostics(result, "")
 		finishGNNDiagnostics(diagnostics)
-		diagnostics.Status, diagnostics.Reason = "skipped", "disabled_or_interrupted"
+		diagnostics.Status, diagnostics.Reason = "skipped", reason
 		result.GNNDiagnostics = diagnostics
 	}
 
@@ -1515,6 +1693,16 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 			"Neuroclassifier (GNN) unavailable: "+reason+". ML confirmation did not run; risk scoring relies on static signals only.")
 		if result.Run.Status == "complete" {
 			result.Run.Status, result.Run.StopReason = "incomplete", "gnn_unavailable"
+		}
+	}
+
+	// The scan does not retain per-method graphs any more; this only releases
+	// graphs a caller may have attached to the result by hand.
+	if result != nil {
+		for _, file := range result.Files {
+			if file != nil {
+				file.MethodCFGs = nil
+			}
 		}
 	}
 
@@ -1541,14 +1729,33 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 // GENERATE REPORTS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-func (a *App) generateReports(ctx context.Context, result *types.AnalysisResult, outputDir string) error {
+func (a *App) generateReports(ctx context.Context, result *types.AnalysisResult, outputDir string) (retErr error) {
+	reportDone := a.perf.beginStage("report_generation")
+	defer func() { reportDone(retErr) }()
 	if result != nil && result.Run != nil && a.interrupted.Load() {
 		result.Run.Status, result.Run.StopReason = "incomplete", "cancelled"
 	}
 	if result != nil {
+		if a.bundleScan == nil && a.originalAPKPath != "" {
+			if result.Run == nil {
+				result.Run = &types.RunMetadata{Status: "complete"}
+			}
+			if result.Run.APKSigning == nil {
+				result.Run.APKSigning = apkloader.InspectAPKSigning(a.originalAPKPath)
+			}
+			if result.Run.APKArchive == nil {
+				result.Run.APKArchive = apkloader.InspectAPKArchive(a.originalAPKPath)
+			}
+			if result.Run.LureAssets == nil {
+				result.Run.LureAssets = apkloader.InspectLureAssetHashes(a.originalAPKPath)
+			}
+		}
+		// Late APKiD sidecars arrive after the extraction-time merge.
+		result.ArtifactFindings = dedupeArtifactFindings(result.ArtifactFindings)
 		pipeline.RefreshTypedFindings(result)
 		logScoreBreakdown(result)
 		a.finalizeRunIdentity(result)
+		collectHashReputation(ctx, result, a.opts.Target)
 		result.EvidenceGraph = evidencegraph.Build(result)
 	}
 	a.output.Println()
@@ -1577,6 +1784,7 @@ func (a *App) generateReports(ctx context.Context, result *types.AnalysisResult,
 	if err := writeGNNDiagnosticsReport(outDir, result); err != nil {
 		a.output.Warning("GNN diagnostics report: %v", err)
 	}
+	a.refreshStaticCorrelation(result, outDir)
 
 	// Review the same refreshed findings that the exporters will receive,
 	// including late sidecars and experimental results. Cleaning must finish
@@ -1586,20 +1794,12 @@ func (a *App) generateReports(ctx context.Context, result *types.AnalysisResult,
 	defer closeImageReviewer()
 
 	mdOpts := selectReportOptions(a.opts.Profile, a.opts.Report)
+	mdOpts.Language = report.Language(a.opts.ReportLang)
 	mdOpts.EngineVersion = Version
 	mdOpts.Profile = string(a.opts.Profile)
 	mdOpts.Artifacts.NoImageBlur = a.opts.NoImageBlur
 
 	registry := NewGeneratorRegistry(result, mdOpts)
-	if a.opts.NoHTML {
-		registry.DisableHTML()
-	}
-	if a.opts.NoJSON {
-		registry.DisableJSON()
-	}
-	if a.opts.JSONCompact {
-		registry.WithJSONCompact(true)
-	}
 
 	// Artifacts panel — opt-in. Zero impact when --artifacts is off.
 	if a.opts.EnableArtifacts {
@@ -1612,6 +1812,28 @@ func (a *App) generateReports(ctx context.Context, result *types.AnalysisResult,
 		}
 	}
 	a.finishDecisionAIImageReview(imageReviewer, result, outDir)
+
+	// The registry remembers disabled exporters across the With* rebuilds above.
+	if a.opts.NoHTML {
+		registry.DisableHTML()
+	}
+	if mode := a.opts.JSONExportMode(); mode == "" {
+		registry.DisableJSON()
+	} else {
+		registry.WithJSONBodies(report.JSONBodies(mode))
+	}
+
+	// Parsed method bodies are dead weight from here on unless the JSON
+	// export still writes them (see releaseMethodBodies). -ml-ex runs more
+	// detectors after this pass and refreshes the reports.
+	if !a.opts.MLEx {
+		switch mode := a.opts.JSONExportMode(); mode {
+		case "", "compact":
+			releaseMethodBodies(result, nil)
+		case "app":
+			releaseMethodBodies(result, func(file *types.FileAnalysis) bool { return !file.IsAppCode })
+		}
+	}
 
 	err := registry.GenerateAll(outDir, a.output)
 	if a.opts.SARIF {

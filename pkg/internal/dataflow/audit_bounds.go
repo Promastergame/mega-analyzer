@@ -9,10 +9,12 @@ import (
 func (s *sliceState) stopped() bool {
 	if s.ctx != nil && s.ctx.Err() != nil {
 		s.truncated = true
+		s.globalTruncated = true
 		return true
 	}
 	if s.maxSteps > 0 && s.steps >= s.maxSteps {
 		s.truncated = true
+		s.globalTruncated = true
 		return true
 	}
 	return false
@@ -188,6 +190,7 @@ func normalizeRegisterLine(line string, base, total int) string {
 // after a pathological slice, but retain an explicit incomplete-coverage flag.
 func (s *sliceState) sliceStopped() bool {
 	if s.stopped() {
+		s.sinkTruncated = true
 		return true
 	}
 	if s.maxSinkSteps > 0 && s.sinkSteps >= s.maxSinkSteps {

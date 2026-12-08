@@ -38,6 +38,50 @@ func detect(content string) []types.Match {
 	return analysis.Matches
 }
 
+func TestPublicDNSURLsRemainNetworkInventory(t *testing.T) {
+	content := `
+const-string v0, "http://223.5.5.5/resolve?name=%s&type=A"
+const-string v0, "http://119.29.29.29/d?dn=%s"
+const-string v0, "https://dns.google/dns-query?dns=%s"
+const-string v0, "http://223.5.5.5/api"
+`
+	matches := detect(content)
+	var resolvers, other int
+	for _, match := range matches {
+		if match.Metadata["network_role"] != "" {
+			resolvers++
+			if match.Severity != types.SeverityInfo || match.IsCritical || match.Metadata["finding_kind"] != "inventory" {
+				t.Fatalf("resolver should be network inventory: %+v", match)
+			}
+		} else if match.Metadata["host"] == "223.5.5.5" {
+			other++
+		}
+	}
+	if resolvers != 3 || other != 1 {
+		t.Fatalf("got %d DNS URLs and %d other URLs: %+v", resolvers, other, matches)
+	}
+	ctx := makeCtx(content)
+	analysis := &types.FileAnalysis{Path: "test/Resolver.smali"}
+	(&ThreatIndicatorsDetector{}).detectIPv4(ctx, &FileSignals{}, analysis)
+	if len(analysis.Matches) != 0 {
+		t.Fatalf("IPv4 inventory duplicated URL authorities: %+v", analysis.Matches)
+	}
+}
+
+func TestEndpointDetectorExcludesXMLResourceNameAndKeepsRealURLAttributes(t *testing.T) {
+	content := `<resources><public type="string" name="https://www.india.gov.in/15/resource" id="0x7f080001"/><application android:label="@https://www.india.gov.in/15/https://www.india.gov.in/" android:src="https://cdn.example.org/app/icon"/></resources>`
+	ctx := makeCtx(content)
+	ctx.FileType = types.FileTypeXML
+	analysis := &types.FileAnalysis{Path: "res/values/public.xml"}
+	NewEndpointDetector().Detect(ctx, analysis)
+	if byHost(analysis.Matches, "www.india.gov.in") != nil {
+		t.Fatalf("resource-name URL became an endpoint finding: %+v", analysis.Matches)
+	}
+	if byHost(analysis.Matches, "cdn.example.org") == nil {
+		t.Fatalf("ordinary URL attribute was lost: %+v", analysis.Matches)
+	}
+}
+
 // byHost ищет матч с указанным хостом.
 func byHost(matches []types.Match, host string) *types.Match {
 	for i := range matches {

@@ -3,12 +3,13 @@ package media
 import "strings"
 
 type Classification struct {
-	PrimaryFormat MediaType         `json:"primary_format"`
-	HiddenFormats []MediaType       `json:"hidden_formats"`
-	IsPolyglot    bool              `json:"is_polyglot"`
-	Confidence    float64           `json:"confidence"`
-	RecoveredData map[string]string `json:"recovered_data"`
-	MediaExtra    *MediaMetadata    `json:"media_extra,omitempty"`
+	PrimaryFormat     MediaType         `json:"primary_format"`
+	HiddenFormats     []MediaType       `json:"hidden_formats"`
+	IsPolyglot        bool              `json:"is_polyglot"`
+	ExtensionMismatch bool              `json:"extension_mismatch,omitempty"`
+	Confidence        float64           `json:"confidence"`
+	RecoveredData     map[string]string `json:"recovered_data"`
+	MediaExtra        *MediaMetadata    `json:"media_extra,omitempty"`
 }
 
 type Classifier struct{}
@@ -118,8 +119,11 @@ func (c *Classifier) Classify(globalStats GlobalStats, regions []Region, filenam
 	}
 
 	if extMismatch {
-		class.IsPolyglot = true
-		class.Confidence = Clamp(class.Confidence * 0.8)
+		// A renamed single-format file is not a polyglot. Keep the naming
+		// observation without lowering confidence in the detected bytes or
+		// assigning the risk reserved for independently embedded content.
+		class.ExtensionMismatch = true
+		class.RecoveredData["Extension_Mismatch"] = "Filename extension differs from detected " + string(class.PrimaryFormat) + "; this alone does not establish hidden content or a threat."
 	}
 
 	if class.PrimaryFormat != TypeUnknown {

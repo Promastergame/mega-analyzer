@@ -45,7 +45,7 @@ func TestPostProcessSubphaseTimings(t *testing.T) {
 				seen[timing.Name] = true
 				phases = append(phases, strings.TrimPrefix(timing.Name, "post_processing/"))
 			}
-			if len(phases) < 3 || phases[0] != "correlations" || phases[len(phases)-2] != "typed findings" || phases[len(phases)-1] != "evidence graph" {
+			if len(phases) < 4 || phases[0] != "embedded_code" || phases[1] != "correlations" || phases[len(phases)-2] != "typed findings" || phases[len(phases)-1] != "evidence graph" {
 				t.Fatalf("missing phases including deferred finalization: %v", phases)
 			}
 			if cancelled {

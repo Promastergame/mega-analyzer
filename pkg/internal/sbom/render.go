@@ -12,6 +12,9 @@ func (r *Report) RenderMarkdown() string {
 	b.WriteString(fmt.Sprintf("- **Target**: %s\n", r.Target))
 	b.WriteString(fmt.Sprintf("- **Dependencies found**: %d\n", r.Count))
 	b.WriteString(fmt.Sprintf("- **Verdict**: %s\n\n", r.Verdict))
+	if r.RejectedMetadata > 0 {
+		fmt.Fprintf(&b, "- **Invalid dependency metadata omitted**: %d files\n\n", r.RejectedMetadata)
+	}
 	b.WriteString("Component inventory is not a vulnerability verdict. Advisory and reachability evidence are reported separately.\n\n")
 	for _, warning := range r.Warnings {
 		fmt.Fprintf(&b, "- Incomplete: %s\n", warning)

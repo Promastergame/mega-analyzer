@@ -34,6 +34,9 @@ func RenderJNIMarkdown(r *JNIReport) string {
 		return b.String()
 	}
 	fmt.Fprintf(&b, "- **Target**: `%s`\n- **Score**: %d / 100\n- **LoadLibrary calls**: %d\n- **Native methods**: %d\n- **Native libraries**: %d\n- **Bindings**: %d\n\n", r.Target, r.Score, len(r.LoadLibraries), len(r.NativeMethods), len(r.NativeLibraries), len(r.Bindings))
+	if r.Status != "" {
+		fmt.Fprintf(&b, "- **Analysis status**: %s\n\n", r.Status)
+	}
 	if len(r.Findings) > 0 {
 		b.WriteString("## Findings\n\n")
 		writeFindings(&b, r.Findings)

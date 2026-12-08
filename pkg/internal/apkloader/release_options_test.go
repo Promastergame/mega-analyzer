@@ -16,9 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"mega-analyzer/pkg/internal/pkcs12"
 	"mega-analyzer/pkg/internal/testutil"
-
-	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
 func TestNativePKCS12SigningUsesSelectedIdentity(t *testing.T) {
@@ -31,10 +30,27 @@ func TestNativePKCS12SigningUsesSelectedIdentity(t *testing.T) {
 	}
 	want := sha256.Sum256(cert.Raw)
 	dir := testutil.TempDir(t)
-	for _, encoder := range []*pkcs12.Encoder{pkcs12.Modern, pkcs12.Legacy} {
-		data, err := encoder.Encode(key, cert, nil, "selected-password")
+	for _, identityType := range []string{"generated", "legacy"} {
+		var data []byte
+		if identityType == "generated" {
+			data, err = pkcs12.Encode(key, cert, "selected-password")
+		} else {
+			data, err = os.ReadFile("testdata/pkcs12/legacy-3des.der")
+		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		password := "selected-password"
+		if identityType == "legacy" {
+			password = "fixture-password"
+		}
+		_, selectedCert, _, err := pkcs12.DecodeChain(data, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectedFingerprint := sha256.Sum256(selectedCert.Raw)
+		if identityType == "generated" && expectedFingerprint != want {
+			t.Fatal("generated archive changed the selected certificate")
 		}
 		path := filepath.Join(dir, "identity.p12")
 		if err := os.WriteFile(path, data, 0600); err != nil {
@@ -42,11 +58,11 @@ func TestNativePKCS12SigningUsesSelectedIdentity(t *testing.T) {
 		}
 		apk := filepath.Join(dir, "app.apk")
 		writeTinyAPK(t, apk)
-		result, err := SignAPKWithConfig(apk, SignConfig{PKCS12Path: path, StorePass: "selected-password"})
+		result, err := SignAPKWithConfig(apk, SignConfig{PKCS12Path: path, StorePass: password})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.DebugKey || result.Method != SignMethodPKCS12 || result.SignerSHA256 != hex.EncodeToString(want[:]) {
+		if result.DebugKey || result.Method != SignMethodPKCS12 || result.SignerSHA256 != hex.EncodeToString(expectedFingerprint[:]) {
 			t.Fatalf("wrong signing identity: %+v", result)
 		}
 		v1, err := VerifyV1SignatureOffline(apk)
@@ -86,7 +102,7 @@ func TestNativePKCS12RejectsUnsupportedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert, _ := x509.ParseCertificate(der)
-	data, err := pkcs12.Modern.Encode(key, cert, nil, "password")
+	data, err := pkcs12.Encode(key, cert, "password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +112,36 @@ func TestNativePKCS12RejectsUnsupportedIdentity(t *testing.T) {
 	}
 	if _, err := SignAPKWithConfig("not-read.apk", SignConfig{PKCS12Path: path, StorePass: "password"}); err == nil || !strings.Contains(err.Error(), "RSA") {
 		t.Fatalf("unsupported key not rejected clearly: %v", err)
+	}
+}
+
+func TestPKCS12ExternalFixtures(t *testing.T) {
+	for _, file := range []string{"modern.der", "legacy-3des.der", "legacy-rc2.der", "pbmac1.der", "java17.der"} {
+		t.Run(file, func(t *testing.T) {
+			const password = "fixture-password"
+			data, err := os.ReadFile(filepath.Join("testdata", "pkcs12", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, cert, chain, err := pkcs12.DecodeChain(data, password)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantName := "Mega Analyzer Interoperability Test"
+			if file == "java17.der" {
+				wantName = "Java Interop"
+			}
+			if cert.Subject.CommonName != wantName || len(chain) != 0 {
+				t.Fatalf("unexpected certificate or chain: %s, %d", cert.Subject.CommonName, len(chain))
+			}
+			if _, _, _, err := pkcs12.DecodeChain(data, "wrong-password"); err == nil {
+				t.Fatal("wrong password accepted")
+			}
+			data[len(data)/2] ^= 1
+			if _, _, _, err := pkcs12.DecodeChain(data, password); err == nil {
+				t.Fatal("modified archive accepted")
+			}
+		})
 	}
 }
 
@@ -133,7 +179,7 @@ func TestNativePKCS12SignerChangeRequiresExplicitOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity, err := pkcs12.Modern.Encode(key, cert, nil, "password")
+	identity, err := pkcs12.Encode(key, cert, "password")
 	if err != nil {
 		t.Fatal(err)
 	}

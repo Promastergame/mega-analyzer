@@ -869,18 +869,39 @@ func (o *Output) PrintResults(result *types.AnalysisResult, duration time.Durati
 	// The neofetch-style card replaces the old stats box: same numbers, plus
 	// the per-module breakdown, in fewer lines.
 	o.fprintln()
-	o.fprintf("  %s%s✓ ANALYSIS COMPLETE%s\n", o.theme.Bold, o.theme.Success, o.theme.Reset)
+	o.printAnalysisStatus(result, "  ")
 	o.PrintSystemCard(result, duration)
 
 	// Финальная сводка ошибок/предупреждений pipeline
 	o.PrintIssueSummary()
 }
 
+func (o *Output) printAnalysisStatus(result *types.AnalysisResult, prefix string) {
+	symbol, label, color := "✓", "ANALYSIS COMPLETE", o.theme.Success
+	if !o.tui {
+		symbol = "✅"
+	}
+	if result.Run != nil && result.Run.Status == "incomplete" {
+		symbol, label, color = "⚠", "ANALYSIS FINISHED WITH INCOMPLETE COVERAGE", o.theme.Yellow
+	}
+	o.fprintf("%s%s%s%s %s%s\n", prefix, o.theme.Bold, color, symbol, label, o.theme.Reset)
+}
+
+// filesScannedStat keeps the console stat honest for ZIP inputs: "3 of 3"
+// hid the fact that the APK carries hundreds of entries that are skipped
+// before discovery (resource-table descendants).
+func filesScannedStat(result *types.AnalysisResult) string {
+	if result.Run != nil && result.Run.APKArchive != nil && result.Run.APKArchive.Files > 0 {
+		return fmt.Sprintf("%d (%d ZIP entries)", result.Stats.TotalFiles, result.Run.APKArchive.Files)
+	}
+	return fmt.Sprintf("%d", result.Stats.TotalFiles)
+}
+
 func (o *Output) printLegacyResults(result *types.AnalysisResult, duration time.Duration) {
 	t := o.theme
 	o.fprintln()
 	o.printDoubleLine()
-	o.fprintf("%s%s ✅ ANALYSIS COMPLETE %s\n", t.Bold, t.Success, t.Reset)
+	o.printAnalysisStatus(result, "")
 	o.printDoubleLine()
 
 	type statRow struct {
@@ -891,7 +912,7 @@ func (o *Output) printLegacyResults(result *types.AnalysisResult, duration time.
 	}
 	stats := []statRow{
 		{"⏱", "Duration", duration.Round(time.Millisecond), ""},
-		{"📁", "Files scanned", result.Stats.TotalFiles, ""},
+		{"📁", "Files scanned", filesScannedStat(result), ""},
 		{"📊", "Files analyzed", result.Stats.AnalyzedFiles, t.Green},
 		{"🧩", "Application units", result.Stats.AppCodeFiles, ""},
 		{"🎯", "Matches found", result.Stats.TotalMatches, o.matchColor(result.Stats.TotalMatches)},
@@ -920,15 +941,17 @@ func (o *Output) printLegacyResults(result *types.AnalysisResult, duration time.
 	}
 	o.printDoubleLine()
 
-	for _, line := range o.systemCardModules(result) {
+	for _, line := range o.systemCardSummary(result) {
 		o.fprintln("  " + line)
 	}
 
 	o.fprintln()
-	o.printGauge(result)
+	if p := report.SuspicionScore(result).Profile; p == nil || p.Scores == nil {
+		o.printGauge(result)
 
-	risk := o.calculateRiskLevel(result)
-	o.fprintf("\n  %s🛡️  Risk Level: %s%s%s%s\n\n", t.Bold, risk.color, t.Bold, risk.label, t.Reset)
+		risk := o.calculateRiskLevel(result)
+		o.fprintf("\n  %s🛡️  Risk Level: %s%s%s%s\n\n", t.Bold, risk.color, t.Bold, risk.label, t.Reset)
+	}
 	o.PrintIssueSummary()
 }
 
@@ -999,6 +1022,14 @@ func (o *Output) riskScore(result *types.AnalysisResult) int {
 // NEXT STEPS
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// jsonExportWritten reports whether the report set carries analysis.json. The
+// file is opt-in (-json-export), so the next-steps list names it only when a
+// run actually produced one.
+func jsonExportWritten(outputDir string) bool {
+	info, err := os.Stat(filepath.Join(outputDir, "analysis.json"))
+	return err == nil && info.Mode().IsRegular()
+}
+
 func (o *Output) PrintNextSteps(outputDir string, includeHTML bool, extraFiles []GeneratedFile) {
 	if o.quiet {
 		return
@@ -1021,7 +1052,10 @@ func (o *Output) PrintNextSteps(outputDir string, includeHTML bool, extraFiles [
 	if includeHTML {
 		files = append(files, GeneratedFile{Name: "REPORT.html", Desc: "Interactive HTML report"})
 	}
-	files = append(files, GeneratedFile{Name: "analysis.json", Desc: "JSON data for tools"})
+	withJSON := jsonExportWritten(outputDir)
+	if withJSON {
+		files = append(files, GeneratedFile{Name: "analysis.json", Desc: "JSON data for tools"})
+	}
 	files = append(files, extraFiles...)
 
 	var steps []string
@@ -1038,8 +1072,10 @@ func (o *Output) PrintNextSteps(outputDir string, includeHTML bool, extraFiles [
 	steps = append(steps,
 		fmt.Sprintf("Open %s%s/REPORT.md%s", t.Yellow, outputDir, t.Reset),
 		fmt.Sprintf("Review %sHOTSPOTS%s — most important files", t.Red, t.Reset),
-		fmt.Sprintf("Inspect %sanalysis.json%s for programmatic triage", t.Green, t.Reset),
 	)
+	if withJSON {
+		steps = append(steps, fmt.Sprintf("Inspect %sanalysis.json%s for programmatic triage", t.Green, t.Reset))
+	}
 
 	lines := []string{
 		fmt.Sprintf("%s📋 GENERATED FILES:%s", t.Bold+t.Primary, t.Reset),
@@ -1076,7 +1112,10 @@ func (o *Output) printLegacyNextSteps(outputDir string, includeHTML bool, extraF
 	if includeHTML {
 		files = append(files, GeneratedFile{Name: "REPORT.html", Desc: "Interactive HTML report"})
 	}
-	files = append(files, GeneratedFile{Name: "analysis.json", Desc: "JSON data for tools"})
+	withJSON := jsonExportWritten(outputDir)
+	if withJSON {
+		files = append(files, GeneratedFile{Name: "analysis.json", Desc: "JSON data for tools"})
+	}
 	files = append(files, extraFiles...)
 
 	o.fprintf("%s📋 GENERATED FILES:%s\n", t.Bold, t.Reset)
@@ -1096,8 +1135,10 @@ func (o *Output) printLegacyNextSteps(outputDir string, includeHTML bool, extraF
 	steps = append(steps,
 		fmt.Sprintf("Open %s%s/REPORT.md%s", t.Yellow, outputDir, t.Reset),
 		fmt.Sprintf("Review %sHOTSPOTS%s — most important files", t.Red, t.Reset),
-		fmt.Sprintf("Inspect %sanalysis.json%s for programmatic triage", t.Green, t.Reset),
 	)
+	if withJSON {
+		steps = append(steps, fmt.Sprintf("Inspect %sanalysis.json%s for programmatic triage", t.Green, t.Reset))
+	}
 
 	o.fprintf("%s📋 NEXT STEPS:%s\n", t.Bold, t.Reset)
 	for i, step := range steps {

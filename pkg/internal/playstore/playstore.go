@@ -207,6 +207,9 @@ type Report struct {
 
 // Analyze wraps FetchMetadata into a report.
 func Analyze(packageName string) *Report {
+	if strings.TrimSpace(packageName) == "" {
+		return Skipped("manifest unavailable; package name could not be determined")
+	}
 	meta, _ := FetchMetadata(packageName)
 	verdict := "unknown"
 	if meta != nil {
@@ -220,5 +223,15 @@ func Analyze(packageName string) *Report {
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		Metadata:    meta,
 		Verdict:     verdict,
+	}
+}
+
+// Skipped records missing prerequisites without treating an unknown package as
+// an unpublished app or making a network request with a guessed filename.
+func Skipped(reason string) *Report {
+	return &Report{
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		Metadata:    &Metadata{Error: reason},
+		Verdict:     "skipped",
 	}
 }

@@ -5,9 +5,18 @@ import "slices"
 func Dedupe(findings []Finding) []Finding {
 	byFingerprint := make(map[string]int, len(findings))
 	result := make([]Finding, 0, len(findings))
+	aliases := make(map[string]string)
 	for _, item := range findings {
 		if item.Fingerprint == "" {
 			continue
+		}
+		originalID, originalFingerprint := item.ID, item.Fingerprint
+		item = nativeABIIdentity(item)
+		if originalID != "" && originalID != item.ID {
+			aliases[originalID] = item.ID
+		}
+		if originalFingerprint != item.Fingerprint {
+			aliases[originalFingerprint] = item.ID
 		}
 		if index, ok := byFingerprint[item.Fingerprint]; ok {
 			existing := &result[index]
@@ -21,6 +30,15 @@ func Dedupe(findings []Finding) []Finding {
 			existing.Locations = appendUniqueLocations(existing.Locations, item.Locations)
 			existing.Evidence = appendUniqueEvidence(existing.Evidence, item.Evidence)
 			existing.Provenance = appendUniqueProvenance(existing.Provenance, item.Provenance)
+			if len(item.ABIs) > 0 {
+				existing.ABIs = uniqueSortedStrings(append(slices.Clone(existing.ABIs), item.ABIs...))
+				existing.Description = mergeNativeDescriptions(existing.Description, item.Description)
+			}
+			for _, ref := range item.SupportingFindings {
+				if !slices.Contains(existing.SupportingFindings, ref) {
+					existing.SupportingFindings = append(existing.SupportingFindings, ref)
+				}
+			}
 			if existing.Explanation == nil {
 				existing.Explanation = item.Explanation
 			}
@@ -31,6 +49,20 @@ func Dedupe(findings []Finding) []Finding {
 		}
 		byFingerprint[item.Fingerprint] = len(result)
 		result = append(result, item)
+	}
+	for i := range result {
+		refs := slices.Clone(result[i].SupportingFindings)
+		for j, ref := range refs {
+			if target, ok := aliases[ref]; ok {
+				refs[j] = target
+			}
+		}
+		result[i].SupportingFindings = nil
+		for _, ref := range refs {
+			if !slices.Contains(result[i].SupportingFindings, ref) {
+				result[i].SupportingFindings = append(result[i].SupportingFindings, ref)
+			}
+		}
 	}
 	slices.SortFunc(result, func(a, b Finding) int {
 		if rankA, rankB := severityRank(a.Severity), severityRank(b.Severity); rankA != rankB {

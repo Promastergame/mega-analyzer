@@ -20,6 +20,9 @@ func isStandaloneBundle(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".bundle", ".hbc", ".jsbundle", ".js", ".mjs", ".cjs":
 		return true
+	case ".txt":
+		data, err := apkloader.ReadBundleFile(context.Background(), path)
+		return err == nil && apkloader.IsWSHJScript(data)
 	}
 	// Bytecode can also be shipped with no extension.
 	f, err := os.Open(path)
@@ -44,7 +47,16 @@ func (a *App) prepareBundle(ctx context.Context, input string) (string, error) {
 	}
 	// Keep a recognized name even for extensionless HBC discovery.
 	name := filepath.Base(input)
-	if filepath.Ext(name) == "" {
+	if apkloader.IsWSHJScript(data) {
+		// Keep WSH samples inert even while preparing temporary analysis input.
+		if !strings.HasSuffix(strings.ToLower(name), ".js.txt") {
+			if strings.EqualFold(filepath.Ext(name), ".js") {
+				name += ".txt"
+			} else {
+				name += ".js.txt"
+			}
+		}
+	} else if filepath.Ext(name) == "" {
 		name += ".hbc"
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
@@ -77,7 +89,9 @@ func (a *App) runStaticOutputs(ctx context.Context, target, output string) error
 	}
 	stages := []staticOutputStage{}
 	var errs []error
-	if a.opts.SaveDecoded {
+	if a.opts.SaveDecoded && a.isSourceOnlyJScript() {
+		stages = append(stages, staticOutputStage{Stage: "decoded_apk", Status: "scan_only", Diagnostics: []string{"WSH/JScript source-only scope; APK/container decoding is not performed"}})
+	} else if a.opts.SaveDecoded {
 		stage := staticOutputStage{Stage: "decoded_apk", Status: "complete", Path: "decoded"}
 		// Decode the original archive, not the IR-only extracted temp directory.
 		decoded, err := decompiler.Decode(ctx, a.opts.Target, decompiler.Options{
@@ -132,6 +146,10 @@ func (a *App) runStaticOutputs(ctx context.Context, target, output string) error
 				}
 			}
 			if a.opts.BundlePatches {
+				if bundle.Kind == "wsh_jscript" {
+					stages = append(stages, staticOutputStage{Stage: "bundle_patch_candidates", Status: "scan_only", Diagnostics: []string{"WSH/JScript source-only static analysis; patch candidates are not generated"}})
+					continue
+				}
 				if bundle.Kind != "javascript" && bundle.Kind != "hermes_bytecode" {
 					stages = append(stages, staticOutputStage{Stage: "bundle_patch_candidates", Status: "unsupported", Diagnostics: []string{"Not JS/Hermes; binary asset containers must not be text-patched"}})
 					continue

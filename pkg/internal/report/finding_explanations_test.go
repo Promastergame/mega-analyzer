@@ -18,11 +18,15 @@ func TestFindingExplanationsKeepEvidenceAndEscapeAPKText(t *testing.T) {
 	item := finding.FromLegacy(finding.LegacyInput{RuleID: "review.pending_flags", Kind: finding.KindInventory, Severity: "info", Title: "Flags unresolved", Evidence: `<script>alert('apk')</script>`, Location: finding.Location{File: "Intent.smali", Line: 42}})
 	item.Explanation = &finding.Explanation{Status: "needs_review", Summary: "Mutability is unknown", Conditions: []string{"flags register unresolved"}, Limitations: []string{"not a confirmed vulnerability"}, NextChecks: []string{"inspect callers"}}
 	result.Findings = []finding.Finding{item}
-	view := NewViewBuilder(result, DefaultOptions()).Build()
-	html := NewHTMLReporter(result).BuildHTML()
-	md := NewMarkdownRenderer(DefaultOptions()).Render(view)
+	view := NewViewBuilder(result, russianOptions()).Build()
+	html := russianReporter(result).BuildHTML()
+	md := NewMarkdownRenderer(russianOptions()).Render(view)
 	for name, text := range map[string]string{"HTML": html, "Markdown": md} {
-		if !strings.Contains(text, "Finding explanations") || !strings.Contains(text, "needs_review") || !strings.Contains(text, "inspect callers") || !strings.Contains(text, "Intent.smali:42") {
+		heading, status := "Finding explanations", "needs_review"
+		if name == "HTML" {
+			heading, status = "Разбор находок", "нужна проверка"
+		}
+		if !strings.Contains(text, heading) || !strings.Contains(text, status) || !strings.Contains(text, "inspect callers") || !strings.Contains(text, "Intent.smali:42") {
 			t.Fatalf("%s lost explanation or evidence location", name)
 		}
 		if strings.Contains(text, `<script>alert('apk')</script>`) || !strings.Contains(text, "&lt;script&gt;") {

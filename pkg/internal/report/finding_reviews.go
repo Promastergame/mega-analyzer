@@ -254,7 +254,7 @@ func (r *HTMLReporter) findingReviews(items []TypedFindingView) findingReviewInd
 		}
 		if d := r.result.GNNDiagnostics; d != nil {
 			for i, diagnostic := range d.Methods {
-				if matchesMethod(diagnostic.File, diagnostic.Method) {
+				if relevantProtectionPrediction(item, diagnostic) && matchesMethod(diagnostic.File, diagnostic.Method) {
 					links.graphs = append(links.graphs, diagnostic)
 					matchedGraphs[i] = true
 				}
@@ -266,81 +266,102 @@ func (r *HTMLReporter) findingReviews(items []TypedFindingView) findingReviewInd
 	return index
 }
 
+// Only accepted predictions in the protection model's domain belong on a
+// finding card. Negative, rejected and unrelated predictions remain diagnostic
+// records; attaching them to a loader or privacy finding implies a safety vote.
+func relevantProtectionPrediction(item TypedFindingView, diagnostic types.GNNMethodDiagnostic) bool {
+	if !diagnostic.PassesQualityGate || diagnostic.PredictedClass == "" || diagnostic.PredictedClass == "benign" {
+		return false
+	}
+	domain := strings.ToLower(item.Category + " " + item.RuleID + " " + item.Detector)
+	for _, token := range []string{"licens", "protection", "integrity", "piracy", "repack", "gnn"} {
+		if strings.Contains(domain, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *HTMLReporter) buildFindingCoverage(w htmlWriter, index findingReviewIndex) {
 	if r.result == nil || r.result.SourceEvidence == nil && r.result.DecisionAI == nil && r.result.GNNDiagnostics == nil {
 		return
 	}
-	w.WriteString(`<details class="analysis-coverage"><summary>Analysis coverage and result sources</summary><p>Scanner explanations and interface wording are templates. Neural results are class predictions from the named model and task. Checks without a matching finding remain available in the linked JSON reports.</p>`)
+	w.WriteString(`<details class="analysis-coverage"><summary>` + r.ui("Coverage and evidence sources") + `</summary><p>` + r.ui("Checks, models and full results are listed below. JSON includes checks without an associated finding.") + `</p>`)
 	if d := r.result.SourceEvidence; d != nil {
-		fmt.Fprintf(w, `<p><strong>Static scanner checks</strong> · %s · methods %d/%d · %d/%d checks linked to findings · %d omitted by limits.<br><a href="SOURCE_EVIDENCE.json">Retained code and all checks</a> · <a href="SOURCE_EVIDENCE.txt">Source details</a></p>`,
-			html.EscapeString(d.Status), d.MethodsAnalyzed, d.MethodsDiscovered, index.checks, len(d.Checks), d.ChecksOmitted)
+		fmt.Fprintf(w, `<p><strong>`+r.ui("Static checks")+`</strong> `+r.ui("· %s · methods: %d/%d · checks linked to findings: %d/%d · omitted due to limits: %d.")+`<br><a href="SOURCE_EVIDENCE.json">`+r.ui("Code and check results")+`</a> · <a href="SOURCE_EVIDENCE.txt">`+r.ui("Source evidence")+`</a></p>`,
+			html.EscapeString(r.mdOpts.Language.reportLabel(d.Status)), d.MethodsAnalyzed, d.MethodsDiscovered, index.checks, len(d.Checks), d.ChecksOmitted)
 	}
 	if d := r.result.DecisionAI; d != nil {
-		fmt.Fprintf(w, `<p><strong>DecisionAI finding review</strong> · %s · %d/%d risks reviewed · %d/%d reviews linked to findings.<br><a href="decision_ai.json">Full responses and provenance</a> · <a href="DECISION_AI.txt">Review details</a></p>`, html.EscapeString(d.Status), d.Processed, d.Reviewable, index.decisions, len(d.Entries))
+		fmt.Fprintf(w, `<p><strong>`+r.ui("Finding details DecisionAI")+`</strong> `+r.ui("· %s · risks reviewed: %d/%d · reviews linked to findings: %d/%d.")+`<br><a href="decision_ai.json">`+r.ui("Responses and sources")+`</a> · <a href="DECISION_AI.txt">`+r.ui("Scan details")+`</a></p>`, html.EscapeString(r.mdOpts.Language.reportLabel(d.Status)), d.Processed, d.Reviewable, index.decisions, len(d.Entries))
 		if d.Error != "" {
-			fmt.Fprintf(w, `<p>Review error: %s</p>`, html.EscapeString(explanationPreview(d.Error)))
+			fmt.Fprintf(w, `<p>`+r.ui("Check error: %s")+`</p>`, html.EscapeString(explanationPreview(d.Error)))
 		}
 		if source := d.SourceReview; source != nil {
-			fmt.Fprintf(w, `<p>Citation checks: %s · %d/%d processed · %d consistent · %d unresolved. The source rule checks bytes and cited positions; it does not independently interpret code.</p>`, html.EscapeString(source.Status), source.Processed, source.Total, source.Consistent, source.Unresolved)
+			fmt.Fprintf(w, `<p>`+r.ui("Source verification · %s · processed: %d/%d · matched: %d · unresolved: %d. Bytes and source positions were compared.")+`</p>`, html.EscapeString(r.mdOpts.Language.reportLabel(source.Status)), source.Processed, source.Total, source.Consistent, source.Unresolved)
 			if source.Error != "" {
-				fmt.Fprintf(w, `<p>Citation check error: %s</p>`, html.EscapeString(explanationPreview(source.Error)))
+				fmt.Fprintf(w, `<p>`+r.ui("Source verification error: %s")+`</p>`, html.EscapeString(explanationPreview(source.Error)))
 			}
 		}
 		if code := d.CodeReview; code != nil {
-			fmt.Fprintf(w, `<p><strong>Neural roles of numeric constants</strong> · %s · %d predictions · %d uncertain · %d skipped · %d failed · %d not processed · %d/%d records linked to findings.<br>Model task: roles of values in one retained method's def-use graph. Rule votes are not added. This task does not establish malware behavior or execution.</p>`,
-				html.EscapeString(code.Status), code.Inferred, code.Uncertain, code.Skipped, code.Failed, code.NotProcessed, index.roles, len(code.Entries))
+			fmt.Fprintf(w, `<p><strong>`+r.ui("Numeric constant roles")+`</strong> `+r.ui("· %s · predicted: %d · uncertain: %d · skipped: %d · failed: %d · unprocessed: %d · records linked to findings: %d/%d.")+`<br>`+r.ui("The model infers the role of a value from its use within this method.")+`</p>`,
+				html.EscapeString(r.mdOpts.Language.reportLabel(code.Status)), code.Inferred, code.Uncertain, code.Skipped, code.Failed, code.NotProcessed, index.roles, len(code.Entries))
 			if code.Error != "" {
-				fmt.Fprintf(w, `<p>Neural role error: %s</p>`, html.EscapeString(explanationPreview(code.Error)))
+				fmt.Fprintf(w, `<p>`+r.ui("Role inference error: %s")+`</p>`, html.EscapeString(explanationPreview(code.Error)))
 			}
 		}
 	}
 	if d := r.result.GNNDiagnostics; d != nil {
-		fmt.Fprintf(w, `<p><strong>Neural protection classifier</strong> · %s · visible methods %d · inferred %d · skipped %d · failed %d · not processed %d · %d/%d retained records linked to findings · %d records omitted.<br>Model: %s · calibration metadata present: %v.<br>Weight file SHA-256: <code>%s</code><br><a href="GNN_DIAGNOSTICS.json">All predictions and skip reasons</a></p>`,
-			html.EscapeString(d.Status), d.MethodsDiscovered, d.MethodsInferred, d.MethodsSkipped, d.MethodsFailed, d.MethodsNotProcessed, index.graphs, len(d.Methods), d.DiagnosticsOmitted,
+		fmt.Fprintf(w, `<p><strong>`+r.ui("Protection classifier")+`</strong> `+r.ui("· %s · methods: %d · inferred: %d · skipped: %d · failed: %d · unprocessed: %d · linked records: %d/%d · omitted records: %d.")+`<br>`+r.ui("Model: %s · calibration data: %v.")+`<br>`+r.ui("SHA-256 weights file")+` <code>%s</code><br><a href="GNN_DIAGNOSTICS.json">`+r.ui("Predictions and skipped inputs")+`</a></p>`,
+			html.EscapeString(r.mdOpts.Language.reportLabel(d.Status)), d.MethodsDiscovered, d.MethodsInferred, d.MethodsSkipped, d.MethodsFailed, d.MethodsNotProcessed, index.graphs, len(d.Methods), d.DiagnosticsOmitted,
 			html.EscapeString(d.Model.TrainerVersion), d.Model.HasCalibrationMetadata, html.EscapeString(d.Model.SHA256))
-		w.WriteString(`<p>Classes concern licensing and protection patterns. A negative class does not resolve hidden code or malware-family behavior.</p>`)
+		w.WriteString(`<p>` + r.ui("The model identifies licensing and protection patterns. Its benign class describes methods without those patterns.") + `</p>`)
 		if d.Model.Dummy {
-			w.WriteString(`<p>Random dummy weights: predictions carry no evidence value.</p>`)
+			w.WriteString(`<p>` + r.ui("The model used random test weights. Its predictions were excluded from the assessment.") + `</p>`)
 		}
 		if d.Reason != "" {
 			fmt.Fprintf(w, `<p>%s</p>`, html.EscapeString(explanationPreview(d.Reason)))
 		}
 		if d.Error != "" {
-			fmt.Fprintf(w, `<p>Model error: %s</p>`, html.EscapeString(explanationPreview(d.Error)))
+			fmt.Fprintf(w, `<p>`+r.ui("Model error: %s")+`</p>`, html.EscapeString(explanationPreview(d.Error)))
 		}
 	}
 	w.WriteString(`</details>`)
 }
 
 func (r *HTMLReporter) buildFindingReviews(w htmlWriter, review findingReview) {
+	review.decisions = boundedPresentation(review.decisions)
+	review.checks = boundedPresentation(review.checks)
+	review.contracts = boundedPresentation(review.contracts)
+	review.graphs = boundedPresentation(review.graphs)
+	review.roles = boundedPresentation(review.roles)
 	for _, entry := range review.decisions {
 		a := entry.Response.Answers["false_positive"]
-		origin := "DecisionAI · advisory answer"
+		origin := r.ui("DecisionAI · reference response")
 		if a.Source == "finding-rule" {
-			origin = "DecisionAI · scanner rules"
+			origin = r.ui("DecisionAI · analyzer rules")
 		} else if strings.Contains(strings.ToLower(entry.Response.Backend), "lexical") {
-			origin = "DecisionAI · lexical estimate"
+			origin = r.ui("DecisionAI · text score")
 		}
-		fmt.Fprintf(w, `<details class="finding-review"><summary>%s · %s</summary><p class="review-origin">Source: %s · backend: %s · version: %s</p>`, origin, html.EscapeString(entry.ReviewRoute), html.EscapeString(a.Source), html.EscapeString(entry.Response.Backend), html.EscapeString(entry.Response.Version))
+		fmt.Fprintf(w, `<details class="finding-review"><summary>%s · %s</summary><p class="review-origin">`+r.ui("Source: %s · processor: %s · version: %s")+`</p>`, origin, html.EscapeString(entry.ReviewRoute), html.EscapeString(a.Source), html.EscapeString(entry.Response.Backend), html.EscapeString(entry.Response.Version))
 		if a.Source == "finding-rule" {
-			w.WriteString(`<p>This response follows scanner rules. No neural model was called for this finding review. It is not an independent confirmation.</p>`)
+			w.WriteString(`<p>` + r.ui("The analyzer rules produced this result.") + `</p>`)
 		}
 		if a.Abstained {
-			w.WriteString(`<p>False-positive score unavailable: the review abstained.</p>`)
+			w.WriteString(`<p>` + r.ui("Insufficient data for a false-positive estimate.") + `</p>`)
 		} else if a.Noul != nil {
-			fmt.Fprintf(w, `<p>Advisory false-positive score: %.4f</p>`, *a.Noul)
+			fmt.Fprintf(w, `<p>`+r.ui("False-positive estimate: %.4f")+`</p>`, *a.Noul)
 		}
 		if a.Abstained {
-			fmt.Fprintf(w, `<p>Insufficient evidence: %s</p>`, html.EscapeString(explanationPreview(a.Reason)))
+			fmt.Fprintf(w, `<p>`+r.ui("Insufficient data: %s")+`</p>`, html.EscapeString(explanationPreview(a.Reason)))
 		}
 		if entry.ContextTruncated {
-			w.WriteString(`<p>Context was shortened. Review the full source.</p>`)
+			w.WriteString(`<p>` + r.ui("Excerpt shown. Full context is available in the source file.") + `</p>`)
 		}
 		for _, evidence := range a.Evidence[:min(len(a.Evidence), 8)] {
 			fmt.Fprintf(w, `<p>%s</p>`, html.EscapeString(explanationPreview(evidence)))
 		}
 		for _, check := range a.Checks {
-			fmt.Fprintf(w, `<p><strong>Next check: %s</strong> — %s</p>`, html.EscapeString(explanationPreview(check.Title)), html.EscapeString(explanationPreview(check.Why)))
+			fmt.Fprintf(w, `<p><strong>`+r.ui("What to check · %s")+`</strong> — %s</p>`, html.EscapeString(explanationPreview(check.Title)), html.EscapeString(explanationPreview(check.Why)))
 		}
 		for _, warning := range entry.Response.Warnings {
 			fmt.Fprintf(w, `<p>%s</p>`, html.EscapeString(explanationPreview(warning)))
@@ -348,21 +369,21 @@ func (r *HTMLReporter) buildFindingReviews(w htmlWriter, review findingReview) {
 		w.WriteString(`</details>`)
 	}
 	if len(review.checks) > 0 {
-		w.WriteString(`<details class="finding-review"><summary>Related static source checks</summary><p class="review-origin">Origin: static scanner analysis of retained code</p>`)
+		w.WriteString(`<details class="finding-review"><summary>` + r.ui("Related code checks") + `</summary><p class="review-origin">` + r.ui("Evidence · static analysis of the retained code") + `</p>`)
 		for _, check := range review.checks {
-			fmt.Fprintf(w, `<div class="review-item"><p><strong>%s · %s</strong> · %s</p><p>%s</p>`, html.EscapeString(check.Kind), html.EscapeString(check.Choice), html.EscapeString(check.Status), html.EscapeString(explanationPreview(check.Summary)))
+			fmt.Fprintf(w, `<div class="review-item"><p><strong>%s · %s</strong> · %s</p><p>%s</p>`, html.EscapeString(check.Kind), html.EscapeString(check.Choice), html.EscapeString(r.mdOpts.Language.reportLabel(check.Status)), html.EscapeString(explanationPreview(check.Summary)))
 			if check.Reason != "" {
-				fmt.Fprintf(w, `<p>Remaining condition: %s</p>`, html.EscapeString(explanationPreview(check.Reason)))
+				fmt.Fprintf(w, `<p>`+r.ui("Needs review: %s")+`</p>`, html.EscapeString(explanationPreview(check.Reason)))
 			}
 			for _, citation := range check.Citations[:min(len(check.Citations), 6)] {
 				fmt.Fprintf(w, `<p><code>%s:%d</code> · <code>%s</code></p><pre><code>%s</code></pre>`, html.EscapeString(citation.File), citation.Line, html.EscapeString(citation.Method), html.EscapeString(explanationPreview(citation.Snippet)))
 			}
 			if len(check.Citations) > 6 {
-				w.WriteString(`<p>Further citations are retained in SOURCE_EVIDENCE.json.</p>`)
+				w.WriteString(`<p>` + r.ui("Additional references are in SOURCE_EVIDENCE.json.") + `</p>`)
 			}
 			if contract, ok := review.contracts[check.ID]; ok && contract.Kind == check.Kind {
 				a := contract.Response.Answers["source_check"]
-				fmt.Fprintf(w, `<p>Citation rule: %s · service answer: %s · source contract consistent: %v · route: %s</p>`, html.EscapeString(a.Source), html.EscapeString(a.Choice), contract.SourceConsistent, html.EscapeString(contract.ReviewRoute))
+				fmt.Fprintf(w, `<p>`+r.ui("Verification rule: %s · service response: %s · source matches: %v · route: %s")+`</p>`, html.EscapeString(a.Source), html.EscapeString(a.Choice), contract.SourceConsistent, html.EscapeString(contract.ReviewRoute))
 				if contract.Reason != "" {
 					fmt.Fprintf(w, `<p>%s</p>`, html.EscapeString(explanationPreview(contract.Reason)))
 				}
@@ -372,31 +393,34 @@ func (r *HTMLReporter) buildFindingReviews(w htmlWriter, review findingReview) {
 		w.WriteString(`</details>`)
 	}
 	for _, graph := range review.graphs {
-		fmt.Fprintf(w, `<details class="finding-review"><summary>Neural protection classifier · %s</summary><p class="review-origin">Scope: licensing and protection patterns in this method</p><p><code>%s</code></p>`, html.EscapeString(graph.Status), html.EscapeString(graph.Method))
+		fmt.Fprintf(w, `<details class="finding-review"><summary>`+r.ui("Protection classifier · %s")+`</summary><p class="review-origin">`+r.ui("Scope · licensing and protection in this method")+`</p><p><code>%s</code></p>`, html.EscapeString(r.mdOpts.Language.reportLabel(graph.Status)), html.EscapeString(graph.Method))
 		if graph.PredictedClass != "" {
-			fmt.Fprintf(w, `<p>Predicted class: <strong>%s</strong> · score %.4f · quality gate passed: %v · %s</p>`, html.EscapeString(graph.PredictedClass), graph.Confidence, graph.PassesQualityGate, html.EscapeString(graph.Outcome))
+			fmt.Fprintf(w, `<p>`+r.ui("Predicted class")+` <strong>%s</strong> `+r.ui("· class score %.4f · quality gate passed: %v · %s")+`</p>`, html.EscapeString(gnnPredictionLabel(graph.PredictedClass)), graph.Confidence, graph.PassesQualityGate, html.EscapeString(graph.Outcome))
+			if !graph.PassesQualityGate {
+				w.WriteString(`<p>` + r.ui("The prediction was excluded from findings. Static evidence is assessed separately.") + `</p>`)
+			}
 		}
 		if graph.Reason != "" {
 			fmt.Fprintf(w, `<p>%s</p>`, html.EscapeString(explanationPreview(graph.Reason)))
 		}
-		w.WriteString(`<p>This prediction does not establish execution or malware safety.</p></details>`)
+		w.WriteString(`<p>` + r.ui("Runtime behavior requires separate evidence.") + `</p></details>`)
 	}
 	if len(review.roles) > 0 {
-		w.WriteString(`<details class="finding-review"><summary>Neural roles of constants in this method</summary><p class="review-origin">Origin: literal-role GNN · single-method def-use graph · no rule votes added</p>`)
+		w.WriteString(`<details class="finding-review"><summary>` + r.ui("Constant roles in this method") + `</summary><p class="review-origin">` + r.ui("Source · GNN prediction based on constant use within a method") + `</p>`)
 		for _, entry := range review.roles[:min(len(review.roles), 8)] {
 			a := entry.Response.Answers["literal_role"]
-			fmt.Fprintf(w, `<div class="review-item"><p><code>%s:%d</code> · value <code>%s</code></p>`, html.EscapeString(entry.File), entry.Line, html.EscapeString(entry.Literal))
+			fmt.Fprintf(w, `<div class="review-item"><p><code>%s:%d</code> `+r.ui("· value")+` <code>%s</code></p>`, html.EscapeString(entry.File), entry.Line, html.EscapeString(entry.Literal))
 			if entry.Status == "predicted" {
 				label := "Neural prediction"
 				if a.Abstained {
 					label = "Uncertain neural prediction"
 				}
-				fmt.Fprintf(w, `<p>%s: <strong>%s</strong> · class score %.4f</p>`, label, html.EscapeString(a.Choice), a.Probabilities[a.Choice])
+				fmt.Fprintf(w, `<p>%s: <strong>%s</strong> `+r.ui("· class score %.4f")+`</p>`, label, html.EscapeString(a.Choice), a.Probabilities[a.Choice])
 				if n := a.Neural; n != nil {
-					fmt.Fprintf(w, `<p>Graph: %d nodes, %d edges · forward passes: %d · weight SHA-256: <code>%s</code></p>`, n.GraphNodes, n.GraphEdges, n.ForwardPasses, html.EscapeString(n.ModelSHA256))
+					fmt.Fprintf(w, `<p>`+r.ui("Graph: %d nodes, %d edges · model passes: %d · weights SHA-256")+` <code>%s</code></p>`, n.GraphNodes, n.GraphEdges, n.ForwardPasses, html.EscapeString(n.ModelSHA256))
 				}
 			} else {
-				fmt.Fprintf(w, `<p>Neural prediction not produced: %s</p>`, html.EscapeString(entry.Status))
+				fmt.Fprintf(w, `<p>`+r.ui("No model prediction: %s")+`</p>`, html.EscapeString(entry.Status))
 			}
 			if entry.Reason != "" {
 				fmt.Fprintf(w, `<p>%s</p>`, html.EscapeString(explanationPreview(neuralRoleReviewReason(entry.Reason))))
@@ -404,7 +428,7 @@ func (r *HTMLReporter) buildFindingReviews(w htmlWriter, review findingReview) {
 			w.WriteString(`</div>`)
 		}
 		if len(review.roles) > 8 {
-			w.WriteString(`<p>Further constant predictions are retained in decision_ai.json.</p>`)
+			w.WriteString(`<p>` + r.ui("Remaining constant predictions are in decision_ai.json.") + `</p>`)
 		}
 		w.WriteString(`</details>`)
 	}

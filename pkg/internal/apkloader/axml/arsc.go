@@ -63,8 +63,14 @@ func parseARSCInternal(data []byte) (*ResourceTable, error) {
 			if err != nil {
 				return nil, fmt.Errorf("arsc: global string pool: %w", err)
 			}
-			globalPool = pool
-			table.GlobalStrings = pool.entries
+			// The table's value pool is the FIRST string pool after the
+			// header. Packers append decoy pools (observed: an obfuscated
+			// app carried a second pool that resolved the app label to the
+			// literal "arsc"); later pools must not overwrite it.
+			if globalPool == nil {
+				globalPool = pool
+				table.GlobalStrings = pool.entries
+			}
 
 		case chunkTablePackage:
 			pkg, err := parseTablePackage(chunk, globalPool)

@@ -84,16 +84,26 @@ var base64Variants = []struct {
 // correctly, just without memoising further literals.
 const maxDecryptCacheEntries = 1 << 16
 
+// The cache stores source literals as keys. Keep both the retained bytes and
+// key length bounded: without Clone a short substring can pin an entire DEX
+// buffer, while thousands of large unique literals can otherwise consume a
+// significant fraction of the analyzer's heap.
+const (
+	maxDecryptCacheKeyBytes = 4 << 10
+	maxDecryptCacheBytes    = 32 << 20
+)
+
 type decryptOutcome struct {
 	plain     string
 	transform string
 }
 
 var (
-	decryptCache     sync.Map // string -> decryptOutcome
-	decryptCacheSize atomic.Int64
-	decryptHits      atomic.Int64
-	decryptMisses    atomic.Int64
+	decryptCache      sync.Map // string -> decryptOutcome
+	decryptCacheSize  atomic.Int64
+	decryptCacheBytes atomic.Int64
+	decryptHits       atomic.Int64
+	decryptMisses     atomic.Int64
 )
 
 // DecryptCacheStats reports how often the literal memo answered without
@@ -108,6 +118,7 @@ func DecryptCacheStats() (hits, misses int64) {
 func ResetDecryptCache() {
 	decryptCache = sync.Map{}
 	decryptCacheSize.Store(0)
+	decryptCacheBytes.Store(0)
 	decryptHits.Store(0)
 	decryptMisses.Store(0)
 }
@@ -135,9 +146,23 @@ func tryDecryptString(encrypted string) (plain, transform string) {
 
 	p, t := tryDecryptStringUncached(encrypted)
 
-	if decryptCacheSize.Load() < maxDecryptCacheEntries {
-		if _, loaded := decryptCache.LoadOrStore(encrypted, decryptOutcome{plain: p, transform: t}); !loaded {
-			decryptCacheSize.Add(1)
+	if len(encrypted) <= maxDecryptCacheKeyBytes && decryptCacheSize.Load() < maxDecryptCacheEntries {
+		key := strings.Clone(encrypted)
+		cacheBytes := int64(len(key) + len(p) + len(t))
+		for {
+			used := decryptCacheBytes.Load()
+			if used+cacheBytes > maxDecryptCacheBytes {
+				break
+			}
+			if !decryptCacheBytes.CompareAndSwap(used, used+cacheBytes) {
+				continue
+			}
+			if _, loaded := decryptCache.LoadOrStore(key, decryptOutcome{plain: p, transform: t}); loaded {
+				decryptCacheBytes.Add(-cacheBytes)
+			} else {
+				decryptCacheSize.Add(1)
+			}
+			break
 		}
 	}
 	return p, t

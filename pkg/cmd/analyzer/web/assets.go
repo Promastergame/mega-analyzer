@@ -11,7 +11,7 @@ import (
 	"encoding/hex"
 )
 
-//go:embed assets/index.html assets/app.css assets/app.js assets/site-check.css assets/site-check.js assets/ide-handoff.js assets/error.html assets/workspace.css assets/workspace.js assets/workspace-preview.js assets/novnc.js assets/novnc-LICENSE.txt assets/favicon.ico assets/favicon-32.png assets/apple-touch-icon.png
+//go:embed assets/index.html assets/app.css assets/app.js assets/site-check.css assets/site-check.js assets/ide-handoff.js assets/error.html assets/workspace.css assets/workspace.js assets/workspace-preview.js assets/novnc.js assets/novnc-LICENSE.txt assets/favicon.ico assets/favicon-32.png assets/apple-touch-icon.png assets/mrbeast-mark.webp
 var assetFS embed.FS
 
 type staticAsset struct {
@@ -37,6 +37,7 @@ func init() {
 		"novnc-LICENSE.txt":    "text/plain; charset=utf-8",
 		"favicon.ico":          "image/x-icon",
 		"favicon-32.png":       "image/png",
+		"mrbeast-mark.webp":    "image/webp",
 		"apple-touch-icon.png": "image/png",
 	} {
 		body := []byte(mustAsset("assets/" + name))

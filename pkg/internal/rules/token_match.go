@@ -1,6 +1,10 @@
 package rules
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+	"sync"
+)
 
 // Token-aware matching for non-exact conditions.
 //
@@ -32,7 +36,46 @@ func containsCondition(items []string, sub, mode string) bool {
 		}
 		return false
 	}
+	if mode == "regex" {
+		if sub == "" {
+			return false
+		}
+		for _, item := range items {
+			if regexIndex(sub, item) {
+				return true
+			}
+		}
+		return false
+	}
 	return containsToken(items, sub)
+}
+
+// regexCache memoizes compiled condition regexes. Rules ship a fixed set of
+// expressions evaluated against thousands of strings per scan, so compiling
+// per call would dominate the scan time.
+var (
+	regexCacheMu sync.RWMutex
+	regexCache   = map[string]*regexp.Regexp{}
+)
+
+func regexIndex(expr, s string) bool {
+	regexCacheMu.RLock()
+	re, ok := regexCache[expr]
+	regexCacheMu.RUnlock()
+	if !ok {
+		var err error
+		re, err = regexp.Compile(expr)
+		if err != nil {
+			re = nil
+		}
+		regexCacheMu.Lock()
+		regexCache[expr] = re
+		regexCacheMu.Unlock()
+		if re == nil {
+			return false
+		}
+	}
+	return re.MatchString(s)
 }
 
 func containsToken(items []string, sub string) bool {

@@ -104,9 +104,12 @@ func (e *Extractor) decodeInput(ctx context.Context, apkPath string, opts Decode
 		return outDir, &LoaderError{Op: "extract_input", Path: apkPath, err: extractErr}
 	}
 
-	// 1b. Multi-APK (XAPK / APKS / APKM / AAB) bundle support: if outDir contains APK files (1 or more), merge/extract them!
+	// 1b. Multi-APK (XAPK / APKS / APKM / AAB) bundle support. An archive
+	// carrying its own AndroidManifest.xml is an outer APK/container; keep its
+	// identity and nested APK members intact instead of merging them away.
 	apkFiles := e.findAPKFiles(outDir)
-	if len(apkFiles) >= 1 {
+	_, rootManifestErr := os.Stat(filepath.Join(outDir, "AndroidManifest.xml"))
+	if len(apkFiles) >= 1 && os.IsNotExist(rootManifestErr) {
 		e.warn("[merger] detected %d APK file(s) in decode, merging...", len(apkFiles))
 		mergedDir, err := os.MkdirTemp(e.TempDir, "apk_merged_*")
 		if err != nil {

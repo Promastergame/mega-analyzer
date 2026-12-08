@@ -16,6 +16,7 @@ func (p *CLIParser) printUsage() {
 USAGE:
   analyzer                               # Standard CLI analysis (default profile)
   analyzer -t ./app.apk -artifacts -o ./out  # Analyze APK with extracted media/binary artifacts
+  analyzer -t ./app.apk -report-lang ru -o ./out  # APK report with automatic embedded code analysis
    analyzer -web                          # Launch local web UI (drag & drop any file)
   analyzer -web -admin                   # OS-confirmed administrator/root web server
   analyzer -tui                          # Interactive TUI settings cockpit
@@ -56,6 +57,11 @@ PERFORMANCE:
   -pprof <addr>           Enable pprof HTTP server (default off; e.g. localhost:6060)
   -cpu-profile <file>     Write CPU profile to file
   -mem-profile <file>     Write heap profile to file
+  -debug-profile          Save CPU/heap profiles, RSS/heap samples and stage timings under <output>/diagnostics
+                          Also enable a loopback pprof endpoint for live inspection
+  -gc-percent [N]         GC target heap percent (unset: 50 on hosts with <=16 GB RAM, else the Go
+                          default; bare = 200 trades ~2x heap RSS for less GC CPU)
+  -mem-limit-mb <N>       Soft heap memory limit in MiB; GC works harder near the cap (0 = unlimited)
   -debug                  Enable debug logging
 
 WEB UI & REST API:
@@ -94,9 +100,14 @@ OUTPUT:
   -no-profile             Do not load settings from analyzer.flags.*.txt files
   -json                   Output as JSON to stdout
   -no-html                Skip HTML report generation
-  -no-json                Skip JSON report generation
+  -json-export <mode>     Write analysis.json: compact (no decompiled classes), app
+                          (bodies of application classes only) or full. Off by default
+  -json-compact           Shorthand for -json-export=compact
+  -no-json                Accepted for compatibility; analysis.json is already off
   -sarif                  Write analysis.sarif for code scanning UIs
   -clean-output           Clean output dir before writing reports
+  -report-lang <en|ru>    HTML report and executive summary language (default: en)
+  MEGA_ANALYZER_VT_API_KEY enables VirusTotal lookup for APK/container SHA-256 hashes.
   -report <preset>        Report: short | default | full | all
 
 FALSE POSITIVE / LIBRARY TRIAGE:
@@ -198,7 +209,7 @@ MOBSF-DERIVED ANALYZERS:
   -mobsf-all              Enable all MobSF-derived analyzers at once
   -sast-rules             MobSF regex SAST scanner (137 rules incl. gov-SSO/WebView auth, CVSS/CWE/OWASP/MASVS)
   -trackers               Exodus Privacy tracker detection (431 signatures)
-  -nsc-audit              Audit res/xml/network_security_config.xml
+  -nsc-audit              Audit the manifest-selected Android network security policy
   -manifest-audit         Deep AndroidManifest audit (exported components, debuggable, deep-links)
   -apkid                  APKiD-style packer / obfuscator / anti-debug fingerprinting
 
@@ -398,6 +409,7 @@ PATTERN EFFECTIVENESS:
 GNN / PROGUARD:
   -gnn-model <path>       Path to GNN weights JSON (auto-discovers ~/.analyzer/models/gnn_weights.json)
   -skip-gnn               Skip optional GNN classification even when weights are available
+  -skip-gnn-dataset       Disable training-example collection; keep GNN classification
   -proguard-map <path>    Path to ProGuard/R8 mapping.txt for name recovery
 
 EVIDENCE EXPLAIN:

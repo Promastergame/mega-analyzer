@@ -77,7 +77,7 @@ func TestManifestInfoDetector_MinimalExtraction(t *testing.T) {
 			t.Logf("match[%d]: context=%q pattern=%q", i, a.Matches[i].Context, a.Matches[i].Pattern)
 		}
 		t.Fatal("missing CAMERA permission match (sdk-23)")
-	} else if m.Context != "Declared permission" && m.Context != "Dangerous permission (runtime)" {
+	} else if m.Context != "Declared permission" && m.Context != "Dangerous permission declaration" {
 		t.Fatalf("unexpected CAMERA permission context: %q", m.Context)
 	}
 }

@@ -15,27 +15,33 @@ import (
 
 // ReportView — корневая структура отчёта.
 type ReportView struct {
-	BundleAnalysis    *types.BundleAnalysisSummary
-	StaticOutputs     []types.StaticOutputStage
-	Meta              MetaView
-	Summary           SummaryView
-	Stats             StatsView
-	Detections        DetectionsView
-	Hotspots          []HotspotView
-	HotspotDetails    []HotspotDetailView
-	RiskSummary       RiskSummaryView
-	Suspicion         SuspicionBreakdown // canonical 0-100 risk score (CLI, HTML, Markdown)
-	Recommendations   []RecommendationView
-	RuleFindings      []RuleFindingView
-	BankingThreats    []RuleFindingView // critical/high banking trojan combos
-	TypedFindings     []TypedFindingView
-	NetworkIndicators []NetworkIndicatorView
+	PlainBrief          PlainBriefView
+	BundleAnalysis      *types.BundleAnalysisSummary
+	CodeRecovery        *types.CodeRecoverySummary
+	StaticOutputs       []types.StaticOutputStage
+	Meta                MetaView
+	Summary             SummaryView
+	Stats               StatsView
+	Detections          DetectionsView
+	Hotspots            []HotspotView
+	HotspotDetails      []HotspotDetailView
+	RiskSummary         RiskSummaryView
+	Suspicion           SuspicionBreakdown // canonical 0-100 risk score (CLI, HTML, Markdown)
+	Recommendations     []RecommendationView
+	RuleFindings        []RuleFindingView
+	BankingThreats      []RuleFindingView // critical/high banking trojan combos
+	TypedFindings       []TypedFindingView
+	RecoveredComponents []RecoveredComponentView
+	DeepLinks           []types.ManifestDeepLink
+	NetworkIndicators   []NetworkIndicatorView
+	Intelligence        StaticIntelligenceView
 
 	// 🆕 v9.0.0 Elite Research Views
 	Deobfuscation      DeobfuscationView
 	CrackPoints        []CrackPointView
 	Anomalies          []AnomalyView
 	ArtifactFindings   []ArtifactFindingView
+	EngineFindings     []ArtifactFindingView // headline detections of the analyzer's own engine, next to the sidecar artifacts
 	MachineCodeReports []MachineCodeReportView
 	MediaReports       []MediaReportView // NEW: Media Forensics
 
@@ -115,6 +121,8 @@ type MachineCodeILCallView struct {
 }
 
 type MediaReportView struct {
+	Size             int64
+	HasMediaData     bool
 	Path             string
 	RiskScore        int
 	SeverityClass    string
@@ -186,6 +194,8 @@ type MetaView struct {
 	TargetName     string
 	AppPackage     string
 	ArtifactSHA256 string
+	APKSigning     *types.APKSigningInfo
+	HashReputation []types.HashReputation
 }
 
 // ── SUMMARY (5 секунд — понять стоит ли читать) ─────────────────────────────
@@ -193,6 +203,7 @@ type MetaView struct {
 type SummaryView struct {
 	RiskLevel types.RiskLevel
 	RiskEmoji string
+	RiskLabel string
 
 	TotalHotspots    int
 	CriticalHotspots int
@@ -226,6 +237,9 @@ type StatsView struct {
 	LibraryCodeFiles  int // analyzed files with findings that are library/SDK code
 	TotalMatches      int
 	CriticalMatches   int
+	PatternMatches    int // Per-file matches with equivalent native ABI observations grouped
+	PatternFlags      int // Raw flags or exact source sites linked to actionable findings
+	PriorityFindings  int // Unique actionable high and critical findings
 	HotspotsCount     int
 	DecisionPoints    int
 	PiracyFindings    int
@@ -250,30 +264,38 @@ type StatsView struct {
 	CacheHitRate      float64
 	DataFlowFindings  int
 
+	SkippedAPKResources int
+
 	FilesByType        []FileTypeCount
 	MatchesByCategory  []CategoryCount
 	DecisionPointsList []DecisionPointView
 }
 
 type TypedFindingView struct {
-	ID            string
-	Locations     []finding.Location
-	Kind          string
-	RuleID        string
-	Category      string
-	Title         string
-	Severity      string
-	Confidence    float64
-	CWE           string
-	MASVS         string
-	File          string
-	Line          int
-	Evidence      string
-	Fingerprint   string
-	Detector      string
-	Description   string
-	EvidenceItems []finding.Evidence
-	Explanation   *finding.Explanation
+	// Retain concrete ABI/container paths for overview correlations before
+	// EvidenceItems is projected to compact display labels.
+	sourceEvidence     []finding.Evidence
+	ABIs               []string
+	Reachability       *finding.Reachability
+	SupportingFindings []string
+	ID                 string
+	Locations          []finding.Location
+	Kind               string
+	RuleID             string
+	Category           string
+	Title              string
+	Severity           string
+	Confidence         float64
+	CWE                string
+	MASVS              string
+	File               string
+	Line               int
+	Evidence           string
+	Fingerprint        string
+	Detector           string
+	Description        string
+	EvidenceItems      []finding.Evidence
+	Explanation        *finding.Explanation
 }
 
 // DecisionPointView is one explicit decision point shown in the report so the
@@ -366,6 +388,7 @@ type PiracyFindingView struct {
 // ── HOTSPOTS ─────────────────────────────────────────────────────────────────
 
 type HotspotView struct {
+	ABIVariants    string
 	Rank           int
 	Score          float64
 	ScoreBar       string
@@ -414,7 +437,7 @@ type RiskSummaryView struct {
 	KeyFindings   []string
 	AttackSurface []string
 	// Inconclusive marks a verdict whose evidence is incomplete (coverage or
-	// data-flow budget) or weakly corroborated; the score is capped at HIGH.
+	// data-flow budget); the evidence-aware ceiling may retain CRITICAL.
 	Inconclusive       bool
 	InconclusiveReason string
 	// Breakdown explains the score: per-category ratings that feed it.
@@ -423,7 +446,7 @@ type RiskSummaryView struct {
 
 type ScoreBreakdownView struct {
 	Name     string
-	Score    int
+	Score    int // exact category index, 0-100 after coverage limits
 	Level    string
 	Findings int
 	MaxScore float64
@@ -461,6 +484,7 @@ type RuleFindingView struct {
 	RuleSet     string
 	Severity    string
 	Score       int
+	HasScore    bool
 	Description string
 	References  string
 	Tags        string

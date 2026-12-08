@@ -28,13 +28,11 @@
       ],
       "references": [
         "MITRE ATT&CK Mobile: T1417.002",
-        "MITRE ATT&CK Mobile: T1626.001",
-        "Flubot"
+        "MITRE ATT&CK Mobile: T1626.001"
       ],
       "tags": [
         "overlay_attack",
-        "credential_theft",
-        "flubot"
+        "credential_theft"
       ],
       "finding_kind": "inventory",
       "confidence": 0.9,
@@ -386,7 +384,7 @@
     {
       "id": "bank_2fa_sms_receiver",
       "name": "SMS Receiver with Internet (2FA Relay)",
-      "description": "An SMS receiver with network access is the definition of every SMS app — spam filters and messengers (truecaller, 2026-11-05). Review signal: a real 2FA relay shows an OTP-parse and forward chain (verification-code regex feeding a network sink) — covered by data-flow and dedicated OTP detectors.",
+      "description": "An SMS receiver with network capability is a review signal. Confirm an OTP parsing and forwarding chain before classifying 2FA interception; ordinary messaging and spam-filter applications can use the same capabilities.",
       "category": "malware",
       "severity": "high",
       "score": 60,
@@ -418,11 +416,12 @@
     },
     {
       "id": "bank_2fa_sms_forward",
-      "name": "SMS Auto-Forward to Attacker",
-      "description": "Intercepts SMS and auto-forwards via SmsManager.sendTextMessage to attacker's phone number. Simple but effective 2FA relay — no internet C2 needed.",
+      "supersedes": ["sms_forwarder"],
+      "name": "SMS Auto-Forward / Relay Capability",
+      "description": "SMS receive/send permissions and SmsManager.sendTextMessage references are co-present. The received message reaching the send operation, destination number, recipient ownership and automatic forwarding are unverified.",
       "category": "malware",
-      "severity": "critical",
-      "score": 93,
+      "severity": "info",
+      "score": 0,
       "enabled": true,
       "logic": "and",
       "conditions": [
@@ -448,9 +447,17 @@
         "MITRE ATT&CK Mobile: T1582.001"
       ],
       "tags": [
-        "2fa_bypass",
         "sms_forward",
-        "otp_relay"
+        "otp_relay",
+        "capability"
+      ],
+      "finding_kind": "inventory",
+      "confidence": 0.9,
+      "limitations": [
+        "Static API references do not prove a received-message-to-send data flow, automatic forwarding, a constant destination number, attacker control or execution."
+      ],
+      "next_checks": [
+        "Trace the received SMS body and sender through sendTextMessage arguments; resolve the destination number and the trigger."
       ]
     },
     {
@@ -529,7 +536,7 @@
     {
       "id": "bank_2fa_notification_auto_approve",
       "name": "Push 2FA Auto-Approve (A11y + Notification)",
-      "description": "Combines notification listener + accessibility to automatically approve push-based 2FA prompts. Reads the notification, opens it, and clicks 'Approve' button via accessibility — completely automated 2FA bypass.",
+      "description": "A notification-listener implementation receives push events and an accessibility implementation performs the approval action. Permission declarations alone do not match; both lifecycle callbacks must be present in code.",
       "category": "malware",
       "severity": "critical",
       "score": 97,
@@ -543,6 +550,14 @@
         {
           "type": "permission",
           "value": "android.permission.BIND_ACCESSIBILITY_SERVICE"
+        },
+        {
+          "type": "api_call",
+          "value": "NotificationListenerService"
+        },
+        {
+          "type": "api_call",
+          "value": "onNotificationPosted"
         },
         {
           "type": "api_call",
@@ -807,11 +822,11 @@
     },
     {
       "id": "bank_cred_screenshot_capture",
-      "name": "Screenshot Capture of Banking Screens",
-      "description": "Takes screenshots when banking apps are in foreground. Captures account balances, transaction details, and potentially entered credentials. Simpler than continuous screen recording.",
+      "name": "Screen-capture API with network permission",
+      "description": "MediaProjection and screen-capture APIs occur in an app with Internet permission. These APIs are also used by legitimate screen recorders; banking targets and capture behavior are not established.",
       "category": "malware",
-      "severity": "high",
-      "score": 80,
+      "severity": "info",
+      "score": 0,
       "enabled": true,
       "logic": "and",
       "conditions": [
@@ -829,12 +844,48 @@
         }
       ],
       "references": [
-        "MITRE ATT&CK Mobile: T1513"
+        "Android screen capture APIs"
       ],
       "tags": [
-        "credential_theft",
         "screenshot",
-        "screen_capture"
+        "screen_capture",
+        "api_observation"
+      ],
+      "finding_kind": "inventory",
+      "confidence": 0.8,
+      "limitations": [
+        "Screen capture APIs and Internet permission do not establish foreground banking-app detection, credential capture or exfiltration."
+      ],
+      "next_checks": [
+        "Correlate capture activation with target-app monitoring and a data path from captured pixels to a network destination."
+      ]
+    },
+    {
+      "id": "bank_cred_screenshot_targeted_capture",
+      "name": "Screen capture with financial-app monitoring",
+      "description": "Screen-capture APIs co-occur with accessibility-based foreground-app detection and multiple known financial-app package references. This supports targeted banking screen-capture capability; pixel capture, credential extraction and exfiltration are not established.",
+      "category": "malware",
+      "severity": "high",
+      "score": 76,
+      "enabled": true,
+      "scope": "global",
+      "requires": [
+        "bank_cred_screenshot_capture",
+        "bank_target_a11y_foreground_detect",
+        "bank_target_financial_app_package_references"
+      ],
+      "references": [
+        "MITRE ATT&CK Mobile: T1513",
+        "MITRE ATT&CK Mobile: T1418"
+      ],
+      "tags": ["screen_capture", "banking_targeting", "correlated_capability"],
+      "finding_kind": "malware",
+      "confidence": 0.88,
+      "limitations": [
+        "APK-level indicator correlation does not prove that screenshots are captured only for financial apps or that image data reaches a remote sink."
+      ],
+      "next_checks": [
+        "Trace target-app activation through MediaProjection capture to storage or network sinks."
       ]
     },
     {
@@ -1122,46 +1173,44 @@
       ]
     },
     {
-      "id": "bank_call_forward_ussd",
-      "name": "USSD Call Forwarding Activation",
-      "description": "USSD call-forwarding hijack requires the forwarding MMI codes in the app; sendUssdRequest is exposed by every dialer (truecaller, 2026-11-05).",
+      "id": "bank_ussd_call_forwarding",
+      "supersedes": ["bank_call_forward_ussd"],
+      "name": "USSD call-forwarding activation capability",
+      "description": "A linked helper call graph contains call-forwarding activation MMI codes and a USSD, ACTION_CALL tel: or TelecomManager.placeCall with resolved tel: URI sink, including coroutine callbacks or R8 API wrappers. CALL_PHONE, READ_PHONE_STATE and READ_SMS are declared. This capability could redirect voice verification calls; runtime grants, selected branches, destination number and malicious use remain unverified.",
       "category": "malware",
-      "severity": "critical",
-      "score": 90,
+      "severity": "high",
+      "score": 85,
       "enabled": true,
-      "logic": "threshold",
+      "scope": "global",
+      "logic": "and",
+      "conditions": [
+        {"type": "permission", "value": "android.permission.CALL_PHONE"},
+        {"type": "permission", "value": "android.permission.READ_PHONE_STATE"},
+        {"type": "permission", "value": "android.permission.READ_SMS"},
+        {"type": "fact", "value": "linked.ussd_call_forwarding"}
+      ],
+      "finding_kind": "malware",
+      "confidence": 0.85,
+      "tags": ["call_forwarding", "ussd_abuse", "voice_2fa"],
+      "limitations": ["A static call relationship does not prove that an activation code was sent or a victim's calls were redirected."]
+    },
+    {
+      "id": "bank_call_forward_ussd",
+      "name": "Call-forwarding activation code with linked telephony sink",
+      "description": "A bounded app helper call graph contains a forwarding activation MMI code and TelephonyManager.sendUssdRequest, an ACTION_CALL tel: Intent launched with startActivity, or TelecomManager.placeCall whose Uri argument has a resolved tel: scheme. Selected argument values, execution and destination number require review.",
+      "category": "malware",
+      "severity": "high",
+      "score": 80,
+      "enabled": true,
+      "logic": "and",
       "conditions": [
         {
           "type": "permission",
           "value": "android.permission.CALL_PHONE"
         },
         {
-          "type": "api_call",
-          "value": "sendUssdRequest"
-        },
-        {
-          "type": "permission",
-          "value": "android.permission.INTERNET"
-        },
-        {
-          "type": "string",
-          "value": "**21*"
-        },
-        {
-          "type": "string",
-          "value": "**004*"
-        },
-        {
-          "type": "string",
-          "value": "**61*"
-        },
-        {
-          "type": "string",
-          "value": "**67*"
-        },
-        {
-          "type": "string",
-          "value": "call forwarding"
+          "type": "fact",
+          "value": "linked.ussd_call_forwarding"
         }
       ],
       "references": [
@@ -1173,7 +1222,12 @@
         "ussd_abuse",
         "call_forwarding"
       ],
-      "min_match": 4
+      "scope": "global",
+      "finding_kind": "malware",
+      "confidence": 0.85,
+      "limitations": [
+        "A static helper call relationship does not establish argument-level data flow, runtime permission grants or actual call redirection."
+      ]
     },
     {
       "id": "bank_call_intercept_full",
@@ -1215,12 +1269,12 @@
     {
       "id": "bank_call_fake_ivr",
       "name": "Fake incoming-call screen with IVR playback",
-      "description": "Call-state permission, overlay and audio playback APIs are co-present — the building blocks of fake IVR screens. A fake bank caller ID additionally requires call-state handling and target UI content; ad SDK video playback does not match this rule.",
+      "description": "A fake-call/IVR hypothesis requires call-state handling plus audio playback and a UI surface. MediaPlayer, call permissions, or overlay permission by themselves do not match.",
       "category": "malware",
       "severity": "high",
       "score": 82,
       "enabled": true,
-      "logic": "and",
+      "logic": "threshold",
       "conditions": [
         {
           "type": "permission",
@@ -1235,8 +1289,16 @@
           "value": "MediaPlayer"
         },
         {
-          "type": "permission",
-          "value": "android.permission.INTERNET"
+          "type": "api_call",
+          "value": "TelephonyManager"
+        },
+        {
+          "type": "api_call",
+          "value": "setContentView"
+        },
+        {
+          "type": "api_call",
+          "value": "WindowManager.addView"
         }
       ],
       "references": [
@@ -1247,7 +1309,8 @@
         "fake_ivr",
         "social_engineering",
         "fakecalls"
-      ]
+      ],
+      "min_match": 4
     },
     {
       "id": "bank_payment_google_billing",
@@ -1391,10 +1454,10 @@
       ]
     },
     {
-      "id": "bank_target_package_scan",
+      "id": "recon_installed_packages",
       "name": "Installed package enumeration APIs",
       "description": "Installed-package enumeration and package-info API references with network permission. Specific target packages, purpose and transmission of the resulting list require separate evidence.",
-      "category": "malware",
+      "category": "privacy",
       "severity": "info",
       "score": 0,
       "enabled": true,
@@ -1469,11 +1532,12 @@
     },
     {
       "id": "bank_target_usage_stats_detect",
-      "name": "Banking App Detection via Usage Stats",
-      "description": "Polls UsageStatsManager to detect foreground banking app without accessibility. Works as backup targeting mechanism when accessibility is not granted.",
-      "category": "malware",
-      "severity": "high",
-      "score": 75,
+      "name": "Foreground application monitoring via Usage Stats",
+      "description": "Queries application usage statistics. Foreground monitoring can support adware or overlay triggers, but this API alone does not establish banking targets, phishing or malicious use.",
+      "category": "privacy",
+      "severity": "info",
+      "score": 0,
+      "finding_kind": "inventory",
       "enabled": true,
       "logic": "and",
       "conditions": [
@@ -1699,7 +1763,7 @@
     {
       "id": "bank_crypto_wallet_steal",
       "name": "Crypto Wallet Seed/Key Theft",
-      "description": "Searches device storage for cryptocurrency wallet artifacts: known wallet package names and directories (MetaMask, Trust Wallet, Coinbase Wallet), wallet.dat and seed-phrase material. Generic words like 'seed' or 'keystore' no longer match: random-number and generic crypto code produced CRITICAL false positives on benign apps (measured on markor 2026-11-04).",
+      "description": "Searches device storage for cryptocurrency wallet artifacts: known wallet package names and directories, wallet.dat and seed-phrase material. Generic seed or keystore references alone do not establish wallet theft; confirm the file access and destination.",
       "category": "malware",
       "severity": "critical",
       "score": 88,
@@ -2167,52 +2231,95 @@
       ]
     },
     {
-      "id": "bank_evasion_emulator_check",
-      "name": "Emulator/Sandbox Detection (Banking Context)",
-      "description": "Checks for emulator indicators before activating banking trojan functionality. Avoids execution in analysis sandboxes. Checks Build properties, IMEI, telephony state, sensors.",
+      "id": "bank_target_financial_app_package_references",
+      "name": "References to multiple financial app packages",
+      "description": "The code references multiple known banking and payment app package identifiers. This is a target-selection inventory; the strings alone do not establish monitoring, overlay delivery or fraud.",
+      "category": "malware",
+      "severity": "info",
+      "score": 0,
+      "enabled": true,
+      "scope": "global",
+      "logic": "threshold",
+      "min_match": 2,
+      "conditions": [
+        {"type": "string", "value": "com.eg.android.AlipayGphone"},
+        {"type": "string", "value": "com.tencent.mm"},
+        {"type": "string", "value": "com.unionpay"},
+        {"type": "string", "value": "com.chinamworld.main"},
+        {"type": "string", "value": "com.csam.icici.bank.imobile"},
+        {"type": "string", "value": "com.sbi.SBIFreedomPlus"},
+        {"type": "string", "value": "com.bankofbaroda.mpassbook"}
+      ],
+      "references": [
+        "MITRE ATT&CK Mobile: T1418"
+      ],
+      "tags": ["banking_targeting", "package_references", "inventory"],
+      "finding_kind": "inventory",
+      "confidence": 0.8,
+      "limitations": [
+        "Package identifiers may appear in compatibility, migration or security tools; runtime package checks and malicious behavior are not established."
+      ],
+      "next_checks": [
+        "Trace package references to a foreground-app check, overlay or credential-handling action."
+      ]
+    },
+    {
+      "id": "bank_2fa_notification_otp_suppression",
+      "name": "OTP notification content read and suppressed",
+      "description": "One code unit declares notification-listener access, identifies OTP content, reads notification title/text and invokes notification cancellation. This is a strong OTP-suppression capability; runtime grant, target institution, delivery and execution remain unverified.",
+      "category": "malware",
+      "severity": "high",
+      "score": 78,
+      "enabled": true,
+      "scope": "file",
+      "logic": "and",
+      "conditions": [
+        {"type": "permission", "value": "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"},
+        {"type": "api_call", "value": "cancelNotification"},
+        {"type": "string", "value": "OTP"},
+        {"type": "string", "value": "android.title"},
+        {"type": "string", "value": "android.text"}
+      ],
+      "references": [
+        "MITRE ATT&CK Mobile: T1517"
+      ],
+      "tags": ["2fa_bypass", "notification_suppression", "otp_theft"],
+      "finding_kind": "malware",
+      "confidence": 0.9,
+      "limitations": [
+        "Static co-location does not prove runtime listener approval, receipt of a bank OTP, a successful cancellation or remote transmission."
+      ],
+      "next_checks": [
+        "Inspect the handler branch that matches notification content and determine which notifications it cancels and whether captured values reach a network sink."
+      ]
+    },
+    {
+      "id": "bank_evasion_emulator_banking_targeting",
+      "name": "Emulator checks with financial app targeting and OTP suppression",
+      "description": "Generic emulator indicators co-occur with references to multiple known financial app packages and an app code unit that reads and suppresses OTP notification content. The banking context distinguishes this correlation from generic emulator compatibility code; an emulator-dependent branch and runtime attack remain unverified.",
       "category": "evasion",
       "severity": "high",
       "score": 70,
       "enabled": true,
-      "logic": "threshold",
-      "min_match": 3,
-      "conditions": [
-        {
-          "type": "api_call",
-          "value": "Build.FINGERPRINT"
-        },
-        {
-          "type": "api_call",
-          "value": "Build.MODEL"
-        },
-        {
-          "type": "string",
-          "value": "generic"
-        },
-        {
-          "type": "string",
-          "value": "google_sdk"
-        },
-        {
-          "type": "string",
-          "value": "goldfish"
-        },
-        {
-          "type": "string",
-          "value": "sdk_gphone"
-        },
-        {
-          "type": "api_call",
-          "value": "SensorManager"
-        }
+      "scope": "global",
+      "requires": [
+        "evasion_emulator_detection",
+        "bank_target_financial_app_package_references",
+        "bank_2fa_notification_otp_suppression"
       ],
       "references": [
-        "MITRE ATT&CK Mobile: T1623"
+        "MITRE ATT&CK Mobile: T1623",
+        "MITRE ATT&CK Mobile: T1418",
+        "MITRE ATT&CK Mobile: T1517"
       ],
-      "tags": [
-        "evasion",
-        "anti_emulator",
-        "sandbox_detection"
+      "tags": ["evasion", "anti_emulator", "banking_targeting", "otp_suppression"],
+      "finding_kind": "malware",
+      "confidence": 0.88,
+      "limitations": [
+        "APK-level correlation does not prove an execution path from emulator checks to target selection or OTP suppression, nor demonstrate runtime behavior."
+      ],
+      "next_checks": [
+        "Trace emulator-dependent branches into the target-app and notification handlers; verify target package checks and OTP data flow."
       ]
     },
     {
@@ -2360,6 +2467,7 @@
     },
     {
       "id": "bank_c2_firebase",
+      "supersedes": ["c2_firebase_abuse"],
       "name": "Firebase message handling APIs",
       "description": "Firebase messaging API references and network permission. The message sender, decoded content, command dispatch and financial targets require separate evidence.",
       "category": "c2",
@@ -2492,11 +2600,11 @@
     },
     {
       "id": "bank_antifraud_device_spoof",
-      "name": "Device Fingerprint Spoofing (Anti-Fraud Bypass)",
-      "description": "Spoofs device identifiers (ANDROID_ID, Build properties, IMEI) to appear as victim's known trusted device. Bypasses banking app's device binding and fraud detection systems.",
-      "category": "malware",
-      "severity": "high",
-      "score": 80,
+      "name": "Device identifier collection (privacy)",
+      "description": "The code reads device identifiers such as ANDROID_ID, IMEI or MAC address. These calls indicate device fingerprinting for tracking or account binding; they do not prove that the app spoofs or changes the identifiers.",
+      "category": "privacy",
+      "severity": "medium",
+      "score": 45,
       "enabled": true,
       "logic": "threshold",
       "min_match": 3,
@@ -2533,6 +2641,14 @@
         "anti_fraud_bypass",
         "device_spoofing",
         "fingerprint"
+      ],
+      "finding_kind": "inventory",
+      "confidence": 0.9,
+      "limitations": [
+        "Identifier reads do not establish spoofing, anti-fraud bypass, exfiltration or malicious intent."
+      ],
+      "next_checks": [
+        "Trace the values to storage or a network sink and look for writes or hooks that alter platform identity APIs."
       ]
     },
     {
@@ -2759,8 +2875,8 @@
     },
     {
       "id": "bank_combo_godfather_pattern",
-      "name": "WebView content and installed-package API profile",
-      "description": "WebView content loading and installed-package enumeration references with sensitive declarations; no family attribution or complete attack chain is established.",
+      "name": "WebView content and sensitive-declaration API profile",
+      "description": "A threshold of WebView/content-loading APIs, optional installed-package APIs and sensitive declarations is present. Package enumeration is established only when its API condition is listed as matched; no family attribution or complete attack chain is established.",
       "category": "malware",
       "severity": "info",
       "score": 0,
@@ -2852,7 +2968,6 @@
       ],
       "tags": [
         "combo",
-        "hook",
         "remote_control",
         "vnc",
         "gesture_injection"
@@ -2924,33 +3039,25 @@
     {
       "id": "bank_combo_fakecalls_vishing",
       "name": "Fake call screen with call interception",
-      "description": "Overlay, call-interception permission and audio playback APIs are co-present — the building blocks of voice-phishing overlays. A fake bank call screen additionally requires call-state handling and target UI content; ad SDK video playback does not match this rule.",
+      "description": "Overlay and audio playback are co-located with an actual call-control or call-state registration API invocation. Permissions alone and looping keep-alive audio do not establish call interception.",
       "category": "malware",
       "severity": "critical",
       "score": 90,
       "enabled": true,
-      "logic": "threshold",
-      "min_match": 4,
+      "logic": "and",
       "conditions": [
         {
           "type": "permission",
           "value": "android.permission.SYSTEM_ALERT_WINDOW"
         },
         {
-          "type": "permission",
-          "value": "android.permission.PROCESS_OUTGOING_CALLS"
-        },
-        {
-          "type": "permission",
-          "value": "android.permission.CALL_PHONE"
-        },
-        {
           "type": "api_call",
           "value": "MediaPlayer"
         },
         {
-          "type": "permission",
-          "value": "android.permission.INTERNET"
+          "type": "api_call",
+          "value": "(^|[./])(TelecomManager\\.(acceptRingingCall|endCall|placeCall)|TelephonyManager\\.(listen|registerTelephonyCallback)|InCallService\\.(getCalls|canAddCall)|Call\\.(answer|reject|disconnect|registerCallback))$",
+          "match_mode": "regex"
         }
       ],
       "references": [
@@ -2961,6 +3068,12 @@
         "fakecalls",
         "vishing",
         "voice_phishing"
+      ],
+      "scope": "file",
+      "finding_kind": "malware",
+      "confidence": 0.85,
+      "limitations": [
+        "Static API co-occurrence does not prove a fake bank UI, voice phishing, reachability or execution."
       ]
     },
     {
@@ -2999,6 +3112,204 @@
         "ngate",
         "nfc_relay",
         "card_clone"
+      ]
+    },
+    {
+      "id": "spynote_payload_signature",
+      "name": "SpyNote payload invocation signature",
+      "description": "A method or literal named invoke_spynote_payload is a high-confidence family marker for a SpyNote-style payload loader. This is a static signature; execution and family attribution still require corroboration.",
+      "category": "malware",
+      "severity": "critical",
+      "score": 98,
+      "enabled": true,
+      "logic": "or",
+      "scope": "file",
+      "conditions": [
+        {
+          "type": "method",
+          "value": "invoke_spynote_payload",
+          "exact": true
+        },
+        {
+          "type": "string",
+          "value": "invoke_spynote_payload",
+          "exact": true
+        }
+      ],
+      "references": [
+        "SpyNote family signature"
+      ],
+      "tags": [
+        "spynote",
+        "rat",
+        "payload_loader"
+      ],
+      "finding_kind": "malware",
+      "confidence": 0.99,
+      "limitations": [
+        "A method name or literal is strong static evidence but does not prove the payload ran or identify the operator."
+      ],
+      "next_checks": [
+        "Inspect the loader input, command channel and reachable invocation."
+      ]
+    },
+    {
+      "id": "offline_keylogger_class",
+      "name": "Offline accessibility keylogger class",
+      "description": "The app contains a class named OfflineKeyLogger, a strong static marker for local keystroke capture and later retrieval.",
+      "category": "malware",
+      "severity": "critical",
+      "score": 94,
+      "enabled": true,
+      "logic": "and",
+      "scope": "file",
+      "conditions": [
+        {
+          "type": "class",
+          "value": "OfflineKeyLogger"
+        },
+        {
+          "type": "permission",
+          "value": "android.permission.BIND_ACCESSIBILITY_SERVICE"
+        }
+      ],
+      "references": [
+        "MITRE ATT&CK Mobile: T1417.001"
+      ],
+      "tags": [
+        "keylogger",
+        "accessibility_abuse",
+        "credential_theft"
+      ],
+      "finding_kind": "malware",
+      "confidence": 0.98,
+      "limitations": [
+        "The class marker identifies a likely keylogger implementation; static analysis does not show whether it received a grant or captured a particular user's input."
+      ],
+      "next_checks": [
+        "Review text-change event handling, local storage and exfiltration sinks."
+      ]
+    },
+    {
+      "id": "lock_credential_capture",
+      "name": "PIN and pattern credential capture",
+      "description": "The code contains at least two of PassPINSaving, PassPatternSaving and open_lock, indicating capture or handling of the device unlock PIN or pattern.",
+      "category": "malware",
+      "severity": "critical",
+      "score": 96,
+      "enabled": true,
+      "logic": "threshold",
+      "min_match": 2,
+      "scope": "file",
+      "conditions": [
+        {
+          "type": "method",
+          "value": "PassPINSaving",
+          "exact": true
+        },
+        {
+          "type": "method",
+          "value": "PassPatternSaving",
+          "exact": true
+        },
+        {
+          "type": "method",
+          "value": "open_lock",
+          "exact": true
+        }
+      ],
+      "references": [
+        "MITRE ATT&CK Mobile: T1056.002"
+      ],
+      "tags": [
+        "credential_theft",
+        "pin_theft",
+        "pattern_theft"
+      ],
+      "finding_kind": "malware",
+      "confidence": 0.98,
+      "limitations": [
+        "Method names are static evidence; the report does not claim that a PIN or pattern was successfully captured."
+      ],
+      "next_checks": [
+        "Trace the methods to input sources, storage and network sinks."
+      ]
+    },
+    {
+      "id": "accessibility_offline_input_capture",
+      "name": "Accessibility input capture with local persistence",
+      "description": "The same class reads accessibility text/password nodes and invokes a local storage write. Names are not required; a data-flow trace is still needed to establish what is stored.",
+      "severity": "critical",
+      "score": 94,
+      "conditions": [
+        {
+          "type": "api_call",
+          "value": "AccessibilityService"
+        },
+        {
+          "type": "api_call",
+          "value": "(^|[./])Accessibility(NodeInfo|Event)\\.(getText|isPassword)$",
+          "match_mode": "regex"
+        },
+        {
+          "type": "api_call",
+          "value": "(^|[./])(SQLiteDatabase\\.(insert|insertOrThrow|replace|execSQL|update)|FileOutputStream\\.write|SharedPreferences\\$Editor\\.putString|Editor\\.putString)$",
+          "match_mode": "regex"
+        }
+      ],
+      "limitations": [
+        "Co-located reads and writes establish an input-capture candidate; they do not prove the captured value reaches storage, successful permission grants, or exfiltration."
+      ],
+      "category": "malware",
+      "enabled": true,
+      "logic": "and",
+      "scope": "file",
+      "finding_kind": "malware",
+      "confidence": 0.9,
+      "tags": [
+        "accessibility_abuse",
+        "input_capture"
+      ],
+      "references": [
+        "MITRE ATT&CK Mobile: T1417.001"
+      ]
+    },
+    {
+      "id": "accessibility_lock_screen_gesture_control",
+      "name": "Accessibility gestures with lock-screen and password-node handling",
+      "description": "A single code unit invokes accessibility gesture dispatch, checks device lock state and inspects password nodes. The combination warrants review for lock-screen input automation.",
+      "severity": "high",
+      "score": 86,
+      "conditions": [
+        {
+          "type": "api_call",
+          "value": "AccessibilityService.dispatchGesture"
+        },
+        {
+          "type": "api_call",
+          "value": "(^|[./])KeyguardManager\\.(isKeyguardLocked|isKeyguardSecure|isDeviceLocked)$",
+          "match_mode": "regex"
+        },
+        {
+          "type": "api_call",
+          "value": "AccessibilityNodeInfo.isPassword"
+        }
+      ],
+      "limitations": [
+        "This is a static heuristic. Legitimate assistive software may automate gestures; device-unlock bypass, captured credentials and runtime behavior are unverified."
+      ],
+      "category": "malware",
+      "enabled": true,
+      "logic": "and",
+      "scope": "file",
+      "finding_kind": "malware",
+      "confidence": 0.9,
+      "tags": [
+        "accessibility_abuse",
+        "input_capture"
+      ],
+      "references": [
+        "MITRE ATT&CK Mobile: T1417.001"
       ]
     }
   ]

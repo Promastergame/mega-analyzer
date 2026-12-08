@@ -27,6 +27,18 @@ func (a *App) finalizeBundleSummary(result *types.AnalysisResult, pipeline, elap
 	for _, f := range a.bundleScan.Files {
 		s.StringsTotal += f.TotalStrings
 		s.StringsScanned += f.ScannedStrings
+		if f.Kind != "" {
+			found := false
+			for _, kind := range s.Kinds {
+				if kind == f.Kind {
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.Kinds = append(s.Kinds, f.Kind)
+			}
+		}
 	}
 	for _, f := range result.ArtifactFindings {
 		if strings.EqualFold(f.Severity.String(), "INFO") {

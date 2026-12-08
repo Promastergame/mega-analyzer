@@ -3,8 +3,11 @@ package pipeline
 import (
 	"fmt"
 	"math"
+	"path/filepath"
+	"strings"
 	"sync"
 
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/types"
 	"mega-analyzer/pkg/ml/fusion"
 )
@@ -83,55 +86,113 @@ func (p *vulnDetectorsHeuristicScoreProvider) Score(x []float64) float64 {
 }
 
 func projectVulnDetectorsFeatures(res *types.AnalysisResult) []float64 {
-	x := make([]float64, len(vulnDetectorsFusionSchema))
+	return assessVulnFusion(res).features()
+}
+
+type vulnFusionAssessment struct {
+	total, critical, high, hotspots int
+	categories                      map[types.Category]int
+}
+
+// assessVulnFusion follows the typed finding contract before the final typed
+// export runs. Inventory, hardening and malware have separate interpretations;
+// their raw counts must not become vulnerability features or extra evidence.
+func assessVulnFusion(res *types.AnalysisResult) vulnFusionAssessment {
+	assessment := vulnFusionAssessment{categories: make(map[types.Category]int)}
 	if res == nil {
-		return x
+		return assessment
 	}
-
-	totalMatches := 0
-	critMatches := 0
-	highMatches := 0
-
-	for _, m := range res.RuleMatches {
-		totalMatches++
-		if m.IsCritical || m.Severity == types.SeverityCritical {
-			critMatches++
-		} else if m.Severity == types.SeverityHigh {
-			highMatches++
+	items := res.Findings
+	if len(items) == 0 {
+		services := newAndroidServiceContext(res)
+		for path, file := range res.Files {
+			if file == nil {
+				continue
+			}
+			for _, match := range file.Matches {
+				if match.Metadata["synthetic_dataflow"] == "true" {
+					continue // emitted by the data-flow converter below
+				}
+				if match.File == "" {
+					match.File = path
+				}
+				item := typedFindingFromMatch(match, file.Hash)
+				if file.SmaliClass != nil {
+					services.annotate(&item, file.SmaliClass.Name)
+				}
+				items = append(items, item)
+			}
+		}
+		for _, match := range res.RuleMatches {
+			item := typedFindingFromMatch(match, "")
+			class := match.ClassName
+			if class == "" {
+				class = services.byFile[filepath.Clean(match.File)]
+			}
+			services.annotate(&item, class)
+			items = append(items, item)
+		}
+		for _, flow := range dedupeDataflows(res.DataFlows) {
+			items = append(items, typedFindingFromDataFlow(flow, nil))
+		}
+		for _, artifact := range res.ArtifactFindings {
+			items = append(items, typedFindingFromArtifact(artifact))
 		}
 	}
-	// Also count across Files if RuleMatches is empty or incomplete
-	for _, fa := range res.Files {
-		if fa == nil {
+	highRiskFiles := make(map[string]bool)
+	for _, item := range finding.Dedupe(items) {
+		if item.Kind != finding.KindVulnerability {
 			continue
 		}
-		for _, m := range fa.Matches {
-			totalMatches++
-			if m.IsCritical || m.Severity == types.SeverityCritical {
-				critMatches++
-			} else if m.Severity == types.SeverityHigh {
-				highMatches++
+		switch item.Severity {
+		case "critical", "high", "medium", "low":
+		default:
+			continue
+		}
+		assessment.total++
+		assessment.categories[types.Category(item.Category)]++
+		if item.Severity == "critical" {
+			assessment.critical++
+		} else if item.Severity == "high" {
+			assessment.high++
+		}
+		if item.Severity == "critical" || item.Severity == "high" {
+			for _, location := range item.Locations {
+				if location.File != "" {
+					highRiskFiles[vulnFusionPath(location.File)] = true
+				}
 			}
 		}
 	}
-
-	x[0] = clamp01Vuln(float64(totalMatches) / 100.0)
-	x[1] = clamp01Vuln(float64(critMatches) / 10.0)
-	x[2] = clamp01Vuln(float64(highMatches) / 25.0)
-
-	if res.MatchesByCategory != nil {
-		x[3] = clamp01Vuln(float64(res.MatchesByCategory[types.CategoryWeakCrypto]) / 10.0)
-		x[4] = clamp01Vuln(float64(res.MatchesByCategory[types.CategoryHardcodedSecret]) / 10.0)
-		x[5] = clamp01Vuln(float64(res.MatchesByCategory[types.CategoryNetwork]) / 15.0)
-		x[6] = clamp01Vuln(float64(res.MatchesByCategory[types.CategoryExportedComponent]) / 10.0)
-		x[7] = clamp01Vuln(float64(res.MatchesByCategory[types.CategoryWebViewRemoteJS]) / 10.0)
-		x[8] = clamp01Vuln(float64(res.MatchesByCategory[types.CategoryPendingIntentVuln]) / 10.0)
-		x[9] = clamp01Vuln(float64(res.MatchesByCategory[types.CategoryZipSlip]) / 10.0)
+	seenHotspots := make(map[string]bool)
+	for _, hotspot := range res.Hotspots {
+		path := vulnFusionPath(hotspot.Path)
+		if highRiskFiles[path] && !seenHotspots[path] {
+			assessment.hotspots++
+			seenHotspots[path] = true
+		}
 	}
+	return assessment
+}
 
-	x[10] = clamp01Vuln(float64(len(res.Hotspots)) / 20.0)
+func vulnFusionPath(path string) string {
+	return strings.ReplaceAll(filepath.Clean(path), "\\", "/")
+}
 
-	if critMatches > 0 {
+func (assessment vulnFusionAssessment) features() []float64 {
+	x := make([]float64, len(vulnDetectorsFusionSchema))
+	x[0] = clamp01Vuln(float64(assessment.total) / 100.0)
+	x[1] = clamp01Vuln(float64(assessment.critical) / 10.0)
+	x[2] = clamp01Vuln(float64(assessment.high) / 25.0)
+	x[3] = clamp01Vuln(float64(assessment.categories[types.CategoryWeakCrypto]) / 10.0)
+	x[4] = clamp01Vuln(float64(assessment.categories[types.CategoryHardcodedSecret]) / 10.0)
+	x[5] = clamp01Vuln(float64(assessment.categories[types.CategoryNetwork]+assessment.categories[types.CategoryCleartextTraffic]+assessment.categories[types.CategoryInsecureTLS]) / 15.0)
+	x[6] = clamp01Vuln(float64(assessment.categories[types.CategoryExportedComponent]) / 10.0)
+	x[7] = clamp01Vuln(float64(assessment.categories[types.CategoryWebViewRemoteJS]) / 10.0)
+	x[8] = clamp01Vuln(float64(assessment.categories[types.CategoryPendingIntentVuln]) / 10.0)
+	x[9] = clamp01Vuln(float64(assessment.categories[types.CategoryZipSlip]) / 10.0)
+	x[10] = clamp01Vuln(float64(assessment.hotspots) / 20.0)
+	if assessment.critical > 0 {
 		x[11] = 1.0
 	}
 
@@ -153,44 +214,33 @@ func runVulnDetectorsFusionIntelligence(res *types.AnalysisResult) *fusion.Repor
 		return nil
 	}
 	intel := getVulnDetectorsIntelligence()
-	features := projectVulnDetectorsFeatures(res)
-
-	critMatches := 0
-	for _, fa := range res.Files {
-		if fa == nil {
-			continue
-		}
-		for _, m := range fa.Matches {
-			if m.IsCritical || m.Severity == types.SeverityCritical {
-				critMatches++
-			}
-		}
-	}
+	assessment := assessVulnFusion(res)
+	features := assessment.features()
 
 	var extra []fusion.Evidence
-	if critMatches > 0 {
+	if assessment.critical > 0 {
 		extra = append(extra, fusion.Evidence{
 			Factor:       "critical_priority_matches",
 			Contribution: 0.35,
-			Detail:       fmt.Sprintf("Found %d critical-priority pattern matches across APK files; these are not individually verified vulnerabilities", critMatches),
+			Detail:       fmt.Sprintf("Found %d critical static vulnerability findings; runtime exploitability still requires verification", assessment.critical),
 		})
 	}
-	if res.MatchesByCategory != nil && res.MatchesByCategory[types.CategoryHardcodedSecret] > 0 {
+	if count := assessment.categories[types.CategoryHardcodedSecret]; count > 0 {
 		extra = append(extra, fusion.Evidence{
 			Factor:       "hardcoded_secret_matches",
 			Contribution: 0.30,
-			Detail:       fmt.Sprintf("Found %d hardcoded-secret pattern matches; credential validity and use require verification", res.MatchesByCategory[types.CategoryHardcodedSecret]),
+			Detail:       fmt.Sprintf("Found %d hardcoded-secret findings; credential validity and use require verification", count),
 		})
 	}
-	if len(res.Hotspots) >= 5 {
+	if assessment.hotspots >= 5 {
 		extra = append(extra, fusion.Evidence{
 			Factor:       "multiple_hotspots",
 			Contribution: 0.25,
-			Detail:       fmt.Sprintf("Identified %d high-risk vulnerability hotspots", len(res.Hotspots)),
+			Detail:       fmt.Sprintf("Identified %d hotspots containing high/critical static vulnerability findings", assessment.hotspots),
 		})
 	}
 
-	sampleID := fmt.Sprintf("vuln_app_%s_matches_%d", res.AppPackage, len(res.RuleMatches))
+	sampleID := fmt.Sprintf("vuln_app_%s_findings_%d", res.AppPackage, assessment.total)
 	sample := fusion.Sample{
 		ID:       sampleID,
 		Features: features,

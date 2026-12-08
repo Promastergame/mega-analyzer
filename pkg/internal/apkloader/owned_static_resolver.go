@@ -12,6 +12,9 @@ const (
 	StaticNull
 	StaticString
 	StaticArray
+	// StaticObject is an initialized opaque app receiver whose state was not
+	// read or written during bounded constructor evaluation.
+	StaticObject
 )
 
 // OwnedStaticValue is parser-detached and immutable after resolver construction.

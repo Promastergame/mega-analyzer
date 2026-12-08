@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"mega-analyzer/pkg/internal/apkloader/axml"
+	"mega-analyzer/pkg/internal/boundedfile"
 )
 
 // timeNow is injectable for tests of time-dependent checks
@@ -22,6 +25,9 @@ const maxLocateWalkEntries = 100_000
 // locations inside an extracted APK directory. Returns the absolute
 // path or empty string if none was found.
 func Locate(root string) string {
+	if selected, declared := locateManifestPolicy(root); declared {
+		return selected
+	}
 	candidates := []string{
 		filepath.Join(root, "res", "xml"),
 		filepath.Join(root, "apktool_out", "res", "xml"),
@@ -96,9 +102,16 @@ func AuditFile(target, path string) (*Report, error) {
 // and usesCleartextTraffic override). Zero ManifestSignals preserves the
 // old manifest-unaware behavior.
 func AuditFileEx(target, path string, ms ManifestSignals) (*Report, error) {
-	data, err := os.ReadFile(path)
+	data, err := boundedfile.ReadFile(path, 1<<20)
 	if err != nil {
 		return nil, err
+	}
+	if axml.IsBinaryXML(data) {
+		text, err := axml.Render(data)
+		if err != nil {
+			return nil, err
+		}
+		data = []byte(text)
 	}
 	r, err := parse(target, path, data)
 	if err != nil {
@@ -123,11 +136,15 @@ func AuditDir(target string) (*Report, error) {
 func AuditDirEx(target string, ms ManifestSignals) (*Report, error) {
 	path := Locate(target)
 	if path == "" {
+		verdict := "absent"
+		if ms.HasNetworkSecurityConfig {
+			verdict = "unresolved"
+		}
 		return &Report{
 			GeneratedAt: time.Now().UTC(),
 			Target:      target,
 			Present:     false,
-			Verdict:     "absent",
+			Verdict:     verdict,
 		}, nil
 	}
 	return AuditFileEx(target, path, ms)
@@ -186,15 +203,15 @@ func collectIssues(r *Report, ms ManifestSignals) []Issue {
 	if r.HasDebugOverrides && !ms.Debuggable {
 		issues = append(issues, Issue{
 			ID:          "nsc_debug_overrides_present",
-			Title:       "Debug overrides shipped in production NSC",
-			Description: "<debug-overrides> is meant for android:debuggable=true builds. If it ships in release, it weakens TLS.",
-			Severity:    SevMedium,
-			Score:       8,
+			Title:       "Debug overrides declared in NSC",
+			Description: "<debug-overrides> applies only when android:debuggable=true. Its presence alone does not weaken TLS in a non-debuggable build; an unknown manifest requires verification.",
+			Severity:    SevInfo,
+			Score:       0,
 		})
 	}
 	// Manifest-level cleartext wins over the NSC: a hardened config next to
 	// usesCleartextTraffic="true" is wide open, which the NSC alone cannot see.
-	if ms.CleartextPermitted != nil && *ms.CleartextPermitted && !r.BaseCleartextPermitted {
+	if !ms.HasNetworkSecurityConfig && ms.CleartextPermitted != nil && *ms.CleartextPermitted && !r.BaseCleartextPermitted {
 		issues = append(issues, Issue{
 			ID:          "nsc_manifest_cleartext_override",
 			Title:       "Manifest overrides NSC cleartext policy",
@@ -203,13 +220,17 @@ func collectIssues(r *Report, ms ManifestSignals) []Issue {
 			Score:       18,
 		})
 	}
-	if r.HasDebugOverrides && r.DebugOverridesUserTrust {
+	if r.HasDebugOverrides && r.DebugOverridesUserTrust && (ms.Debuggable || !ms.Found) {
+		severity, score := SevInfo, 0
+		if ms.Debuggable {
+			severity, score = SevHigh, 18
+		}
 		issues = append(issues, Issue{
 			ID:          "nsc_debug_overrides_user_trust",
 			Title:       "Debug overrides trust user CAs",
 			Description: "Debug overrides include user trust anchors — fine for local development, but if the app is also debuggable in release this becomes a MITM vector.",
-			Severity:    SevLow,
-			Score:       3,
+			Severity:    severity,
+			Score:       score,
 		})
 	}
 	for _, dom := range r.Domains {

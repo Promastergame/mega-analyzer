@@ -76,7 +76,8 @@ func (e *SuppressionEngine) Process(findings []types.ClassifiedFinding) *types.F
 
 		// Also suppress if final score is below minimum. Confirmed SDK risks are
 		// deliberately kept visible: third-party libraries can be vulnerable too.
-		if cf.Verdict != types.VerdictConfirmedSDKRisk && cf.FinalScore < e.config.MinScore {
+		structuralInventory := cf.Verdict == types.VerdictObservation && isStructuralObservation(cf.Original)
+		if cf.Verdict != types.VerdictConfirmedSDKRisk && !structuralInventory && cf.FinalScore < e.config.MinScore {
 			shouldSuppress = true
 			if cf.SuppressionReason == "" {
 				cf.SuppressionReason = "Score below minimum threshold"
@@ -107,7 +108,7 @@ func (e *SuppressionEngine) Process(findings []types.ClassifiedFinding) *types.F
 		if cf.Original != nil && cf.Original.Pattern != "" {
 			patKey = cf.Original.Pattern
 		}
-		if e.config.Enabled && patKey != "" && cf.Verdict != types.VerdictConfirmedSDKRisk && cf.Verdict != types.VerdictConfirmedAppRisk {
+		if e.config.Enabled && patKey != "" && cf.Verdict != types.VerdictConfirmedSDKRisk && cf.Verdict != types.VerdictConfirmedAppRisk && !isStructuralObservation(cf.Original) {
 			patternSeenCount[patKey]++
 			if patternSeenCount[patKey] > 5 {
 				cf.Verdict = types.VerdictGenericNoiseSuppressed

@@ -23,9 +23,26 @@ const entryPointDepthPenalty = 2 // heuristic origin → confidence -= 0.10
 
 // entryPointTaints returns the attacker-controlled parameters of a method,
 // keyed by lifecycle name + signature shape. Empty for ordinary methods.
-func entryPointTaints(method methodData) []entryTaint {
+func entryPointTaints(method methodData, knownExports ...map[string]struct{}) []entryTaint {
 	if method.IsStatic {
 		return nil
+	}
+	// When a parsed manifest is available, Android lifecycle parameters are
+	// externally controlled only on components which the platform exposes to
+	// other packages. Keep the no-manifest form for callers that do not have
+	// component metadata; an explicitly empty set means known-private app.
+	if method.Name != "shouldOverrideUrlLoading" && method.Name != "onTransact" && method.Name != "onActivityResult" && len(knownExports) > 0 && knownExports[0] != nil {
+		class := strings.TrimSuffix(strings.TrimPrefix(method.Class, "L"), ";")
+		class = strings.ReplaceAll(class, "/", ".")
+		known := false
+		if len(knownExports) > 1 && knownExports[1] != nil {
+			_, known = knownExports[1][class]
+		} else {
+			known = true
+		}
+		if _, ok := knownExports[0][class]; known && !ok {
+			return nil
+		}
 	}
 	params := paramDescriptors(method.Params)
 	has := func(i int, want string) bool { return i < len(params) && params[i] == want }
@@ -131,7 +148,7 @@ func paramDescriptors(descriptor string) []string {
 // it an IPC entry point overstates the surface. Unknown sets (nil) keep the
 // historical label.
 func entryPointLabel(signature string, exported map[string]struct{}) string {
-	if len(exported) == 0 {
+	if exported == nil {
 		return "[IPC entry point]"
 	}
 	class := signature

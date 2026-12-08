@@ -14,6 +14,7 @@ func TestAppRunProfilingCoversReports(t *testing.T) {
 	if os.Getenv("MEGA_PROFILE_HELPER") == "1" {
 		args := []string{"-t", os.Getenv("MEGA_PROFILE_INPUT"), "-o", os.Getenv("MEGA_PROFILE_OUTPUT"),
 			"-profile", "quick", "-no-profile", "-no-color", "-no-tui", "-skip-gnn", "-report", "all",
+			"-json-export=compact",
 			"-pprof", "127.0.0.1:0", "-cpu-profile", os.Getenv("MEGA_PROFILE_CPU"), "-mem-profile", os.Getenv("MEGA_PROFILE_HEAP")}
 		if os.Getenv("MEGA_PROFILE_CLEAN") == "1" {
 			args = append(args, "-clean-output")

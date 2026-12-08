@@ -575,6 +575,10 @@ fn emit_numeric_candidate(
     emitted: &mut usize,
     skipped: &mut usize,
 ) {
+    let boosted = has_secret_keyword_nearby(bytes, start, start + len);
+    if !boosted && bytes.starts_with(b"\x7fELF") {
+        return;
+    }
     if *emitted >= MAX_NUMERIC_FINDINGS {
         *skipped += 1;
         return;
@@ -588,7 +592,6 @@ fn emit_numeric_candidate(
         return;
     }
 
-    let boosted = has_secret_keyword_nearby(bytes, start, start + len);
     let (severity, confidence, description) = if boosted {
         (
             Severity::Medium,
@@ -932,6 +935,22 @@ mod tests {
         let mut f = vec![];
         scan(&fake_bin(), &bytes, &mut f);
         assert!(!f.iter().any(|x| x.id == "numeric-pin-candidate"));
+    }
+
+    #[test]
+    fn elf_standalone_pin_requires_credential_context() {
+        let mut bytes = b"\x7fELF\0".to_vec();
+        bytes.extend_from_slice(b"1234");
+        bytes.extend_from_slice(&[0; 128]);
+        bytes.extend_from_slice(b"password=5689\0");
+        let mut findings = vec![];
+        scan_numeric_candidates(&bytes, &mut findings);
+        let pins: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.id == "numeric-pin-candidate")
+            .collect();
+        assert_eq!(pins.len(), 1);
+        assert!(pins[0].evidence.contains("5689"));
     }
 
     #[test]

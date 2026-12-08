@@ -303,15 +303,17 @@ func TestTriageFindings_YandexTokenSensitive(t *testing.T) {
 	_ = fa.Matches[0]
 }
 
-func TestTriageFindings_VulnerableTrustManager(t *testing.T) {
+func TestTriageFindings_TrustAllNameIsOnlyAReference(t *testing.T) {
 	p := makePipelineForTriage()
 	p.result.Files["com/example/SSL.smali"] = &types.FileAnalysis{
 		Path: "com/example/SSL.smali",
 		Type: types.FileTypeSmali,
 		Matches: []types.Match{
 			{
-				Severity: types.SeverityMedium,
-				Text:     "TrustManager trustall bypass",
+				Categorized: types.Categorized{Category: types.CategoryNetwork},
+				Severity:    types.SeverityMedium,
+				Pattern:     "TrustManager",
+				Text:        "TrustManager trustAllFactory",
 			},
 		},
 	}
@@ -321,23 +323,22 @@ func TestTriageFindings_VulnerableTrustManager(t *testing.T) {
 		t.Fatal("expected match")
 	}
 	m := fa.Matches[0]
-	if m.Severity != types.SeverityHigh {
-		t.Errorf("expected SeverityHigh for vulnerable TrustManager, got %v", m.Severity)
-	}
-	if !m.IsCritical {
-		t.Error("expected IsCritical=true for trustall bypass")
+	if m.Severity != types.SeverityInfo || m.IsCritical || m.EvidenceType != "string_match" {
+		t.Errorf("keyword alone should be informational: %+v", m)
 	}
 }
 
-func TestTriageFindings_BenignTrustManager(t *testing.T) {
+func TestTriageFindings_PinningNameIsOnlyAReference(t *testing.T) {
 	p := makePipelineForTriage()
 	p.result.Files["com/example/SSL2.smali"] = &types.FileAnalysis{
 		Path: "com/example/SSL2.smali",
 		Type: types.FileTypeSmali,
 		Matches: []types.Match{
 			{
-				Severity: types.SeverityHigh,
-				Text:     "SSLSocketFactory pinning",
+				Categorized: types.Categorized{Category: types.CategoryNetwork},
+				Severity:    types.SeverityHigh,
+				Pattern:     "SSLSocketFactory",
+				Text:        "SSLSocketFactory pinning",
 			},
 		},
 	}
@@ -347,8 +348,8 @@ func TestTriageFindings_BenignTrustManager(t *testing.T) {
 		t.Fatal("expected match")
 	}
 	m := fa.Matches[0]
-	if m.Severity != types.SeverityLow {
-		t.Errorf("expected SeverityLow for benign SSL pinning, got %v", m.Severity)
+	if m.Severity != types.SeverityInfo || m.IsCritical || !strings.Contains(m.ReasonForSeverity, "unverified") {
+		t.Errorf("keyword alone should leave pinning unverified: %+v", m)
 	}
 }
 
@@ -421,6 +422,86 @@ func TestTriageFindings_CriticalLimitDowngrade(t *testing.T) {
 	// Without exfiltration proof, critical is downgraded to high
 	if m.Severity == types.SeverityCritical {
 		t.Error("expected severity to be downgraded from Critical without exfiltration proof")
+	}
+}
+
+func TestTriageFindings_ProductionURLIsNotDowngradedAsProTier(t *testing.T) {
+	p := makePipelineForTriage()
+	endpoint := "https://api-prod.viled.kz/tizilimer/api/v1/users/sms"
+	p.result.Files["assets/services.json"] = &types.FileAnalysis{
+		Path: "assets/services.json",
+		Type: types.FileTypeJSON,
+		Matches: []types.Match{{
+			Categorized: types.Categorized{Category: types.CategoryNetworkEndpoint},
+			Severity:    types.SeverityHigh,
+			Text:        endpoint,
+			Pattern:     "pro",
+		}},
+	}
+	p.triageFindings()
+
+	m := p.result.Files["assets/services.json"].Matches[0]
+	if m.Severity != types.SeverityHigh {
+		t.Fatalf("production endpoint severity = %s, want high", m.Severity)
+	}
+	if strings.Contains(m.ReasonForSeverity, "BENIGN SUBSCRIPTION REFERENCE") {
+		t.Fatalf("production endpoint was incorrectly treated as a Pro-tier reference: %q", m.ReasonForSeverity)
+	}
+}
+
+func TestTriageFindings_PremiumPathIsNotDowngradedAsSubscription(t *testing.T) {
+	p := makePipelineForTriage()
+	p.result.Files["assets/services.json"] = &types.FileAnalysis{
+		Path: "assets/services.json",
+		Type: types.FileTypeJSON,
+		Matches: []types.Match{{
+			Categorized: types.Categorized{Category: types.CategoryNetworkEndpoint},
+			Severity:    types.SeverityHigh,
+			Text:        "https://api.example.test/v1/premium/sms",
+			Pattern:     "premium",
+		}},
+	}
+	p.triageFindings()
+
+	m := p.result.Files["assets/services.json"].Matches[0]
+	if m.Severity != types.SeverityHigh || strings.Contains(m.ReasonForSeverity, "BENIGN SUBSCRIPTION REFERENCE") {
+		t.Fatalf("network endpoint was incorrectly treated as benign subscription text: %+v", m)
+	}
+}
+
+func TestTriageFindings_TrialIdentifierIsNotSubscriptionReference(t *testing.T) {
+	p := makePipelineForTriage()
+	p.result.Files["smali/app/Flags.smali"] = &types.FileAnalysis{
+		Path: "smali/app/Flags.smali",
+		Type: types.FileTypeSmali,
+		Matches: []types.Match{{
+			Severity: types.SeverityHigh,
+			Text:     "trialMode",
+		}},
+	}
+	p.triageFindings()
+
+	m := p.result.Files["smali/app/Flags.smali"].Matches[0]
+	if strings.Contains(m.ReasonForSeverity, "BENIGN SUBSCRIPTION REFERENCE") {
+		t.Fatalf("trial identifier was incorrectly treated as a subscription reference: %+v", m)
+	}
+}
+
+func TestTriageFindings_StandaloneProRemainsSubscriptionVocabulary(t *testing.T) {
+	p := makePipelineForTriage()
+	p.result.Files["res/values/strings.xml"] = &types.FileAnalysis{
+		Path: "res/values/strings.xml",
+		Type: types.FileTypeXML,
+		Matches: []types.Match{{
+			Severity: types.SeverityHigh,
+			Text:     "pro",
+		}},
+	}
+	p.triageFindings()
+
+	m := p.result.Files["res/values/strings.xml"].Matches[0]
+	if !strings.Contains(m.ReasonForSeverity, "BENIGN SUBSCRIPTION REFERENCE") {
+		t.Fatalf("standalone Pro reference was not triaged: %+v", m)
 	}
 }
 

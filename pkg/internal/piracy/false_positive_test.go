@@ -99,3 +99,19 @@ func TestConfiguredWordIndicatorsRejectSubstrings(t *testing.T) {
 		}
 	}
 }
+
+func TestBouncyCastleKeyGeneratorIsNotPiracyIndicator(t *testing.T) {
+	d, err := NewDetectorFromFile(findPiracyConfigPathForTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.Analyze(context.Background(), "smali/org/bouncycastle/pqc/legacy/crypto/rainbow/RainbowKeyPairGenerator.smali", []byte("keygen KeyPairGenerator"), types.FileTypeSmali)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		if f.Type == "crack" || f.Source == "crack_indicator" {
+			t.Fatalf("BouncyCastle crypto implementation must not be classified as piracy: %+v", f)
+		}
+	}
+}

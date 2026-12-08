@@ -3,6 +3,7 @@ package pipeline
 import (
 	"strings"
 
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -14,6 +15,8 @@ func (p *Pipeline) triageFindings() {
 	if p.result == nil {
 		return
 	}
+	targetSDK, targetKnown := pendingIntentTargetSDK(p.result)
+	privateProviders := explicitlyPrivateProviders(p.result)
 
 	for _, fa := range p.result.Files {
 		if fa == nil {
@@ -139,37 +142,15 @@ func (p *Pipeline) triageFindings() {
 				isCritical = false
 			}
 
-			// 6. SSL pinning / TrustManager
-			isSSLPinning := strings.Contains(textLower, "trustmanager") ||
-				strings.Contains(textLower, "sslsocketfactory") ||
-				strings.Contains(contextLower, "trustmanager") ||
-				strings.Contains(contextLower, "sslsocketfactory") ||
-				strings.Contains(patternLower, "trustmanager")
-
-			if isSSLPinning {
-				tlsEvidence := textLower + " " + contextLower + " " + patternLower + " " + strings.ToLower(m.ReasonForSeverity)
-				hasVulnerabilities := strings.Contains(tlsEvidence, "trustall") ||
-					strings.Contains(tlsEvidence, "allowall") ||
-					strings.Contains(tlsEvidence, "allow_all") ||
-					strings.Contains(tlsEvidence, "accept all") ||
-					strings.Contains(tlsEvidence, "no certificate validation") ||
-					strings.Contains(tlsEvidence, "validation is completely disabled") ||
-					strings.Contains(tlsEvidence, "unconditionally") ||
-					strings.Contains(tlsEvidence, "empty checkservertrusted")
-
-				if hasVulnerabilities {
-					severity = types.SeverityHigh
-					isCritical = true
-					reasonForSeverity = "VULNERABLE TRUSTMANAGER: SSL validation is completely disabled or bypassed."
-					evidenceType = "callgraph"
-					confidence = "high"
-				} else {
-					severity = types.SeverityLow
-					isCritical = false
-					reasonForSeverity = "BENIGN SECURITY HARDENING: SSL pinning or custom TrustManager used for validation."
-					evidenceType = "callgraph"
-					confidence = "high"
-				}
+			// TLS behavior is classified by the semantic detector. Generic references
+			// only establish that TLS-related names are present.
+			if m.Category == types.CategoryNetwork && evidenceType == "string_match" &&
+				(patternLower == "trustmanager" || patternLower == "sslsocketfactory" ||
+					strings.Contains(patternLower, "trust manager reference")) {
+				severity = types.SeverityInfo
+				isCritical = false
+				m.Score = 0
+				reasonForSeverity = "TLS API reference. Certificate validation and pinning are unverified."
 			}
 
 			// 7. PackageInfo signatures
@@ -216,12 +197,14 @@ func (p *Pipeline) triageFindings() {
 			}
 
 			// 10. Subscription / trial bypass
-			isSubTrial := strings.Contains(textLower, "trial") ||
-				strings.Contains(textLower, "subscription") ||
-				strings.Contains(textLower, "premium") ||
-				strings.Contains(textLower, "pro")
+			isSubscriptionReference := m.Category != types.CategoryNetworkEndpoint &&
+				!strings.Contains(textLower, "://") &&
+				(containsTriageWholeWord(textLower, "trial") ||
+					containsTriageWholeWord(textLower, "subscription") ||
+					containsTriageWholeWord(textLower, "premium") ||
+					containsTriageWholeWord(textLower, "pro"))
 
-			if isSubTrial {
+			if isSubscriptionReference {
 				hasBypassLogic := strings.Contains(textLower, "bypass") ||
 					strings.Contains(textLower, "unlock") ||
 					strings.Contains(textLower, "entitlement") ||
@@ -261,7 +244,7 @@ func (p *Pipeline) triageFindings() {
 				strings.Contains(patternLower, "okhttpclient") ||
 				strings.Contains(patternLower, "httpurlconnection")
 
-			if isGenericClient {
+			if isGenericClient && m.Category == types.CategoryNetworkCall {
 				hasSuspiciousData := strings.Contains(textLower, "http://") ||
 					strings.Contains(textLower, "cleartext") ||
 					strings.Contains(contextLower, "http://")
@@ -273,7 +256,8 @@ func (p *Pipeline) triageFindings() {
 					confidence = "medium"
 				} else {
 					severity = types.SeverityLow
-					reasonForSeverity = "BENIGN NETWORK STACK: Legitimate generic HTTP client constructor/field."
+					reasonForSeverity = "NETWORK API REFERENCE: An HTTP client API is referenced; the API name alone does not establish the destination, transferred data or whether the request is benign."
+					requiredNextEvidence = "Trace the destination and request body, and check source-to-network data-flow evidence separately."
 					evidenceType = "API_call"
 					confidence = "high"
 				}
@@ -342,6 +326,22 @@ func (p *Pipeline) triageFindings() {
 				m.Metadata["mod_contact"] = "true"
 			}
 
+			// Loader presence and unresolved operands are inventory. Preserve a
+			// separately established external-path vulnerability, while keeping
+			// legacy raw type references on the same scale as AST observations.
+			if m.Category == types.CategoryDynamicLoad && m.Metadata["finding_kind"] != "vulnerability" {
+				severity, isCritical = types.SeverityInfo, false
+				reasonForSeverity = "Runtime loader reference retained as inventory; an untrusted image, unsafe search path or malicious execution has not been established."
+				requiredNextEvidence = "Trace the loaded image's source, integrity checks and executed code."
+				if m.Metadata == nil {
+					m.Metadata = make(map[string]string)
+				}
+				m.Metadata["finding_kind"] = "inventory"
+				if m.Metadata["title"] == "" {
+					m.Metadata["title"] = "Runtime code loading API observation"
+				}
+			}
+
 			// 15. Scoring model limits for CRITICAL
 			if severity == types.SeverityCritical {
 				// Only give CRITICAL if we have proven high-risk behavior
@@ -395,6 +395,16 @@ func (p *Pipeline) triageFindings() {
 				m.Metadata["required_next_evidence"] = requiredNextEvidence
 			}
 
+			annotatePendingIntentTarget(&m, targetSDK, targetKnown)
+			if m.EvidenceType == "smali_provider_entrypoint" && privateProviders[serviceClassDescriptor(m.ClassName)] {
+				m.Severity, m.Score, m.IsCritical = types.SeverityInfo, 0, false
+				m.Context = "Provider file access requires review of path validation and any granted URI access. The manifest declares exported=false."
+				m.Pattern = "provider file access review"
+				m.Explanation = &finding.Explanation{Status: "needs_context", Summary: m.Context,
+					NextChecks: []string{"Check whether the application issues URI grants and how the provider maps a granted URI to a file."}}
+				m.Metadata["rule_id"] = "android.provider.private_path_review"
+				m.Metadata["finding_kind"] = "inventory"
+			}
 			filteredMatches = append(filteredMatches, m)
 		}
 
@@ -426,6 +436,28 @@ func isJavaModDescriptorPath(p string) bool {
 	switch base {
 	case "fabric.mod.json", "quilt.mod.json", "mcmod.info":
 		return true
+	}
+	return false
+}
+
+// containsTriageWholeWord matches short tier terms such as "pro" without
+// treating unrelated prefixes like "prod", "process" or "profile" as a
+// subscription reference.
+func containsTriageWholeWord(text, word string) bool {
+	if text == "" || word == "" || len(word) > len(text) {
+		return false
+	}
+	data, needle := []byte(text), []byte(word)
+	for offset := 0; offset <= len(data)-len(needle); {
+		rel := strings.Index(text[offset:], word)
+		if rel < 0 {
+			return false
+		}
+		start := offset + rel
+		if isWholeWord(data, start, len(needle)) {
+			return true
+		}
+		offset = start + len(needle)
 	}
 	return false
 }

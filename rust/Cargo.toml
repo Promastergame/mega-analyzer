@@ -52,6 +52,7 @@ members = [
     "crates/omnisec-log",
     "crates/omnisec-graph",
     "crates/omnisec-crypto",
+    "crates/omnisec-script",
 ]
 
 [workspace.package]
@@ -70,41 +71,20 @@ omnisec-loader-pe = { path = "crates/omnisec-loader-pe", version = "0.1.0" }
 omnisec-loader-elf = { path = "crates/omnisec-loader-elf", version = "0.1.0" }
 omnisec-ir = { path = "crates/omnisec-ir", version = "0.1.0" }
 omnisec-disasm = { path = "crates/omnisec-disasm", version = "0.1.0" }
-omnisec-disasm-arm64 = { path = "crates/omnisec-disasm-arm64", version = "0.1.0" }
 omnisec-arm64-decode = { path = "crates/omnisec-arm64-decode", version = "0.1.0" }
 omnisec-cfg = { path = "crates/omnisec-cfg", version = "0.1.0" }
-omnisec-ssa = { path = "crates/omnisec-ssa", version = "0.1.0" }
 omnisec-dataflow = { path = "crates/omnisec-dataflow", version = "0.1.0" }
 omnisec-pdg = { path = "crates/omnisec-pdg", version = "0.1.0" }
 omnisec-hdc = { path = "crates/omnisec-hdc", version = "0.1.0" }
 omnisec-smt = { path = "crates/omnisec-smt", version = "0.1.0" }
 omnisec-ipdg = { path = "crates/omnisec-ipdg", version = "0.1.0" }
-omnisec-callgraph = { path = "crates/omnisec-callgraph", version = "0.1.0" }
-omnisec-metrics = { path = "crates/omnisec-metrics", version = "0.1.0" }
 omnisec-deobfuscator = { path = "crates/omnisec-deobfuscator", version = "0.1.0" }
-omnisec-lifter-dalvik = { path = "crates/omnisec-lifter-dalvik", version = "0.1.0" }
-omnisec-loader-dex = { path = "crates/omnisec-loader-dex", version = "0.1.0" }
 omnisec-analysis-symbolic = { path = "crates/omnisec-analysis-symbolic", version = "0.1.0" }
-omnisec-analysis-virt = { path = "crates/omnisec-analysis-virt", version = "0.1.0" }
 omnisec-scan-native = { path = "crates/omnisec-scan-native", version = "0.1.0" }
-omnisec-forge = { path = "crates/omnisec-forge", version = "0.1.0" }
-omnisec-ml-gnn = { path = "crates/omnisec-ml-gnn", version = "0.1.0" }
-omnisec-ml-inference = { path = "crates/omnisec-ml-inference", version = "0.1.0" }
 omnisec-emu-x86 = { path = "crates/omnisec-emu-x86", version = "0.1.0" }
 omnisec-emu-arm64 = { path = "crates/omnisec-emu-arm64", version = "0.1.0" }
 omnisec-debugger = { path = "crates/omnisec-debugger", version = "0.1.0" }
 omnisec-loader-macho = { path = "crates/omnisec-loader-macho", version = "0.1.0" }
-omnisec-ebpf = { path = "crates/omnisec-ebpf", version = "0.1.0" }
-omnisec-z3-worker = { path = "crates/omnisec-z3-worker", version = "0.1.0" }
-omnisec-micro-emu = { path = "crates/omnisec-micro-emu", version = "0.1.0" }
-omnisec-intel-pt = { path = "crates/omnisec-intel-pt", version = "0.1.0" }
-omnisec-ml-graph = { path = "crates/omnisec-ml-graph", version = "0.1.0" }
-omnisec-json = { path = "crates/omnisec-json", version = "0.1.0" }
-omnisec-json-derive = { path = "crates/omnisec-json-derive", version = "0.1.0" }
-omnisec-collections = { path = "crates/omnisec-collections", version = "0.1.0" }
-omnisec-log = { path = "crates/omnisec-log", version = "0.1.0" }
-omnisec-graph = { path = "crates/omnisec-graph", version = "0.1.0" }
-omnisec-crypto = { path = "crates/omnisec-crypto", version = "0.1.0" }
 
 # Binary parsing: ELF/PE are parsed by the in-house `elfparse`/`peparse`
 # modules; DWARF was dropped (debugger resolves via loader symtabs).

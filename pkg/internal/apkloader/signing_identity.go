@@ -14,7 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	pkcs12 "software.sslmate.com/src/go-pkcs12"
+	"mega-analyzer/pkg/internal/pkcs12"
 )
 
 // SigningIdentity is an encrypted, reusable user identity. It is deliberately
@@ -67,7 +67,7 @@ func GenerateSigningIdentity(name, password string, bits int) (SigningIdentity, 
 	if err != nil {
 		return SigningIdentity{}, fmt.Errorf("could not read the generated signing certificate")
 	}
-	archive, err := pkcs12.Modern.Encode(key, cert, nil, password)
+	archive, err := pkcs12.Encode(key, cert, password)
 	if err != nil {
 		return SigningIdentity{}, fmt.Errorf("could not encrypt the signing identity; check the password characters")
 	}

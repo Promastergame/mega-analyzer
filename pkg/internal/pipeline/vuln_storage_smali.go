@@ -76,10 +76,22 @@ func detectInsecureStorageInMethod(m *types.SmaliMethod, class *types.SmaliClass
 
 	for bodyIdx, raw := range m.Body {
 		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
-		if line == "" || strings.HasPrefix(line, ".") || strings.HasPrefix(line, ":") {
+		if line == "" || strings.HasPrefix(line, ".") {
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			// Register constants from the preceding linear block may come from
+			// a branch that does not reach this label (or may be overwritten on
+			// a different predecessor). Without CFG merging, forget them at
+			// joins instead of treating one branch's value as definite.
+			clear(ints)
 			continue
 		}
 		lineNumber := m.LineStart + bodyIdx
+		if strings.HasPrefix(line, "if-") || strings.HasPrefix(line, "goto") ||
+			strings.HasPrefix(line, "packed-switch") || strings.HasPrefix(line, "sparse-switch") {
+			clear(ints)
+		}
 
 		// move-result consumes the pending invoke result.
 		if fields := strings.Fields(strings.ReplaceAll(line, ",", "")); len(fields) >= 2 && strings.HasPrefix(fields[0], "move-result") {

@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"mega-analyzer/pkg/internal/evidencegraph"
@@ -12,6 +14,9 @@ import (
 func (a *App) runEvidenceExplain() error {
 	data, err := os.ReadFile(a.opts.ExplainResult)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("read analysis result: %w (analysis.json is written only with -json-export=compact|app|full)", err)
+		}
 		return fmt.Errorf("read analysis result: %w", err)
 	}
 	var result types.AnalysisResult

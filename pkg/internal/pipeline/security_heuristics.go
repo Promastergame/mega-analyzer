@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"mega-analyzer/pkg/internal/secrets"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -138,7 +139,6 @@ var rootBypassRules = []heuristicRule{
 }
 
 var networkRules = []heuristicRule{
-	{[]byte("/dev/tcp/"), types.CategoryMalware, types.SeverityCritical, ConfidenceHigh, "bash /dev/tcp redirect"},
 	{[]byte("reverse_tcp"), types.CategoryMalware, types.SeverityCritical, ConfidenceHigh, "reverse TCP indicator"},
 	{[]byte("meterpreter"), types.CategoryMalware, types.SeverityCritical, ConfidenceDefinitive, "Meterpreter reference"},
 	{[]byte("metasploit"), types.CategoryMalware, types.SeverityCritical, ConfidenceDefinitive, "Metasploit reference"},
@@ -720,6 +720,19 @@ func ScanContent(
 					break
 				}
 				abs := int64(offset + idx)
+				if bytes.HasPrefix(rule.pattern, []byte("-----BEGIN ")) {
+					material := false
+					for _, block := range secrets.PrivateKeyBlocks(string(data), 100) {
+						if int(abs) == block[0] {
+							material = true
+							break
+						}
+					}
+					if !material {
+						offset = int(abs) + 1
+						continue
+					}
+				}
 				conf := adjustConfidence(rule.confidence, isBinary)
 				f := newBinaryFinding(
 					rule.category, file, abs,

@@ -482,6 +482,14 @@ func TestVulnNetworkDetector_KnownHTTPReferences(t *testing.T) {
 			wantMatch:    true,
 		},
 		{
+			name:         "reject dictionary fragment with invalid TLD",
+			path:         "smali/org/brotli/dec/Dictionary$DataHolder2.smali",
+			content:      `const-string v0, "http://www.hortcut"`,
+			fileType:     types.FileTypeSmali,
+			wantCategory: types.CategoryCleartextTraffic,
+			wantMatch:    false,
+		},
+		{
 			// Store deep link handed to ACTION_VIEW next to the real
 			// `market://details?id=` constant: not a transport channel.
 			name:         "reject Play Store deep link",
@@ -525,6 +533,15 @@ func TestVulnNetworkDetector_MethodLocalTLSSemantics(t *testing.T) {
 			fileType: types.FileTypeSmali, wantCategory: types.CategoryInsecureTLS, wantMatch: true,
 		},
 		{
+			name: "native TLS implementation requires native evidence",
+			path: "smali/com/example/Trust.smali",
+			content: `.class public Lcom/example/Trust;
+.implements Ljavax/net/ssl/X509TrustManager;
+.method public native checkServerTrusted([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V
+.end method`,
+			fileType: types.FileTypeSmali, wantCategory: types.CategoryNetwork, wantMatch: true,
+		},
+		{
 			name: "validating checkServerTrusted is not vulnerable",
 			path: "smali/com/app/TrustPinned.smali",
 			content: `.class public Lcom/app/TrustPinned;
@@ -563,6 +580,35 @@ func TestVulnNetworkDetector_MethodLocalTLSSemantics(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { runDetectorTest(t, d.Detect, tc) })
+	}
+}
+
+func TestVulnNetworkDetector_OkHTTPDisabledVerifierLibraryIsInventory(t *testing.T) {
+	content := `.class public Lokhttp3/internal/platform/ConscryptPlatform$DisabledHostnameVerifier;
+.implements Ljavax/net/ssl/HostnameVerifier;
+.method public verify(Ljava/lang/String;Ljavax/net/ssl/SSLSession;)Z
+  .locals 1
+  const/4 v0, 0x1
+  return v0
+.end method`
+	ctx, file := qualityContext("smali/okhttp3/internal/platform/ConscryptPlatform$DisabledHostnameVerifier.smali", content, types.FileTypeSmali)
+	ctx.Class = parseCryptoFixture(t, content)
+	file.IsLibrary = true
+	NewVulnNetworkDetector().Detect(ctx, file)
+	if hasMatchCategory(file.Matches, types.CategoryInsecureTLS) {
+		t.Fatalf("unreferenced OkHttp helper became an insecure-TLS finding: %+v", file.Matches)
+	}
+	if len(file.Matches) != 1 || file.Matches[0].Category != types.CategoryNetwork ||
+		file.Matches[0].Severity != types.SeverityInfo || file.Matches[0].Metadata["finding_kind"] != "inventory" {
+		t.Fatalf("OkHttp helper inventory missing or over-scored: %+v", file.Matches)
+	}
+
+	// The same implementation in app code remains an actionable TLS finding.
+	ctx, file = qualityContext("smali/com/app/DisabledHostnameVerifier.smali", content, types.FileTypeSmali)
+	ctx.Class = parseCryptoFixture(t, content)
+	NewVulnNetworkDetector().Detect(ctx, file)
+	if !hasMatchCategory(file.Matches, types.CategoryInsecureTLS) {
+		t.Fatalf("app-owned verifier was suppressed with the library helper: %+v", file.Matches)
 	}
 }
 

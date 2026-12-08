@@ -10,14 +10,22 @@ import (
 const maxSliceDepth = 48
 
 type sliceHit struct {
-	valueType string // current value upper bound, NOT the type of its taint origin
-	source    string
-	labels    Label
-	steps     []Step
-	param     int
-	field     bool
-	sanitized Sanitizer
-	array     *arrayQuery // symbolic projection of an array parameter
+	valueType  string // current value upper bound, NOT the type of its taint origin
+	source     string
+	labels     Label
+	steps      []Step
+	param      int
+	paramOwner string
+	field      bool
+	sanitized  Sanitizer
+	array      *arrayQuery // symbolic projection of an array parameter
+}
+
+type registerTraceQuery struct {
+	signature     string
+	before        int
+	register      string
+	returnContext string
 }
 
 type sliceState struct {
@@ -32,9 +40,14 @@ type sliceState struct {
 	descendantCache                                                               map[string][]string
 	calleeCache                                                                   map[string][]string
 	returnScopes                                                                  map[string]int
+	returnContext                                                                 string
+	traceCache                                                                    map[registerTraceQuery][]sliceHit
+	traceCacheSteps                                                               int
+	cycleCuts                                                                     int
 	arrayRefs                                                                     map[arrayRefPoint]arrayRefSet
 	steps, maxSteps, maxDepth                                                     int
 	truncated                                                                     bool
+	globalTruncated                                                               bool
 	sinkSteps, maxSinkSteps                                                       int
 	sinkTruncated                                                                 bool
 	cfgs                                                                          map[string]*methodCFG
@@ -43,6 +56,7 @@ type sliceState struct {
 	// effective export. nil/empty = unknown (legacy behavior); a known
 	// non-exported component is labeled as app-internal, not an IPC surface.
 	exportedComponents map[string]struct{}
+	manifestComponents map[string]struct{}
 }
 
 type callReference struct {
@@ -63,15 +77,15 @@ func analyzeBackward(ctx context.Context, active map[string]methodData, classes 
 	result.Stats.MethodsDiscovered = len(active)
 	result.Stats.MethodsAnalyzed = len(active)
 	result.Stats.Iterations = 1
-	state := &sliceState{methods: active, classes: classes, ctx: ctx, maxSteps: config.MaxSliceSteps, maxDepth: config.MaxSliceDepth, maxSinkSteps: config.MaxSliceStepsPerSink, exportedComponents: config.ExportedComponents}
+	state := &sliceState{methods: active, classes: classes, ctx: ctx, maxSteps: config.MaxSliceSteps, maxDepth: config.MaxSliceDepth, maxSinkSteps: config.MaxSliceStepsPerSink, exportedComponents: config.ExportedComponents, manifestComponents: config.ManifestComponents}
 	if state.maxDepth <= 0 {
 		state.maxDepth = maxSliceDepth
 	}
 	defer func() {
 		result.Stats.SliceSteps = state.steps
-		result.Stats.SliceLimitReached = state.truncated
+		result.Stats.SliceLimitReached = state.globalTruncated || result.Stats.SlicesTruncated > 0
 		result.Stats.Cancelled = ctx.Err() != nil
-		result.Stats.LimitReached = result.Stats.LimitReached || state.truncated || result.Stats.Cancelled
+		result.Stats.LimitReached = result.Stats.LimitReached || result.Stats.SliceLimitReached || result.Stats.Cancelled
 		result.Stats.Findings = len(result.Findings)
 		result.Stats.InformationalFlows = len(result.Observations)
 		result.Stats.CFGMethods = len(state.cfgs)
@@ -84,6 +98,7 @@ func analyzeBackward(ctx context.Context, active map[string]methodData, classes 
 	}()
 	state.buildAuditIndexes(signatures)
 	seen := make(map[string]struct{})
+	selectors := make(map[string][]Step)
 
 	// Two-pass scheduling. Pass 1 collects every sink call site in file order;
 	// pass 2 traces them by sensitivity rank. The old single pass walked files
@@ -94,6 +109,9 @@ func analyzeBackward(ctx context.Context, active map[string]methodData, classes 
 	// sensitive work, not whatever happened to sort last by file name.
 	work := collectSinkWork(ctx, signatures, active)
 	sort.SliceStable(work, func(i, j int) bool {
+		if a, b := classPriority(active[work[i].signature].Class, config), classPriority(active[work[j].signature].Class, config); a != b {
+			return a < b
+		}
 		if work[i].rank != work[j].rank {
 			return work[i].rank < work[j].rank
 		}
@@ -105,7 +123,24 @@ func analyzeBackward(ctx context.Context, active map[string]methodData, classes 
 		}
 		return work[i].sink.param < work[j].sink.param
 	})
+	// Give every sink its fair first attempt before spending the remaining
+	// whole-run budget on larger slices. A retry has the configured hard
+	// per-sink ceiling; explicit smaller ceilings remain strict. The global
+	// budget is shared by BOTH attempts and is never reset.
+	type sliceAttempt struct {
+		item     sinkWork
+		budget   int
+		retry    bool
+		previous []sliceHit
+	}
+	firstBudget := min(config.MaxSliceStepsPerSink, 4096)
+	attempts := make([]sliceAttempt, 0, len(work))
 	for _, item := range work {
+		attempts = append(attempts, sliceAttempt{item: item, budget: firstBudget})
+	}
+	for at := 0; at < len(attempts); at++ {
+		attempt := attempts[at]
+		item := attempt.item
 		if state.stopped() {
 			result.Stats.LimitReached = true
 			break
@@ -120,12 +155,32 @@ func analyzeBackward(ctx context.Context, active map[string]methodData, classes 
 		if register == "" {
 			continue
 		}
+		if !state.cfg(signature).incomplete && constantStringSink(sink) && localConstantSQL(method, index-1, register) {
+			continue
+		}
+		if !state.cfg(signature).incomplete && sink.category == "intent_redirection" && localFixedExplicitIntent(method, index-1, register, config.AppPackage, classes) {
+			continue
+		}
 		state.visited = make(map[string]struct{})
+		state.traceCache = make(map[registerTraceQuery][]sliceHit)
+		state.traceCacheSteps = 0
 		state.sinkSteps, state.sinkTruncated = 0, false
-		result.Stats.SinksVisited++
+		state.maxSinkSteps = attempt.budget
+		if !attempt.retry {
+			result.Stats.SinksVisited++
+		}
 		hits := state.traceCallArgument(signature, index-1, call, sink.param, 0)
-		if state.sinkTruncated {
+		if attempt.retry {
+			result.Stats.Flows -= len(attempt.previous)
+			hits = uniqueSliceHits(append(attempt.previous, hits...))
+			if !state.sinkTruncated {
+				result.Stats.SlicesTruncated--
+			}
+		} else if state.sinkTruncated {
 			result.Stats.SlicesTruncated++
+			if attempt.budget < config.MaxSliceStepsPerSink && !state.globalTruncated {
+				attempts = append(attempts, sliceAttempt{item: item, budget: config.MaxSliceStepsPerSink, retry: true, previous: cloneSliceHits(hits)})
+			}
 		}
 		result.Stats.Flows += len(hits)
 		for _, hit := range hits {
@@ -141,6 +196,17 @@ func analyzeBackward(ctx context.Context, active map[string]methodData, classes 
 			seen[key] = struct{}{}
 			path := append([]Step(nil), hit.steps...)
 			path = append(path, Step{Method: signature, Type: "sink", Line: line})
+			if strings.HasPrefix(sink.category, "malware_") {
+				if state.sinkTruncated || state.globalTruncated {
+					path = append(path, Step{Method: signature, Type: "slice_truncated", Line: line})
+				}
+				for _, step := range path {
+					if cfg := state.cfgs[step.Method]; cfg != nil && cfg.incomplete {
+						path = append(path, Step{Method: step.Method, Type: "cfg_incomplete", Line: step.Line})
+						break
+					}
+				}
+			}
 			for i := range path {
 				if owner, ok := active[path[i].Method]; ok {
 					path[i].File = owner.Path
@@ -153,11 +219,25 @@ func analyzeBackward(ctx context.Context, active map[string]methodData, classes 
 				category = "untrusted_log_input"
 				severity = "low"
 			}
+			// Direct UI input does not cross an IPC trust boundary. Retain the
+			// concrete launch path for review without calling it a hijack.
+			localTextLaunch := false
+			if sink.category == "intent_redirection" && labels&(LabelIntent|LabelNetwork) == 0 && IsLocalTextInputSource(hit.source) {
+				selectorSteps := componentSelectorSteps(path, active, selectors)
+				path = append(path, selectorSteps...)
+				localTextLaunch = len(selectorSteps) == 0
+				if localTextLaunch {
+					informational, severity = true, "info"
+				}
+			}
 			finding := Finding{
 				Source: hit.source, Sink: call.signature, Category: category,
 				ExploitChain: exploitChainName(category, labels),
 				Label:        labels, Severity: severity, Confidence: confidence,
 				Location: Location{File: method.Path, Line: line, Method: signature}, Path: path,
+			}
+			if localTextLaunch {
+				finding.ExploitChain = "user_input_to_component_launch"
 			}
 			if informational {
 				if len(result.Observations) < config.MaxFindings {
@@ -248,7 +328,7 @@ func collectSinkWork(ctx context.Context, signatures []string, active map[string
 	return work
 }
 
-func (s *sliceState) traceRegister(signature string, before int, register string, depth int) []sliceHit {
+func (s *sliceState) traceRegister(signature string, before int, register string, depth int) (result []sliceHit) {
 	if register == "" {
 		return nil
 	}
@@ -267,9 +347,35 @@ func (s *sliceState) traceRegister(signature string, before int, register string
 	s.steps++
 	s.sinkSteps++
 	visitKey := signature + "\x00" + strconv.Itoa(before) + "\x00" + register
+	query := registerTraceQuery{signature: signature, before: before, register: register, returnContext: s.returnContext}
 	if _, ok := s.visited[visitKey]; ok {
+		s.cycleCuts++
 		return nil
 	}
+	if cached, ok := s.traceCache[query]; ok {
+		return cloneSliceHits(cached)
+	}
+	cycleCuts := s.cycleCuts
+	defer func() {
+		// A cycle cut or a resource limit is a partial answer, never a reusable
+		// proof of absence. Keep complete results only within this sink and
+		// distinguish symbolic callee-return scopes from ordinary caller traces.
+		if s.sinkTruncated || s.cycleCuts != cycleCuts || len(s.traceCache) >= 4096 || len(result) > 128 {
+			return
+		}
+		cost := len(result)
+		for _, hit := range result {
+			cost += len(hit.steps)
+		}
+		if s.traceCacheSteps+cost > 65536 {
+			return
+		}
+		if s.traceCache == nil {
+			s.traceCache = make(map[registerTraceQuery][]sliceHit)
+		}
+		s.traceCache[query] = cloneSliceHits(result)
+		s.traceCacheSteps += cost
+	}()
 	s.visited[visitKey] = struct{}{}
 	defer delete(s.visited, visitKey)
 
@@ -308,7 +414,7 @@ func (s *sliceState) traceDefinition(signature string, method methodData, index 
 		var hits []sliceHit
 		// Constructors establish state; append preserves the prior receiver too.
 		start := 1
-		if strings.Contains(call.signature, ";->append(") {
+		if !strings.Contains(call.signature, ";-><init>(") {
 			start = 0
 		}
 		for _, arg := range call.registers[start:] {
@@ -359,6 +465,10 @@ func (s *sliceState) traceDefinition(signature string, method methodData, index 
 				if labeled {
 					return addPropagationStep(hits, signature, method.LineStart+callIndex)
 				}
+				// With a known manifest, an Intent receiver on a private
+				// component is app-internal. Do not resurrect the old generic
+				// source fallback as an external IPC origin; exported callbacks
+				// and helpers reached from them carry labels through the trace.
 				return []sliceHit{{source: "[unverified container origin] " + call.signature,
 					labels: source.label, param: -1,
 					steps: []Step{{Method: signature, Type: "source", Line: method.LineStart + callIndex}}}}
@@ -381,6 +491,9 @@ func (s *sliceState) traceDefinition(signature string, method methodData, index 
 		if s.isNativeMethod(call.signature) {
 			hits := s.traceCallValues(signature, callIndex-1, call, depth+1)
 			return addBridgeStep(hits, signature, lineNumber)
+		}
+		if call.signature == "Ljava/lang/Object;->toString()Ljava/lang/String;" && len(call.registers) > 0 && s.finalStringRegister(signature, callIndex-1, call.registers[0], 0, map[registerTraceQuery]bool{}) {
+			return addPropagationStep(s.traceRegister(signature, callIndex-1, call.registers[0], depth+1), signature, lineNumber)
 		}
 		if callees := s.resolveCallees(call); len(callees) > 0 {
 			var hits []sliceHit
@@ -454,14 +567,14 @@ func (s *sliceState) traceDefinition(signature string, method methodData, index 
 
 func (s *sliceState) traceParameter(signature string, method methodData, register string, depth int) []sliceHit {
 	if param, ok := parameterForRegister(method, register); ok {
-		for _, seed := range entryPointTaints(method) {
+		for _, seed := range entryPointTaints(method, s.exportedComponents, s.manifestComponents) {
 			if seed.param == param {
 				return []sliceHit{{source: signature + " " + entryPointLabel(signature, s.exportedComponents), labels: seed.labels, param: -1,
 					steps: []Step{{Method: signature, Type: "source", Line: method.LineStart}}, field: true}}
 			}
 		}
 		if s.returnScopes[signature] > 0 {
-			return []sliceHit{{param: param}}
+			return []sliceHit{{param: param, paramOwner: signature}}
 		}
 		var hits []sliceHit
 		for _, ref := range s.callers[signature] {
@@ -482,7 +595,10 @@ func (s *sliceState) traceParameter(signature string, method methodData, registe
 		if len(hits) > 0 {
 			return hits
 		}
-		return []sliceHit{{param: param}}
+		// Symbolic parameters belong only to the return-summary scope above.
+		// Here all retained callers were traced: inventing an unbound parameter
+		// would let an enclosing callee bind another method's parameter index.
+		return nil
 	}
 
 	return nil
@@ -498,7 +614,9 @@ func (s *sliceState) traceReturns(method methodData, depth int) []sliceHit {
 	// A return is summarized symbolically, then bound at THIS call site. Do not
 	// import taint from every other caller of the same identity/helper method.
 	s.returnScopes[method.Signature]++
-	defer func() { s.returnScopes[method.Signature]-- }()
+	previousContext := s.returnContext
+	s.returnContext += "\x00" + method.Signature
+	defer func() { s.returnScopes[method.Signature]--; s.returnContext = previousContext }()
 	var hits []sliceHit
 	for index, raw := range method.Body {
 		fields := smaliFields(cleanSmali(raw))
@@ -516,6 +634,10 @@ func (s *sliceState) traceReturns(method methodData, depth int) []sliceHit {
 func (s *sliceState) bindCalleeParams(caller string, before int, call invokeCall, hits []sliceHit, depth int) []sliceHit {
 	var out []sliceHit
 	for _, hit := range hits {
+		if hit.param >= 0 && hit.paramOwner != "" && !s.parameterBelongsToCall(hit.paramOwner, call) {
+			out = append(out, hit)
+			continue
+		}
 		if hit.param < 0 {
 			out = append(out, addSliceStep([]sliceHit{hit}, Step{Method: caller, Type: "return", Line: s.methods[caller].LineStart + before + 1})...)
 			continue

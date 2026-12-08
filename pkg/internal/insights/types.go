@@ -20,6 +20,7 @@ type Evidence struct {
 type JNIReport struct {
 	GeneratedAt       time.Time       `json:"generated_at"`
 	Target            string          `json:"target"`
+	Status            string          `json:"status,omitempty"`
 	Score             int             `json:"score"`
 	LoadLibraries     []LibraryLoad   `json:"load_libraries,omitempty"`
 	NativeMethods     []NativeMethod  `json:"native_methods,omitempty"`
@@ -107,6 +108,8 @@ type PrivacyFlow struct {
 type GraphReport struct {
 	GeneratedAt time.Time   `json:"generated_at"`
 	Target      string      `json:"target"`
+	Status      string      `json:"status,omitempty"`
+	SkipReason  string      `json:"skip_reason,omitempty"`
 	Nodes       []GraphNode `json:"nodes"`
 	Edges       []GraphEdge `json:"edges"`
 	Summary     GraphStats  `json:"summary"`

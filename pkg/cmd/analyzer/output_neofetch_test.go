@@ -2,12 +2,35 @@ package main
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"mega-analyzer/pkg/internal/rating"
 	"mega-analyzer/pkg/internal/types"
 )
+
+func alignedSummaryResult() *types.AnalysisResult {
+	r := types.NewAnalysisResult("/tmp/aligned")
+	r.AppPackage = "example.aligned"
+	r.Stats.TotalMatches = 105
+	r.MatchesByCategory = map[types.Category]int{
+		types.CategoryAdShow:                      36,
+		types.CategoryNetwork:                     23,
+		types.CategorySecurity:                    18,
+		types.CategoryManifestInfo:                9,
+		types.CategoryCounter:                     5,
+		types.CategoryPermissionRule:              5,
+		types.CategoryDeviceIdentifierObservation: 4,
+		types.CategoryObfuscatedString:            4,
+		types.CategoryDynamicLoad:                 1,
+	}
+	r.RiskProfile = &rating.RiskProfile{
+		Scores: &rating.DomainScores{Vulnerabilities: 80, Malware: 92},
+	}
+	return r
+}
 
 func neofetchResult() *types.AnalysisResult {
 	r := types.NewAnalysisResult("/tmp/target")
@@ -99,6 +122,108 @@ func TestSystemCardModuleRowsAreAligned(t *testing.T) {
 		if visibleLen(r) != width {
 			t.Fatalf("module row %d width %d, want %d\n%q", i, visibleLen(r), width, r)
 		}
+	}
+}
+
+func TestSystemCardLongModuleNamesKeepColumns(t *testing.T) {
+	rows := NewOutputWithWriter(NoColorTheme(), false, &bytes.Buffer{}).systemCardModules(alignedSummaryResult())
+	want := []struct {
+		name, count, bar, share string
+	}{
+		{"Ads", " 36", "████████████████████", " 34%"},
+		{"Network", " 23", "████████████▊·······", " 21%"},
+		{"Security", " 18", "██████████··········", " 17%"},
+		{"Manifest", "  9", "█████···············", "  8%"},
+		{"Technical", "  5", "██▊·················", "  4%"},
+		{"Threat Rules", "  5", "██▊·················", "  4%"},
+		{"Device & App Inventory", "  4", "██▏·················", "  3%"},
+		{"Obfuscation", "  4", "██▏·················", "  3%"},
+		{"Runtime Code Loading", "  1", "▌···················", " <1%"},
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d: %v", len(rows), len(want), rows)
+	}
+	for i, expected := range want {
+		row := []rune(rows[i])
+		if len(row) != 55 {
+			t.Fatalf("row %d has %d columns, want 55: %q", i, len(row), rows[i])
+		}
+		if strings.TrimRight(string(row[:22]), " ") != expected.name ||
+			string(row[24:27]) != expected.count || string(row[29:49]) != expected.bar ||
+			string(row[51:]) != expected.share {
+			t.Errorf("row %d has incorrect text or shifted columns: %q", i, rows[i])
+		}
+		if string(row[22:24])+string(row[27:29])+string(row[49:51]) != "      " {
+			t.Errorf("row %d is missing the two spaces between columns: %q", i, rows[i])
+		}
+	}
+}
+
+func TestSystemCardSummaryColorsPreserveTextAndColumns(t *testing.T) {
+	r := alignedSummaryResult()
+	plain := NewOutputWithWriter(NoColorTheme(), false, &bytes.Buffer{}).systemCardSummary(r)
+	colored := NewOutputWithWriter(DarkTheme(), false, &bytes.Buffer{}).systemCardSummary(r)
+	if len(plain) != len(colored) {
+		t.Fatalf("color changed summary height: plain=%d colored=%d", len(plain), len(colored))
+	}
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	for i := range plain {
+		if got := ansi.ReplaceAllString(colored[i], ""); got != plain[i] {
+			t.Errorf("color changed row %d text:\nplain: %q\ncolor: %q", i, plain[i], got)
+		}
+		if visibleLen(colored[i]) != visibleLen(plain[i]) {
+			t.Errorf("color changed row %d width: plain=%d colored=%d", i, visibleLen(plain[i]), visibleLen(colored[i]))
+		}
+	}
+}
+
+func TestPrintResultsPlacesScoreGaugesAfterModules(t *testing.T) {
+	const footer = "Vulnerabilities  80/100 ████████░░   Malware  92/100 █████████░"
+	for _, mode := range []struct {
+		name string
+		tui  bool
+	}{{"tui", true}, {"legacy", false}} {
+		t.Run(mode.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			o := NewOutputWithWriter(NoColorTheme(), false, &buf)
+			o.SetTUI(mode.tui)
+			o.PrintResults(alignedSummaryResult(), time.Second)
+			out := buf.String()
+			if strings.Count(out, "Vulnerabilities") != 1 || strings.Count(out, "Malware") != 1 {
+				t.Fatalf("domain scores must appear once:\n%s", out)
+			}
+			lines := strings.Split(out, "\n")
+			for i, line := range lines {
+				if strings.TrimSpace(line) != footer {
+					continue
+				}
+				if i < 2 || !strings.Contains(lines[i-2], "Runtime Code Loading") {
+					t.Fatalf("score gauges did not follow the modules:\n%s", out)
+				}
+				separator := strings.TrimSpace(lines[i-1])
+				if separator == "" || strings.Trim(separator, "─") != "" {
+					t.Fatalf("missing separator before score gauges: %q", lines[i-1])
+				}
+				return
+			}
+			t.Fatalf("score gauges missing:\n%s", out)
+		})
+	}
+}
+
+func TestSystemCardFitsEightyColumnsWithScoreGauges(t *testing.T) {
+	t.Setenv("COLUMNS", "80")
+	if cols := termCols(); cols != 80 {
+		t.Skipf("a real terminal width of %d overrides COLUMNS", cols)
+	}
+	out := renderCard(t, NoColorTheme(), alignedSummaryResult())
+	for i, line := range strings.Split(out, "\n") {
+		if width := visibleLen(line); width > 80 {
+			t.Errorf("row %d overflows an 80-column terminal (%d columns): %q", i, width, line)
+		}
+	}
+	if strings.Contains(out, neofetchLogo[0]) {
+		t.Fatalf("the logo leaves too little room for the score footer:\n%s", out)
 	}
 }
 

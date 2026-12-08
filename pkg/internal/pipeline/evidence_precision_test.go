@@ -107,7 +107,7 @@ return-void
 			result := types.NewAnalysisResult(dir)
 			result.TargetDir = dir
 			global := buildRuleContext(result)
-			matches := evaluateOneFileScoped(engine, &types.FileAnalysis{Path: "Web.smali", SmaliClass: cls}, global.Permissions, global)
+			matches := evaluateOneFileScoped(engine, &types.FileAnalysis{Path: "Web.smali", IsAppCode: true, SmaliClass: cls}, global.Permissions, global)
 			got := false
 			for _, item := range matches {
 				if item.RuleID == "webview_legacy_bridge_surface" {
@@ -127,8 +127,14 @@ func TestManifestLabelsDoNotBecomePermissionDeclarations(t *testing.T) {
 	for _, w := range manifestPermissionSources(data, "AndroidManifest.xml") {
 		addRuleSource(ctx, "permission", w.Snippet, w)
 	}
-	if len(ctx.Permissions) != 2 || strings.Contains(strings.Join(ctx.Permissions, ","), "CAMERA") {
-		t.Fatalf("manifest label became a grant/declaration: %#v", ctx.Permissions)
+	// Only uses-permission elements enter the requested-permission pool:
+	// component android:permission guards (BIND_ACCESSIBILITY_SERVICE) and
+	// label text ("android.permission.CAMERA") are not grants.
+	if len(ctx.Permissions) != 1 || ctx.Permissions[0] != "android.permission.INTERNET" {
+		t.Fatalf("label or component guard became a grant/declaration: %#v", ctx.Permissions)
+	}
+	if !manifestDeclaresAccessibilityService(data, "AndroidManifest.xml") {
+		t.Fatal("BIND_ACCESSIBILITY_SERVICE component guard must feed the accessibility fact")
 	}
 }
 
@@ -172,6 +178,12 @@ func TestVPNSubscriptionVocabularyNeedsPaymentAPIs(t *testing.T) {
 			ctx, fa := qualityContext("Sub.smali", tc.content, types.FileTypeSmali)
 			fa.Matches = []types.Match{newMatch(types.CategorySubscription, ctx.Path, 1, "Google Play Subscription", "subscription", true)}
 			normalizeSubscriptionVocabulary(ctx, fa)
+			if tc.name == "telephony" {
+				if len(fa.Matches) != 0 {
+					t.Fatal("SIM API remained in subscription vocabulary")
+				}
+				return
+			}
 			if (fa.Matches[0].Category == types.CategorySubscription) != tc.paid {
 				t.Fatalf("paid subscription classification=%s", fa.Matches[0].Category)
 			}

@@ -93,16 +93,17 @@ func Build(result *types.AnalysisResult) *types.EvidenceGraph {
 			continue
 		}
 		gnnID := b.addNode(types.EvidenceNode{
-			Kind: "gnn", Label: finding.VulnClass, Description: "GNN vulnerability cross-check", Path: cleanPath(finding.FilePath), Method: finding.Method,
-			Score: float64(finding.Confidence), Attributes: map[string]string{"model_role": "cross_check"},
+			Kind: "gnn", Label: finding.VulnClass, Description: "Licensing/protection model prediction; diagnostic record, not a canonical finding or malware-safety verdict", Path: cleanPath(finding.FilePath), Method: finding.Method,
+			Score: float64(finding.Confidence), Attributes: map[string]string{"model_role": "diagnostic_prediction", "model_scope": "licensing_and_protection"},
 		})
+		b.addEdge(targetID, gnnID, "reports_diagnostic", "licensing/protection model prediction")
 		if finding.FilePath != "" {
 			fileID := b.fileNode(targetID, finding.FilePath)
 			b.addEdge(gnnID, fileID, "observed_in", "")
 			if finding.Method != "" {
 				methodID := b.addNode(types.EvidenceNode{Kind: "method", Label: finding.Method, Path: cleanPath(finding.FilePath), Method: finding.Method})
 				b.addEdge(fileID, methodID, "contains", "")
-				b.addEdge(gnnID, methodID, "supports", "model cross-check")
+				b.addEdge(gnnID, methodID, "model_prediction_for", "licensing/protection model; execution not established")
 			}
 		}
 	}

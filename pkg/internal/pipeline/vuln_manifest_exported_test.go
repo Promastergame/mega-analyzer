@@ -250,9 +250,8 @@ func TestManifest_UnityPlayerLauncherExempt(t *testing.T) {
 	}
 }
 
-// TestManifest_UnityLauncherNoExportedAttrTargetSdk31 — в шаблоне Unity при
-// targetSdk >= 31 exported должен быть объявлен явно; наличие атрибута не
-// должно влиять на exemption, если фильтр MAIN/LAUNCHER на месте.
+// Launcher purpose explains a valid export, but does not waive Android 12's
+// requirement to declare the attribute explicitly.
 func TestManifest_UnityLauncherNoExportedAttrTargetSdk31(t *testing.T) {
 	matches := exportedMatches(runManifestDetect(t, `
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.app">
@@ -266,7 +265,7 @@ func TestManifest_UnityLauncherNoExportedAttrTargetSdk31(t *testing.T) {
         </activity>
     </application>
 </manifest>`))
-	if len(matches) != 0 {
-		t.Errorf("Unity launcher without explicit exported must stay exempt, got %v", getMatchSummary(matches))
+	if len(matches) != 1 || matches[0].Severity != types.SeverityMedium || matches[0].Metadata["finding_kind"] != "hardening" {
+		t.Errorf("launcher missing exported at targetSdk 31 must retain installation compliance evidence, got %v", getMatchSummary(matches))
 	}
 }

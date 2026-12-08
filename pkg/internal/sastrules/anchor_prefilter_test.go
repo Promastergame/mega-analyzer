@@ -11,8 +11,8 @@ func TestAnchorPrefilterKeepsRequiredAndUnanchoredCandidates(t *testing.T) {
 	if len(anchored) != 1 || anchored[0].RuleID != "anchored" {
 		t.Fatalf("anchored candidates = %#v", anchored)
 	}
-	// Different OR branches cannot use one branch's prefix as a guaranteed
-	// anchor. The rule must stay unanchored and still match beta alone.
+	// Different OR branches need their own anchors. A beta-only match must
+	// remain eligible even when the alpha branch's prefix is absent.
 	orMatches := engine.scanFile("b.js", []byte("const x = beta42;"))
 	if len(orMatches) != 1 || orMatches[0].RuleID != "or" {
 		t.Fatalf("OR candidates = %#v", orMatches)

@@ -19,8 +19,8 @@
 //     site — `0x0` → safe (no finding), non-zero → finding, unresolved →
 //     medium-confidence finding.
 //   - WebView.addJavascriptInterface + JS enabled (+ remote content) combo:
-//     remote is proven by a const-string http(s):// URL or an unresolvable
-//     loadUrl/postUrl argument — never by a stray string literal.
+//     remote is proven only by a resolved const-string http(s):// URL passed
+//     to the loader. An unresolved argument is not evidence of remote content.
 
 package pipeline
 
@@ -64,12 +64,11 @@ var webViewBoolSetters = map[string]webViewBoolSetter{
 // without object identity invents exploit chains and produces critical false
 // positives, so cross-method escalation is deliberately not performed here.
 type webViewState struct {
-	ifaceLine    int    // first addJavascriptInterface call site
-	ifaceMethod  string // method containing it
-	jsEnabled    bool   // setJavaScriptEnabled(true) resolved
-	jsUnknown    bool   // setter invoked with unresolved boolean
-	remoteConst  bool   // const-string http(s):// URL passed to a loader
-	remoteUnkown bool   // loader invoked with unresolvable URL register
+	ifaceLine   int    // first addJavascriptInterface call site
+	ifaceMethod string // method containing it
+	jsEnabled   bool   // setJavaScriptEnabled(true) resolved
+	jsUnknown   bool   // setter invoked with unresolved boolean
+	remoteConst bool   // const-string http(s):// URL passed to a loader
 }
 
 func detectWebViewFromAST(ctx *FileDetectContext, analysis *types.FileAnalysis) {
@@ -110,9 +109,9 @@ func emitWebViewCombo(class *types.SmaliClass, analysis *types.FileAnalysis, sta
 	analysis.Matches = append(analysis.Matches, m)
 
 	// ── Escalate to remote-JS RCE when the bridge is exposed to remote content ──
-	if state.remoteConst || state.remoteUnkown {
+	if state.remoteConst {
 		confidence := "high"
-		if !(state.jsEnabled && state.remoteConst) {
+		if !state.jsEnabled {
 			confidence = "medium"
 		}
 		remote := newMatch(
@@ -122,7 +121,7 @@ func emitWebViewCombo(class *types.SmaliClass, analysis *types.FileAnalysis, sta
 			false,
 		)
 		remote.Severity = types.SeverityInfo
-		if state.jsEnabled && state.remoteConst {
+		if state.jsEnabled {
 			remote.Severity = types.SeverityMedium
 		}
 		remote.MethodName = state.ifaceMethod
@@ -245,6 +244,7 @@ func evalWebViewCallSite(
 			match.ClassName = class.Name
 			match.Confidence = "high"
 			match.EvidenceType = "smali_ast_dataflow"
+			match.Metadata["finding_kind"] = "vulnerability"
 			analysis.Matches = append(analysis.Matches, match)
 		default:
 			match := newMatch(setter.category, analysis.Path, lineNumber,
@@ -271,13 +271,12 @@ func evalWebViewCallSite(
 		if len(call.registers) < 2 {
 			return
 		}
-		if url, ok := strs[call.registers[1]]; ok {
-			if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
-				state.remoteConst = true
-			}
-			return // const file://, content://, data:, ... → local
+		if url, ok := strs[call.registers[1]]; ok &&
+			(strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")) {
+			state.remoteConst = true
 		}
-		// URL register not resolvable → possibly attacker/network supplied.
-		state.remoteUnkown = true
+		// A missing URL constant is unresolved, not proof that the page is
+		// remote. Keep the generic bridge observation above, without promoting
+		// it to the remote-content finding.
 	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"mega-analyzer/pkg/logger"
 	"os"
 	"path/filepath"
 	"testing"
@@ -273,9 +272,7 @@ func TestRebuildIntegration(t *testing.T) {
 	if err := app.initialize(); err != nil {
 		t.Fatalf("initialize() error = %v", err)
 	}
-	// On Windows the global logger keeps `analyzer.log` open which blocks
-	// `t.TempDir()` cleanup. Close it explicitly when the test exits.
-	t.Cleanup(logger.Close)
+	t.Cleanup(app.closeRunLogger)
 
 	// Run rebuild
 	if err := app.handleRebuild(); err != nil {

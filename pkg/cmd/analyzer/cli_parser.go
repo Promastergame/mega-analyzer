@@ -30,6 +30,19 @@ func NewCLIParser() *CLIParser {
 // applyEnvDefaults applies environment variables as defaults (CLI flags override these)
 func (p *CLIParser) applyEnvDefaults(opts *CLIOptions) {
 	opts.DecisionAIURL = strings.TrimSpace(os.Getenv("MEGA_DECISION_AI_URL"))
+	if v := os.Getenv("ANALYZER_DEBUG_PROFILE"); v != "" {
+		opts.DebugProfile = isTruthy(v)
+	}
+	if v := os.Getenv("ANALYZER_GC_PERCENT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			opts.GCPercent = n
+		}
+	}
+	if v := os.Getenv("ANALYZER_MEM_LIMIT_MB"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			opts.MemLimitMB = n
+		}
+	}
 	// Output directory
 	if v := os.Getenv(config.EnvOutputDir); v != "" {
 		opts.Output = v

@@ -10,6 +10,8 @@ import (
 	"os"
 	slashpath "path"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -52,9 +54,8 @@ const (
 	progressStatusInterval = 500 * time.Millisecond
 	progressStallThreshold = 2 * time.Second
 	defaultWorkerCount     = 8
-	// Bumped to 3: content-cache entries are now framed with a header and a
-	// SHA-256 payload checksum, so v2 files are unreadable by design.
-	contentCacheSchemaVersion uint32 = 3
+	// Version 10 also inventories non-ELF .so assets omitted by older scans.
+	contentCacheSchemaVersion uint32 = 10
 )
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -70,15 +71,20 @@ type Pipeline struct {
 
 	detectorsMu sync.RWMutex
 
-	filter         *filter.Filter
-	dpFinder       *analyzer.DecisionPointFinder
-	cgBuilder      *analyzer.CallGraphBuilder
-	typedCGBuilder *callgraph.Builder
-	typedCallGraph *callgraph.Graph
-	methodAnalyzer *analyzer.MethodAnalyzer
-	contentCache   *contentcache.PipelineCache
-	dataFlow       *dataflow.Program
-	result         *types.AnalysisResult
+	filter           *filter.Filter
+	dpFinder         *analyzer.DecisionPointFinder
+	cgBuilder        *analyzer.CallGraphBuilder
+	typedCGBuilder   *callgraph.Builder
+	typedCallGraph   *callgraph.Graph
+	methodAnalyzer   *analyzer.MethodAnalyzer
+	contentCache     *contentcache.PipelineCache
+	dataFlow         *dataflow.Program
+	result           *types.AnalysisResult
+	analyzedClasses  map[string]struct{}
+	androidCodeIndex map[string]*types.FileAnalysis
+	// graphInputs holds the classes the call graphs and the data-flow program
+	// are built from after the scan (see graph_inputs.go).
+	graphInputs graphInputs
 
 	stats  *PipelineStats
 	tracer *Tracer
@@ -103,12 +109,14 @@ type Pipeline struct {
 	dexSemOnce sync.Once
 	dexSem     chan struct{}
 
-	slowMu       sync.Mutex
-	slowFiles    []slowFileSample
-	activeMu     sync.Mutex
-	active       map[string]activeFileProgress
-	workUnits    map[string]int64
-	fileExecutor fileScanExecutor
+	slowMu        sync.Mutex
+	slowFiles     []slowFileSample
+	activeMu      sync.Mutex
+	active        map[string]activeFileProgress
+	workUnits     map[string]int64
+	jobCoverageMu sync.Mutex
+	jobCoverage   map[string]physicalJobCoverage
+	fileExecutor  fileScanExecutor
 
 	OnProgress       func(stage string, current, total int)
 	OnProgressStatus func(stage string, current, total int, status string)
@@ -121,10 +129,34 @@ type Pipeline struct {
 	detectorMetricsOnce sync.Once
 }
 
+type physicalJobCoverage struct {
+	parsed bool
+	reason string // empty after completed analysis, otherwise a limitation
+}
+
+func (p *Pipeline) recordPhysicalParsed(path string) {
+	p.jobCoverageMu.Lock()
+	defer p.jobCoverageMu.Unlock()
+	if p.jobCoverage == nil {
+		p.jobCoverage = make(map[string]physicalJobCoverage)
+	}
+	state := p.jobCoverage[path]
+	state.parsed = true
+	p.jobCoverage[path] = state
+}
+
 // StageTiming is the wall-clock duration of a pipeline stage or named subphase.
 type StageTiming struct {
-	Name     string
-	Duration time.Duration
+	Name            string
+	Source          string
+	StartedAt       time.Time
+	Duration        time.Duration
+	CPUSeconds      float64
+	HeapBefore      uint64
+	HeapAfter       uint64
+	HeapAllocated   uint64
+	GoroutinesDelta int
+	GCCycles        uint32
 }
 
 func NewPipeline(cfg *config.Config) (*Pipeline, error) {
@@ -329,6 +361,7 @@ func (p *Pipeline) resetRunState(targetDir string) {
 	p.dpFinder = analyzer.NewDecisionPointFinder()
 	p.cgBuilder = analyzer.NewCallGraphBuilder()
 	p.typedCGBuilder = callgraph.NewBuilder()
+	p.graphInputs.clear()
 	p.typedCallGraph = nil
 	p.methodAnalyzer = analyzer.NewDefaultMethodAnalyzer()
 	p.stats = NewPipelineStats()
@@ -343,7 +376,12 @@ func (p *Pipeline) resetRunState(targetDir string) {
 	p.active = make(map[string]activeFileProgress)
 	p.activeMu.Unlock()
 	p.workUnits = nil
+	p.jobCoverageMu.Lock()
+	p.jobCoverage = nil
+	p.jobCoverageMu.Unlock()
 	p.result = types.NewAnalysisResult(targetDir)
+	p.androidCodeIndex = make(map[string]*types.FileAnalysis)
+	p.analyzedClasses = nil
 	if p.config.EnableDataFlow {
 		p.dataFlow = dataflow.NewProgram(dataflow.Config{
 			MaxMethods:    p.config.DataFlowMaxMethods,
@@ -361,6 +399,14 @@ func (p *Pipeline) resetRunState(targetDir string) {
 		p.result.Cache.Enabled = true
 		p.result.Cache.SchemaVersion = contentCacheSchemaVersion
 	}
+	// Pipelines can be reused by embedded callers. APK-wide threat signals are
+	// per-run state, so do not retain the prior target's file paths or let them
+	// influence correlations for the next target.
+	for _, detector := range p.allDetectors() {
+		if threat, ok := detector.(*ThreatIndicatorsDetector); ok {
+			threat.Reset()
+		}
+	}
 }
 
 func (p *Pipeline) runStage(name string, fn func() error) (err error) {
@@ -369,18 +415,26 @@ func (p *Pipeline) runStage(name string, fn func() error) (err error) {
 	}
 
 	started := time.Now()
+	measured := p.config != nil && p.config.EnableTracing
+	var runtimeBefore runtimeStageSnapshot
+	if measured {
+		runtimeBefore = snapshotRuntimeStage()
+	}
 	stage := p.tracer.StartStage(name)
 	defer func() {
 		p.tracer.EndStage(stage)
 		p.stageTimingsMu.Lock()
-		p.stageTimings = append(p.stageTimings, StageTiming{Name: name, Duration: time.Since(started)})
+		timing := finishRuntimeStage(name, "pipeline", started, runtimeBefore, measured)
+		// Use the same boundary for wall, CPU, allocation and goroutine deltas.
+		timing.StartedAt = started
+		p.stageTimings = append(p.stageTimings, timing)
 		p.stageTimingsMu.Unlock()
 		if p.OnProgress != nil {
 			p.OnProgress(name, 1, 1)
 		}
 		if r := recover(); r != nil {
 			logger.Error("Pipeline stage panicked", "stage", name, "panic", r)
-			err = fmt.Errorf("stage %s panicked: %v", name, r)
+			err = fmt.Errorf("stage %s panicked: %v\n%s", name, r, debug.Stack())
 		}
 	}()
 
@@ -423,6 +477,7 @@ func (p *Pipeline) Run(ctx context.Context, targetDir string) (*types.AnalysisRe
 
 	if err := p.runStage("initialization", func() error {
 		p.detectAppPackage(targetDir)
+		p.recoverMetadataAssets(ctx, targetDir)
 		return nil
 	}); err != nil {
 		return p.result, err
@@ -431,6 +486,7 @@ func (p *Pipeline) Run(ctx context.Context, targetDir string) (*types.AnalysisRe
 	scanErr := p.runStage("scan_and_analyze", func() error {
 		return p.runStreamingPipeline(ctx, targetDir)
 	})
+	p.recoverNetworkSecurityConfigs(ctx, targetDir)
 	p.result.Stats.TotalFiles = int(p.stats.FilesTotal.Load())
 
 	if scanErr != nil {
@@ -642,9 +698,12 @@ func (p *Pipeline) preScanCount(ctx context.Context, rootDir string) int64 {
 			}
 			return nil
 		}
+		if shouldSkipFile(d.Name()) {
+			return nil
+		}
 
 		fileType := classifyFile(path)
-		if fileType == types.FileTypeUnknown {
+		if fileType == types.FileTypeUnknown && !isForensicDataFile(path) {
 			return nil
 		}
 
@@ -689,8 +748,11 @@ func (p *Pipeline) preScanWork(ctx context.Context, rootDir string) (int64, int6
 			}
 			return nil
 		}
+		if shouldSkipFile(d.Name()) {
+			return nil
+		}
 		fileType := classifyFile(path)
-		if fileType == types.FileTypeUnknown {
+		if fileType == types.FileTypeUnknown && !isForensicDataFile(path) {
 			return nil
 		}
 		info, err := d.Info()
@@ -729,6 +791,9 @@ func (p *Pipeline) streamFiles(ctx context.Context, rootDir string, jobs chan<- 
 			if shouldSkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if shouldSkipFile(d.Name()) {
 			return nil
 		}
 		p.stats.FilesDiscovered.Add(1)
@@ -784,45 +849,35 @@ func (p *Pipeline) streamFiles(ctx context.Context, rootDir string, jobs chan<- 
 
 func (p *Pipeline) publishCoverage() {
 	coverage := types.CoverageStats{
-		Discovered:      int(p.stats.FilesDiscovered.Load()),
-		Eligible:        int(p.stats.FilesEligible.Load()),
-		Queued:          int(p.stats.FilesTotal.Load()),
-		Parsed:          int(p.stats.FilesParsed.Load()),
-		ParseFailed:     int(p.stats.ParseFailed.Load()),
-		FilesFailed:     int(p.stats.FilesFailed.Load()),
-		SkippedBySize:   int(p.stats.SkippedBySize.Load()),
-		SkippedByLimit:  int(p.stats.SkippedByLimit.Load()),
-		Unsupported:     int(p.stats.Unsupported.Load()),
-		AnalyzedFiles:   int(p.stats.FilesParsed.Load()),
-		AnalyzedClasses: int(p.stats.ClassesAnalyzed.Load()),
-		AnalyzedMethods: int(p.stats.MethodsAnalyzed.Load()),
-		AnalysisUnits:   int(p.stats.AnalysisUnits.Load()),
-		FindingsBearing: int(p.stats.FindingsBearing.Load()),
-		LimitReached:    p.stats.LimitReached.Load(),
+		Discovered:       int(p.stats.FilesDiscovered.Load()),
+		Eligible:         int(p.stats.FilesEligible.Load()),
+		Queued:           int(p.stats.FilesTotal.Load()),
+		Parsed:           int(p.stats.FilesParsed.Load()),
+		ParseFailed:      int(p.stats.ParseFailed.Load()),
+		FilesFailed:      int(p.stats.FilesFailed.Load()),
+		SkippedBySize:    int(p.stats.SkippedBySize.Load()),
+		SkippedByLimit:   int(p.stats.SkippedByLimit.Load()),
+		Unsupported:      int(p.stats.Unsupported.Load()),
+		AnalyzedFiles:    int(p.stats.FilesParsed.Load()),
+		AnalyzedClasses:  int(p.stats.ClassesAnalyzed.Load()),
+		AnalyzedMethods:  int(p.stats.MethodsAnalyzed.Load()),
+		DEXMethods:       int(p.stats.DEXMethods.Load()),
+		DEXNativeMethods: int(p.stats.DEXNativeMethods.Load()),
+		AnalysisUnits:    int(p.stats.AnalysisUnits.Load()),
+		FindingsBearing:  int(p.stats.FindingsBearing.Load()),
+		LimitReached:     p.stats.LimitReached.Load(),
+	}
+	if bridge := p.stats.DEXMosaicBridge.Load(); bridge != nil {
+		coverage.DEXMosaicBridge = *bridge
 	}
 	p.result.Coverage = coverage
 	p.result.Stats.TotalFiles = coverage.Queued
 	p.result.Stats.AnalyzedFiles = coverage.AnalyzedFiles
-	// FilesParsed is a per-job counter: virtual DEX-class units, recovered
-	// artifacts and re-queued files each increment it, so it can exceed the
-	// physical pre-scan walk and produce contradictions like "315 analyzed
-	// of 313 total". The distinct Files map is the honest analyzed count,
-	// and the total grows with it when late units expand the universe.
-	if distinct := len(p.result.Files); distinct > 0 {
-		p.result.Stats.AnalyzedFiles = distinct
-		p.result.Coverage.AnalyzedFiles = distinct
-		if p.result.Stats.TotalFiles < distinct {
-			p.result.Stats.TotalFiles = distinct
-		}
-	}
-
-	// Coverage gap list: every queued file that never produced a FileAnalysis
-	// (scan limits, cancellation or noise filtering). Reviewers need the
-	// explicit list to verify that no application code silently fell out.
-	// The walk universe holds absolute temp paths while result.Files is keyed
-	// relatively, so both sides are canonicalized to slash-relative form
-	// first — and only relative paths are stored, keeping local directories
-	// out of shareable reports.
+	// Physical job completion is independent of retained findings. Empty/noise
+	// results are deliberately omitted from result.Files, and recovered or
+	// virtual classes are not additional files in the pre-scan universe.
+	// Keep coverage identities separate so neither can manufacture a gap or
+	// conceal another DEX that was never scanned.
 	if len(p.workUnits) > 0 {
 		const maxGapList = 500
 		root := filepath.ToSlash(filepath.Clean(p.result.TargetDir))
@@ -833,32 +888,35 @@ func (p *Pipeline) publishCoverage() {
 			}
 			return norm
 		}
-		analyzed := make(map[string]struct{}, len(p.result.Files))
-		// A physical classes*.dex is covered when virtual per-class analyses
-		// exist under its smali tree; the DEX file itself never gets a
-		// FileAnalysis entry of its own.
-		// All parsed DEX classes merge into one virtual "smali/" tree, so
-		// any classes*.dex physical entry is covered as soon as virtual
-		// class analyses exist.
-		smaliAnalyzed := false
-		for path := range p.result.Files {
-			r := rel(path)
-			analyzed[r] = struct{}{}
-			if _, ok := dexNameForSmaliPath(r); ok {
-				smaliAnalyzed = true
-			}
+		p.jobCoverageMu.Lock()
+		completed := make(map[string]physicalJobCoverage, len(p.jobCoverage))
+		for path, state := range p.jobCoverage {
+			completed[rel(path)] = state
 		}
+		p.jobCoverageMu.Unlock()
+		completedCount := 0
+		parsedCount := 0
 		paths := make([]string, 0, 64)
+		reasons := make(map[string]string)
 		for path := range p.workUnits {
 			r := rel(path)
-			if _, ok := analyzed[r]; ok {
-				continue
+			state, ok := completed[r]
+			if state.parsed {
+				parsedCount++
 			}
-			if smaliAnalyzed && strings.HasPrefix(r, "classes") && strings.HasSuffix(r, ".dex") {
+			if ok && state.reason == "" {
+				completedCount++
 				continue
+			} else if ok {
+				reasons[r] = state.reason
+			} else {
+				reasons[r] = "physical file was not processed (scan limit or cancellation)"
 			}
 			paths = append(paths, r)
 		}
+		p.result.Coverage.Parsed = parsedCount
+		p.result.Coverage.AnalyzedFiles = completedCount
+		p.result.Stats.AnalyzedFiles = completedCount
 		sort.Strings(paths)
 		gap := make([]types.SkippedFile, 0, len(paths))
 		for _, path := range paths {
@@ -867,7 +925,7 @@ func (p *Pipeline) publishCoverage() {
 			}
 			gap = append(gap, types.SkippedFile{
 				Path:   path,
-				Reason: "queued but not processed (scan limit, cancellation or noise filter)",
+				Reason: reasons[path],
 			})
 		}
 		p.result.Coverage.NotAnalyzedTotal = len(paths)
@@ -1053,10 +1111,13 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	step := 0
 	var phase string
 	var phaseStarted time.Time
+	var phaseRuntimeBefore runtimeStageSnapshot
+	measuredRuntime := p.config != nil && p.config.EnableTracing
 	finishPhase := func() {
 		if phase != "" {
 			p.stageTimingsMu.Lock()
-			p.stageTimings = append(p.stageTimings, StageTiming{Name: "post_processing/" + phase, Duration: time.Since(phaseStarted)})
+			timing := finishRuntimeStage("post_processing/"+phase, "pipeline-substage", phaseStarted, phaseRuntimeBefore, measuredRuntime)
+			p.stageTimings = append(p.stageTimings, timing)
 			p.stageTimingsMu.Unlock()
 		}
 	}
@@ -1065,6 +1126,9 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	reportProgress := func(stageName string) {
 		finishPhase()
 		phase, phaseStarted = stageName, time.Now()
+		if measuredRuntime {
+			phaseRuntimeBefore = snapshotRuntimeStage()
+		}
 		step++
 		if p.OnProgress != nil {
 			p.OnProgress("post_processing: "+stageName, step, totalSteps)
@@ -1076,10 +1140,24 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	// below, and used to finish in silence after the last reported step.
 	defer func() {
 		reportProgress("typed findings")
+		normalizeArtifactPaths(p.result)
 		p.buildTypedFindings()
+		normalizeArtifactPaths(p.result)
+		prioritizeCanonicalHotspots(p.result)
+		p.stats.HotspotsTotal.Store(int64(len(p.result.Hotspots)))
 		reportProgress("evidence graph")
 		p.result.EvidenceGraph = evidencegraph.Build(p.result)
+		// The index includes SDK and otherwise unreported classes. It is only
+		// needed while typed findings/reachability are built; release it before
+		// callers retain the pipeline for GNN classification or inspection.
+		p.androidCodeIndex = nil
 	}()
+
+	reportProgress("embedded_code")
+	p.recoverEmbeddedCode(ctx)
+	// The per-file line indexes served the detectors; nothing after the scan
+	// reads them, so they are not carried through post-processing.
+	p.releaseLineOffsets()
 
 	reportProgress("correlations")
 	// Always calculate hotspots and correlations as they are fast and essential for partial results
@@ -1106,11 +1184,10 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 		p.computeDeobfMetrics()
 	}
 
-	// Offline second-stage container recovery: tries the app's own decoded
-	// byte-array constants as decryption keys over opaque asset blobs. Must
-	// precede the rule engine so recovered evidence reaches it.
-	reportProgress("payload_recovery")
-	p.recoverEncryptedPayloads()
+	// Offline second-stage container recovery runs inside recoverEmbeddedCode:
+	// its recovered containers join the embedded-code queue for a full
+	// recursive scan, and recoverEmbeddedCode precedes the rule engine, so
+	// recovered evidence still reaches scoring.
 
 	// ABI install-tripwire: lib/x86_64 stub-only against real ARM code.
 	// Must precede the rule engine so the artifact finding reaches scoring.
@@ -1118,7 +1195,11 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	p.evaluateAbiTripwire()
 
 	reportProgress("rule engine")
+	p.prepareAndroidTriage()
+	p.enrichAndroidTriage()
 	p.applyRuleEngine()
+	normalizeArtifactPaths(p.result)
+	removeRedundantStaticMatches(p.result)
 
 	reportProgress("triage")
 	p.triageFindings()
@@ -1134,6 +1215,8 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	// package carrying critical evidence is never reclassified as library.
 	reportProgress("structural sdk")
 	p.markObfuscatedLibraryPackages()
+	p.markReferencedSDKPackages()
+	aggregatePostQuantumCryptoObservations(p.result)
 	p.sweepUnconfirmedAccessibility()
 
 	reportProgress("hotspot scoring")
@@ -1148,6 +1231,10 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 	// If analysis was cancelled via Ctrl-C, skip heavy operations
 	if ctx != nil && ctx.Err() != nil {
 		logger.Warn("Skipping heavy post-processing (CallGraph, Deobfuscation) due to cancellation")
+		p.dataFlow = nil
+		p.cgBuilder = nil
+		p.typedCGBuilder = nil
+		p.graphInputs.clear()
 		finishPhase()
 		phase, phaseStarted = "cancelled fusion", time.Now()
 		p.runFusionReports()
@@ -1156,9 +1243,18 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 
 	reportProgress("call_graph")
 	if p.config.EnableCallGraph {
-		p.result.CallGraph = p.cgBuilder.Build()
+		// The dexir conversion feeds only the typed graph and is the larger
+		// of the two inputs; that graph is built first and its conversion
+		// released before the legacy builder fills, so the two never share
+		// the heap at their full size.
+		inputs := p.callGraphInputs()
 		p.typedCGBuilder.ApplyRTA()
+		p.buildTypedCallGraph(inputs)
 		p.typedCallGraph = p.typedCGBuilder.Build()
+		p.typedCGBuilder = nil
+		p.buildLegacyCallGraph(inputs)
+		p.result.CallGraph = p.cgBuilder.Build()
+		p.cgBuilder = nil
 		typedStats := p.typedCallGraph.Stats()
 		logger.Info("Call graph built",
 			"legacy_nodes", len(p.result.CallGraph.Nodes),
@@ -1177,6 +1273,9 @@ func (p *Pipeline) postProcess(ctx context.Context) {
 		// redirection receiver) stay invisible in hotspots and the heatmap
 		// while INFO-only files rank.
 		p.mergeDataflowIntoHotspots(scorer)
+		// The analysis result now owns the emitted data-flow findings. The
+		// mutable builder's per-method copies are no longer needed.
+		p.dataFlow = nil
 	}
 
 	reportProgress("crack_points")
@@ -1228,9 +1327,25 @@ func (p *Pipeline) runFPFilter() {
 
 	var allClassified []types.ClassifiedFinding
 
-	for path, fa := range p.result.Files {
+	paths := make([]string, 0, len(p.result.Files))
+	for path := range p.result.Files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	seenABI := make(map[string]bool)
+	for _, path := range paths {
+		fa := p.result.Files[path]
+		if fa == nil {
+			continue
+		}
 		for i := range fa.Matches {
 			m := &fa.Matches[i]
+			if key := m.NativeABIObservationKey(path); key != "" {
+				if seenABI[key] {
+					continue
+				}
+				seenABI[key] = true
+			}
 			cf := classifier.Classify(m, path)
 			allClassified = append(allClassified, cf)
 		}
@@ -1239,9 +1354,50 @@ func (p *Pipeline) runFPFilter() {
 	refined := refiner.Refine(allClassified)
 	out := engine.Process(refined)
 	p.result.FPFilterResults = out
+	// The filter is authoritative for every downstream consumer, including
+	// typed findings, report groups and attack-surface counts. Keeping rejected
+	// matches in Files previously resurrected them outside the filter log.
+	retained := make(map[*types.Match]bool, len(out.ClassifiedFindings))
+	for _, cf := range out.ClassifiedFindings {
+		retained[cf.Original] = true
+	}
+	rejected := make(map[*types.Match]bool)
+	for _, cf := range allClassified {
+		if !retained[cf.Original] {
+			rejected[cf.Original] = true
+		}
+	}
+	for _, path := range paths {
+		fa := p.result.Files[path]
+		if fa == nil {
+			continue
+		}
+		kept := make([]types.Match, 0, len(fa.Matches))
+		for i := range fa.Matches {
+			if rejected[&fa.Matches[i]] {
+				continue
+			}
+			kept = append(kept, fa.Matches[i])
+		}
+		fa.Matches = kept
+	}
+	p.result.Stats.TotalMatches, p.result.Stats.CriticalMatches = 0, 0
+	p.result.MatchesByCategory = make(map[types.Category]int)
+	for _, fa := range p.result.Files {
+		if fa == nil {
+			continue
+		}
+		for _, match := range fa.Matches {
+			p.result.Stats.TotalMatches++
+			p.result.MatchesByCategory[match.Category]++
+			if match.IsCritical {
+				p.result.Stats.CriticalMatches++
+			}
+		}
+	}
 
 	// 🆕 Расчёт 6 раздельных категорий рейтингов и профиля рисков
-	prof := rating.ComputeProfile(refined)
+	prof := rating.ComputeProfile(out.ClassifiedFindings)
 	p.result.RiskProfile = prof
 
 	logger.Info("FP Filter complete",
@@ -1267,7 +1423,10 @@ func (p *Pipeline) runDeobfuscation() {
 	agg := &types.DeobfuscationResult{}
 	filesWithFindings := 0
 
-	for _, fa := range p.result.Files {
+	// Sorted file order: p.result.Files is a map with randomised iteration,
+	// and the method list below keeps equal names in input order.
+	for _, path := range sortedFilePaths(p.result) {
+		fa := p.result.Files[path]
 		if fa == nil || fa.Deobfuscation == nil {
 			continue
 		}
@@ -1298,13 +1457,23 @@ func (p *Pipeline) runDeobfuscation() {
 	}
 	p.stats.DeobfTotal.Store(int64(filesWithFindings))
 
-	sort.Slice(agg.Methods, func(i, j int) bool {
+	// SliceStable: two recovered containers can hold the same class and method
+	// names, and their order must not follow the file map's iteration.
+	sort.SliceStable(agg.Methods, func(i, j int) bool {
 		if agg.Methods[i].ClassName != agg.Methods[j].ClassName {
 			return agg.Methods[i].ClassName < agg.Methods[j].ClassName
 		}
 		return agg.Methods[i].MethodName < agg.Methods[j].MethodName
 	})
 	p.result.Deobfuscation = agg
+
+	// The Recovered-code header reads CodeRecovery while the StringFog/fold
+	// counters live on the Deobfuscation aggregate — the same work reported
+	// twice. Keep the decoded-string call sites in sync (observed: aggregate
+	// 153 vs header 0 on a StringFog-dropper scan).
+	if cr := p.codeRecoverySummary(); cr != nil && agg.RecoveredStrings > cr.DecodedStrings {
+		cr.DecodedStrings = agg.RecoveredStrings
+	}
 
 	logger.Info("Deobfuscation complete",
 		"files_with_findings", filesWithFindings,
@@ -1397,39 +1566,72 @@ func dedupeStrings(s []string) []string {
 func (p *Pipeline) runCrackPointAnalysis() {
 	logger.Info("Running crack point discovery engine...")
 
-	finder := crackpoint.NewFinder()
-
-	// Индекс FileAnalysis по канонической форме class-дескриптора.
-	faByClass := make(map[string]*types.FileAnalysis, len(p.result.Files))
-	for path, fa := range p.result.Files {
+	// Индекс FileAnalysis по канонической форме class-дескриптора. Path order
+	// keeps the per-class choice and the dedupe output below stable.
+	// fa.Path is always the relative path from the APK root
+	// ("smali\com\example\Foo.smali" on Windows, forward-slash on others).
+	// fa.RelPath is omitempty and often empty — use fa.Path instead.
+	type crackTarget struct {
+		fa         *types.FileAnalysis
+		descriptor string
+	}
+	targets := make([]crackTarget, 0, len(p.result.Files))
+	seenClasses := make(map[string]struct{}, len(p.result.Files))
+	for _, path := range sortedFilePaths(p.result) {
+		fa := p.result.Files[path]
 		if !hasParsedClass(fa) {
 			continue
 		}
-		// fa.Path is always the relative path from the APK root
-		// ("smali\com\example\Foo.smali" on Windows, forward-slash on others).
-		// fa.RelPath is omitempty and often empty — use fa.Path instead.
 		classKey := smaliPathToClassKey(fa.Path)
 		if classKey == "" {
 			classKey = smaliPathToClassKey(path)
 		}
-		faByClass[classKey] = fa
-	}
-
-	var allPoints []types.CrackPoint
-
-	// Crack-point discovery scans each class's OWN control-flow graph, so it must
-	// cover EVERY smali file — not just call-graph nodes. The call graph is built
-	// for app code only, which would skip the most important targets (Google LVL
-	// license code under com/android/vending/licensing/*, billing, integrity SDKs
-	// that live in "library" paths). We iterate all smali files directly.
-	for _, fa := range faByClass {
+		if classKey == "" {
+			// Files without a class key shared one slot in the former map.
+			classKey = "\x00"
+		}
+		if _, seen := seenClasses[classKey]; seen {
+			continue
+		}
+		seenClasses[classKey] = struct{}{}
 		// Use SmaliClass.Name as the descriptor when available — it's the most
 		// authoritative source (set by the smali parser itself).
 		descriptor := classKeyToDescriptor(smaliPathToClassKey(fa.Path))
 		if fa.SmaliClass != nil && fa.SmaliClass.Name != "" {
 			descriptor = fa.SmaliClass.Name
 		}
-		pts := analyzeCrackPoints(finder, fa, descriptor, p.contentCache, p.stats.InternalTimings)
+		targets = append(targets, crackTarget{fa: fa, descriptor: descriptor})
+	}
+
+	// Crack-point discovery scans each class's OWN control-flow graph, so it must
+	// cover EVERY smali file — not just call-graph nodes. The call graph is built
+	// for app code only, which would skip the most important targets (Google LVL
+	// license code under com/android/vending/licensing/*, billing, integrity SDKs
+	// that live in "library" paths). We iterate all smali files directly. The
+	// scan no longer retains per-method graphs, so every class rebuilds its own
+	// here; the pool offsets that and targets are collected in path order.
+	workers := min(p.effectiveWorkerCount(), runtime.GOMAXPROCS(0), len(targets))
+	perTarget := make([][]types.CrackPoint, len(targets))
+	jobs := make(chan int, workers)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			finder := crackpoint.NewFinder()
+			for i := range jobs {
+				perTarget[i] = analyzeCrackPoints(finder, targets[i].fa, targets[i].descriptor, p.contentCache, p.stats.InternalTimings)
+			}
+		}()
+	}
+	for i := range targets {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	var allPoints []types.CrackPoint
+	for _, pts := range perTarget {
 		allPoints = append(allPoints, pts...)
 	}
 	allPoints = dedupeCrackPoints(allPoints)
@@ -1600,10 +1802,10 @@ func isSDKNoiseClass(classPath, descriptor string) bool {
 // analyzeCrackPoints запускает finder для каждого метода класса и конвертирует
 // результаты в types.CrackPoint.
 //
-// CFG строится здесь, на лету, из сырого тела метода (method.Body) — раньше
-// движок получал fa.CFG, который НИКОГДА н�� заполнялся, поэтому FindCrackPoints
-// всегда возвращал пустой результат (total=0). CFG — это per-method структура,
-// поэтому мы обходим методы класса по очереди и накапливаем точки взлома.
+// The scan does not retain per-method graphs, so each method's CFG is built
+// from its body here (~30 µs); a caller that pre-populated fa.MethodCFGs has
+// those reused read-only. The legacy file-level fa.CFG does not describe
+// individual method bodies.
 func analyzeCrackPoints(
 	finder *crackpoint.Finder,
 	fa *types.FileAnalysis,
@@ -1622,7 +1824,7 @@ func analyzeCrackPoints(
 	// Noise-filtered SDKs still produce high-value category crack points.
 	noisySDK := isSDKNoiseClass(fa.Path, classDescriptor)
 	catCount := map[string]int{}
-	builder := cfg.NewCFGBuilder()
+	var builder *cfg.CFGBuilder
 	var pts []types.CrackPoint
 
 	for mi := range fa.SmaliClass.Methods {
@@ -1640,16 +1842,25 @@ func analyzeCrackPoints(
 				if summary.CyclomaticCompl <= 1 {
 					continue // trivial method — no crack points possible
 				}
-				// Non-trivial: still need the full CFG; fall through to build.
+				// Non-trivial: still need the full CFG; reuse it or build below.
 			} else if timings != nil {
 				timings.CFGBuild.Miss()
 			}
 		}
 
-		t0cfg := time.Now()
-		graph := buildMethodCFG(builder, fa.SmaliClass.Name, m)
-		if timings != nil {
-			timings.CFGBuild.Record(time.Since(t0cfg))
+		var graph *cfg.ControlFlowGraph
+		if mi < len(fa.MethodCFGs) {
+			graph = fa.MethodCFGs[mi]
+		}
+		if graph == nil {
+			if builder == nil {
+				builder = cfg.NewCFGBuilder()
+			}
+			t0cfg := time.Now()
+			graph = buildMethodCFG(builder, fa.SmaliClass.Name, m)
+			if timings != nil {
+				timings.CFGBuild.Record(time.Since(t0cfg))
+			}
 		}
 		if graph == nil {
 			continue

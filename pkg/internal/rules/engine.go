@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -46,6 +47,7 @@ type Condition struct {
 //   - "or": хотя бы одно условие
 //   - "threshold": минимум MinMatch условий из списка
 type Rule struct {
+	Supersedes  []string    `json:"supersedes,omitempty"`
 	ID          string      `json:"id"`
 	Name        string      `json:"name"`
 	Description string      `json:"description"`
@@ -187,8 +189,13 @@ func (r *Rule) Validate() error {
 		if !validTypes[cond.Type] {
 			return fmt.Errorf("rule %q condition[%d] has invalid type %q", r.ID, i, cond.Type)
 		}
-		if cond.MatchMode != "" && cond.MatchMode != "token" && cond.MatchMode != "substring" {
+		if cond.MatchMode != "" && cond.MatchMode != "token" && cond.MatchMode != "substring" && cond.MatchMode != "regex" {
 			return fmt.Errorf("rule %q condition[%d] has invalid match_mode %q", r.ID, i, cond.MatchMode)
+		}
+		if cond.MatchMode == "regex" {
+			if _, err := regexp.Compile(cond.Value); err != nil {
+				return fmt.Errorf("rule %q condition[%d] invalid regex %q: %w", r.ID, i, cond.Value, err)
+			}
 		}
 		if cond.Exact && cond.MatchMode != "" {
 			return fmt.Errorf("rule %q condition[%d] cannot combine exact and match_mode", r.ID, i)
@@ -249,6 +256,11 @@ type ConditionContext struct {
 
 	// Все значения из всех типов — для combo и cross-type поиска
 	allValues []string
+
+	// matched — результат AC-префильтра: kind → value → биты matchSub/matchToken.
+	// Заполняется Engine.prepareMatches один раз на контекст; nil означает
+	// «префильтр не построен», и условия идут старым путём containsCondition.
+	matched map[string]map[string]uint8
 
 	built bool
 }
@@ -324,6 +336,7 @@ func (e *Engine) recomputeCapabilitiesLocked() {
 	}
 	e.needsExactSets = needExact
 	e.needsAllValues = needAll
+	e.matchers = buildKindMatchers(e.rules)
 }
 
 // buildSet создаёт set из slice для O(1) exact lookup
@@ -371,6 +384,10 @@ type Engine struct {
 	// These flags let BuildFor skip whatever the loaded rules cannot consume.
 	needsExactSets bool
 	needsAllValues bool
+
+	// matchers — Aho-Corasick автоматы по giáствам не-exact/non-regex условий,
+	// перестраиваются вместе с needsExactSets при загрузке правил.
+	matchers map[string]*kindMatcher
 
 	// skipped — сколько правил каждой категории отброшено валидацией при
 	// загрузке. Нужно, чтобы отличить «полный» набор правил от урезанного
@@ -518,17 +535,17 @@ func (e *Engine) EvaluateCondition(cond Condition, ctx *ConditionContext) bool {
 func (e *Engine) evalConditionInner(cond Condition, ctx *ConditionContext) bool {
 	switch cond.Type {
 	case "permission":
-		return e.matchInSet(cond, ctx.permSet, ctx.Permissions)
+		return e.matchTyped(cond, ctx, ctx.permSet, ctx.Permissions, "permission")
 	case "api_call":
-		return e.matchInSet(cond, ctx.apiSet, ctx.APICalls)
+		return e.matchTyped(cond, ctx, ctx.apiSet, ctx.APICalls, "api_call")
 	case "pattern":
-		return e.matchInSet(cond, ctx.patternSet, ctx.Patterns)
+		return e.matchTyped(cond, ctx, ctx.patternSet, ctx.Patterns, "pattern")
 	case "string":
-		return e.matchInSet(cond, ctx.stringSet, ctx.Strings)
+		return e.matchTyped(cond, ctx, ctx.stringSet, ctx.Strings, "string")
 	case "class":
-		return e.matchInSet(cond, ctx.classSet, ctx.Classes)
+		return e.matchTyped(cond, ctx, ctx.classSet, ctx.Classes, "class")
 	case "method":
-		return e.matchInSet(cond, ctx.methodSet, ctx.Methods)
+		return e.matchTyped(cond, ctx, ctx.methodSet, ctx.Methods, "method")
 	case "fact":
 		return ctx.Facts[cond.Value]
 	case "combo":
@@ -538,15 +555,24 @@ func (e *Engine) evalConditionInner(cond Condition, ctx *ConditionContext) bool 
 	}
 }
 
-// matchInSet проверяет наличие значения в set (O(1)) или slice (O(n) substring).
-//
-// Если cond.Exact=true → O(1) exact match через map.
-// Если cond.Exact=false → O(n) substring match (как в оригинале, но на конкретном slice).
-func (e *Engine) matchInSet(cond Condition, set map[string]struct{}, items []string) bool {
+// matchTyped проверяет условие одного типа. Если контекст прошёл AC-префильтр
+// (ctx.matched != nil) и условие не exact/regex, результат берётся из
+// предрасчитанных битов вместо повторного сканирования среза.
+func (e *Engine) matchTyped(cond Condition, ctx *ConditionContext, set map[string]struct{}, items []string, kind string) bool {
 	if cond.Exact {
 		return containsExact(set, cond.Value)
 	}
-	return containsCondition(items, cond.Value, cond.MatchMode)
+	if cond.MatchMode == "regex" || ctx.matched == nil {
+		return containsCondition(items, cond.Value, cond.MatchMode)
+	}
+	bits := uint8(0)
+	if inner := ctx.matched[kind]; inner != nil {
+		bits = inner[cond.Value]
+	}
+	if cond.MatchMode == "substring" {
+		return bits&matchSub != 0
+	}
+	return bits&matchToken != 0
 }
 
 // checkCombo проверяет, что все values из combo найдены ACROSS ALL context types.
@@ -566,9 +592,19 @@ func (e *Engine) checkCombo(cond Condition, ctx *ConditionContext) bool {
 				containsExact(ctx.stringSet, val) ||
 				containsExact(ctx.classSet, val) ||
 				containsExact(ctx.methodSet, val)
-		} else {
+		} else if cond.MatchMode == "regex" || ctx.matched == nil {
 			// O(n) token-aware search over the union (see containsToken)
 			found = containsCondition(ctx.allValues, val, cond.MatchMode)
+		} else {
+			bits := uint8(0)
+			if inner := ctx.matched["combo"]; inner != nil {
+				bits = inner[val]
+			}
+			if cond.MatchMode == "substring" {
+				found = bits&matchSub != 0
+			} else {
+				found = bits&matchToken != 0
+			}
 		}
 		if !found {
 			return false
@@ -744,21 +780,22 @@ func (s EngineStats) String() string {
 // RuleEvaluationResult — результат оценки одного правила.
 // Создаётся EvaluateAll() для каждого сработавшего правила.
 type RuleEvaluationResult struct {
-	RuleID       string
-	RuleName     string
-	Category     string
-	RuleCategory string // semantic rule category; Category identifies the containing rule set
-	Matched      bool
-	Score        int
-	Severity     string
-	Message      string
-	References   []string
-	Tags         []string
-	MatchedFile  string // file where a file-scoped rule fired ("" for global rules)
-	FindingKind  string
-	Evidence     []ConditionEvidence
-	Limitations  []string
-	NextChecks   []string
+	SupportingRules []string
+	RuleID          string
+	RuleName        string
+	Category        string
+	RuleCategory    string // semantic rule category; Category identifies the containing rule set
+	Matched         bool
+	Score           int
+	Severity        string
+	Message         string
+	References      []string
+	Tags            []string
+	MatchedFile     string // file where a file-scoped rule fired ("" for global rules)
+	FindingKind     string
+	Evidence        []ConditionEvidence
+	Limitations     []string
+	NextChecks      []string
 
 	// Confidence — уверенность правила (0..1), независимая от Severity.
 	// Правила без явного значения дают 1.0.

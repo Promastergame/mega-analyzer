@@ -7,8 +7,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math/bits"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -24,7 +26,12 @@ const (
 )
 
 // DalvikEmulatorConfig bounds every resource controlled by bytecode.
+// Steps count interpreted instructions plus one step per proven native XOR
+// byte. Visits and branches count instructions actually interpreted; replaced
+// MIR instructions are recorded separately in ReplacedMIRSteps. Array and
+// allocation limits still bound the input and output of native work.
 type DalvikEmulatorConfig struct {
+	DisableXORFastPath        bool
 	MaxSteps                  int
 	MaxVisitsPerOffset        int
 	MaxBranches               int
@@ -97,18 +104,20 @@ type DalvikCallMetrics struct {
 
 // DalvikEmulationResult is separate from Hyperion's transformation journal.
 type DalvikEmulationResult struct {
-	Status          DalvikEmulationStatus  `json:"status"`
-	StopReason      string                 `json:"stop_reason,omitempty"`
-	Steps           int                    `json:"steps,omitempty"`
-	Branches        int                    `json:"branches,omitempty"`
-	Allocations     int                    `json:"allocations,omitempty"`
-	RecoveredValues []DalvikRecoveredValue `json:"recovered_values,omitempty"`
-	CallProofs      []DalvikCallProof      `json:"call_proofs,omitempty"`
-	StaticProofs    []DalvikStaticProof    `json:"static_proofs,omitempty"`
-	CallMetrics     DalvikCallMetrics      `json:"call_metrics,omitempty"`
-	Trace           []string               `json:"trace,omitempty"`
-	TraceTruncated  bool                   `json:"trace_truncated,omitempty"`
-	ProofsTruncated bool                   `json:"proofs_truncated,omitempty"`
+	NativeXORBytes   int                    `json:"native_xor_bytes,omitempty"`
+	ReplacedMIRSteps int                    `json:"replaced_mir_steps,omitempty"`
+	Status           DalvikEmulationStatus  `json:"status"`
+	StopReason       string                 `json:"stop_reason,omitempty"`
+	Steps            int                    `json:"steps,omitempty"`
+	Branches         int                    `json:"branches,omitempty"`
+	Allocations      int                    `json:"allocations,omitempty"`
+	RecoveredValues  []DalvikRecoveredValue `json:"recovered_values,omitempty"`
+	CallProofs       []DalvikCallProof      `json:"call_proofs,omitempty"`
+	StaticProofs     []DalvikStaticProof    `json:"static_proofs,omitempty"`
+	CallMetrics      DalvikCallMetrics      `json:"call_metrics,omitempty"`
+	Trace            []string               `json:"trace,omitempty"`
+	TraceTruncated   bool                   `json:"trace_truncated,omitempty"`
+	ProofsTruncated  bool                   `json:"proofs_truncated,omitempty"`
 }
 
 type emuValueKind uint8
@@ -126,11 +135,17 @@ const (
 type emuArray struct {
 	typeName string
 	elements []emuValue
+	// 0 means unknown, 1 no transformed elements, 2 at least one. The
+	// property belongs to the shared array so writes through aliases agree.
+	transformedState uint8
 }
 
 type emuObjectValue struct {
-	typeName string
-	builder  *strings.Builder
+	typeName    string
+	builder     *strings.Builder
+	crypto      *emuCryptoObject
+	owned       bool
+	initialized bool
 }
 
 type emuValue struct {
@@ -205,6 +220,7 @@ type dalvikEmulationSession struct {
 }
 
 type dalvikExecution struct {
+	xorLoop           *dalvikXORLoop
 	ctx               context.Context
 	method            OwnedDEXMethod
 	config            DalvikEmulatorConfig
@@ -222,6 +238,7 @@ type dalvikExecution struct {
 	returned          bool
 	staticTxn         map[string]OwnedStaticValue
 	allowStaticWrites bool
+	collectPrefix     bool
 }
 
 // EmulateOwnedMethod executes one parser-detached method without reparsing DEX.
@@ -238,15 +255,150 @@ func EmulateOwnedMethodWithResolver(ctx context.Context, method OwnedDEXMethod, 
 // EmulateOwnedMethodWithEnvironment adds immutable DEX static values to the
 // bounded root session without giving ordinary methods write access.
 func EmulateOwnedMethodWithEnvironment(ctx context.Context, method OwnedDEXMethod, resolver *OwnedMethodResolver, statics *OwnedStaticResolver, config DalvikEmulatorConfig) DalvikEmulationResult {
+	result, _, _ := evaluateOwnedMethod(ctx, method, resolver, statics, nil, config, false, 0)
+	return result
+}
+
+// EvaluateOwnedStaticMethod folds a concrete call without invoking Java, JNI,
+// native code, or host APIs. Only the emulator's pure instruction/call subset is
+// admitted. Arguments are copied and a value is returned only after normal exit.
+func EvaluateOwnedStaticMethod(ctx context.Context, method OwnedDEXMethod, resolver *OwnedMethodResolver, statics *OwnedStaticResolver, arguments []OwnedStaticValue, config DalvikEmulatorConfig) (OwnedStaticValue, DalvikEmulationResult, bool) {
+	config = normalizeDalvikEmulatorConfig(config)
+	if !method.IsStatic() {
+		return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: "constant folding requires a static method"}, false
+	}
+	if len(arguments) != len(method.Parameters) {
+		return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: "constant argument count mismatch"}, false
+	}
+	args := make([]emuValue, 0, int(method.InsSize))
+	argumentBytes := 0
+	for i, argument := range arguments {
+		parameter := method.Parameters[i]
+		argument.TypeName = parameter
+		cost, valid := boundedStaticArgument(argument, config, 0)
+		argumentBytes += cost
+		if !valid || argumentBytes > config.MaxAllocatedBytes {
+			return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationBudgetExhausted, StopReason: "constant argument budget exceeded"}, false
+		}
+		if !compatibleStaticArgument(argument, parameter) {
+			return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: "constant argument type mismatch"}, false
+		}
+		value, ok := emuValueFromOwnedStatic(argument)
+		if !ok {
+			return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: "non-concrete argument"}, false
+		}
+		args = append(args, value)
+		if parameter == "J" {
+			high := value
+			high.wideHigh = true
+			args = append(args, high)
+		}
+	}
+	result, value, ok := evaluateOwnedMethod(ctx, method, resolver, statics, args, config, true, argumentBytes)
+	return value, result, ok
+}
+
+// EvaluateOwnedStatelessMethod evaluates the declared implementation of an
+// instance method with an opaque receiver token. Pure instance calls require an
+// exact concrete receiver type; any instance field read/write, monitor or unknown
+// identity use aborts. It proves a value calculation, never runtime dispatch.
+func EvaluateOwnedStatelessMethod(ctx context.Context, method OwnedDEXMethod, resolver *OwnedMethodResolver, statics *OwnedStaticResolver, arguments []OwnedStaticValue, config DalvikEmulatorConfig) (OwnedStaticValue, DalvikEmulationResult, bool) {
+	config = normalizeDalvikEmulatorConfig(config)
+	if method.IsStatic() || len(arguments) != len(method.Parameters) {
+		return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: "stateless instance argument count or method mismatch"}, false
+	}
+	args := []emuValue{{kind: emuObject, object: &emuObjectValue{typeName: method.ClassName, owned: true, initialized: true}}}
+	argumentBytes := 64
+	for i, argument := range arguments {
+		parameter := method.Parameters[i]
+		argument.TypeName = parameter
+		cost, valid := boundedStaticArgument(argument, config, 0)
+		argumentBytes += cost
+		if !valid || argumentBytes > config.MaxAllocatedBytes {
+			return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationBudgetExhausted, StopReason: "constant argument budget exceeded"}, false
+		}
+		if !compatibleStaticArgument(argument, parameter) {
+			return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: "constant argument type mismatch"}, false
+		}
+		value, ok := emuValueFromOwnedStatic(argument)
+		if !ok {
+			return OwnedStaticValue{}, DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: "non-concrete argument"}, false
+		}
+		args = append(args, value)
+		if parameter == "J" {
+			high := value
+			high.wideHigh = true
+			args = append(args, high)
+		}
+	}
+	result, value, ok := evaluateOwnedMethod(ctx, method, resolver, statics, args, config, true, argumentBytes)
+	return value, result, ok
+}
+
+func compatibleStaticArgument(value OwnedStaticValue, parameter string) bool {
+	switch value.Kind {
+	case StaticNull:
+		return strings.HasPrefix(parameter, "[") || strings.HasPrefix(parameter, "L")
+	case StaticIntegral:
+		return parameter == "I" || parameter == "J" || parameter == "B" || parameter == "S" || parameter == "C" || parameter == "Z"
+	case StaticString:
+		return parameter == "Ljava/lang/String;"
+	case StaticArray:
+		if !strings.HasPrefix(parameter, "[") || (value.TypeName != "" && value.TypeName != parameter) {
+			return false
+		}
+		for _, element := range value.Elements {
+			if !compatibleStaticArgument(element, parameter[1:]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func boundedStaticArgument(value OwnedStaticValue, config DalvikEmulatorConfig, depth int) (int, bool) {
+	if depth > 8 {
+		return 0, false
+	}
+	switch value.Kind {
+	case StaticString:
+		return len(value.String), len(value.String) <= config.MaxStringBytes
+	case StaticIntegral, StaticNull:
+		return 8, true
+	case StaticArray:
+		if len(value.Elements) > config.MaxArrayElements {
+			return 0, false
+		}
+		cost := 0
+		for _, element := range value.Elements {
+			n, ok := boundedStaticArgument(element, config, depth+1)
+			cost += n
+			if !ok || cost > config.MaxAllocatedBytes {
+				return 0, false
+			}
+		}
+		return cost, true
+	default:
+		return 0, false
+	}
+}
+
+func evaluateOwnedMethod(ctx context.Context, method OwnedDEXMethod, resolver *OwnedMethodResolver, statics *OwnedStaticResolver, arguments []emuValue, config DalvikEmulatorConfig, pureCall bool, argumentBytes int) (DalvikEmulationResult, OwnedStaticValue, bool) {
+	return evaluateOwnedMethodMode(ctx, method, resolver, statics, arguments, config, pureCall, argumentBytes, false)
+}
+
+func evaluateOwnedMethodMode(ctx context.Context, method OwnedDEXMethod, resolver *OwnedMethodResolver, statics *OwnedStaticResolver, arguments []emuValue, config DalvikEmulatorConfig, pureCall bool, argumentBytes int, collectPrefix bool) (DalvikEmulationResult, OwnedStaticValue, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	config = normalizeDalvikEmulatorConfig(config)
 	if err := ctx.Err(); err != nil {
-		return DalvikEmulationResult{Status: DalvikEmulationCancelled, StopReason: err.Error()}
+		return DalvikEmulationResult{Status: DalvikEmulationCancelled, StopReason: err.Error()}, OwnedStaticValue{}, false
 	}
 	if method.RegistersSize == 0 || len(method.RawInsns) == 0 {
-		return DalvikEmulationResult{Status: DalvikEmulationNoOutput, StopReason: "empty method"}
+		return DalvikEmulationResult{Status: DalvikEmulationNoOutput, StopReason: "empty method"}, OwnedStaticValue{}, false
 	}
 	mir := LowerToMIR(method.RawInsns)
 	for i := range mir {
@@ -270,17 +422,39 @@ func EmulateOwnedMethodWithEnvironment(ctx context.Context, method OwnedDEXMetho
 			cache:       make(map[string]emuValue),
 			eligibility: make(map[string]methodEligibility),
 		},
-		root: true,
+		root: true, collectPrefix: collectPrefix,
 	}
 	for i := range mir {
 		e.offsets[mir[i].Offset] = i
+	}
+	if pureCall {
+		e.allocatedBytes = argumentBytes
+		if !collectPrefix {
+			eligibility := e.methodEligibility(method, false, make(map[string]struct{}))
+			if !eligibility.Eligible {
+				return DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: eligibility.Reason}, OwnedStaticValue{}, false
+			}
+		}
+		registers, reason, ok := bindStaticArguments(method, arguments)
+		if !ok {
+			return DalvikEmulationResult{Status: DalvikEmulationAbstained, StopReason: reason}, OwnedStaticValue{}, false
+		}
+		e.registers = registers
 	}
 	e.run()
 	e.result.CallProofs = append([]DalvikCallProof(nil), e.session.proofs...)
 	e.result.StaticProofs = append([]DalvikStaticProof(nil), e.session.staticProofs...)
 	e.result.CallMetrics = e.session.metrics
 	e.result.ProofsTruncated = e.session.proofsTruncated
-	return e.result
+	if pureCall && e.returned && (e.result.Status == DalvikEmulationNoOutput || e.result.Status == DalvikEmulationRecovered) {
+		value, ok := ownedStaticFromEmuValue(e.returnValue, method.ReturnType)
+		if ok {
+			e.result.Status = DalvikEmulationRecovered
+			e.result.StopReason = "concrete pure method return"
+			return e.result, value, true
+		}
+	}
+	return e.result, OwnedStaticValue{}, false
 }
 
 // ReconstructStaticFields executes owned class initializers transactionally.
@@ -346,8 +520,14 @@ func normalizeDalvikEmulatorConfig(c DalvikEmulatorConfig) DalvikEmulatorConfig 
 }
 
 func (e *dalvikExecution) run() {
+	if !e.config.DisableXORFastPath {
+		e.xorLoop = findDalvikXORLoop(e)
+	}
 	pc := 0
 	for pc >= 0 && pc < len(e.mir) {
+		if e.xorLoop != nil {
+			e.xorLoop.observe(e, pc)
+		}
 		if e.result.Steps >= e.config.MaxSteps {
 			e.stop(DalvikEmulationBudgetExhausted, "instruction budget exhausted")
 			return
@@ -455,7 +635,25 @@ func (e *dalvikExecution) step(pc int, insn MIRInsn) (int, bool) {
 		if !ok {
 			return e.abstain("unsupported conversion")
 		}
-		return e.setAndContinue(insn.Dst, intValue(v, insn.DataType == TypeLong, "convert", true), next)
+		if pc >= len(e.method.RawInsns) || e.method.RawInsns[pc].Offset != insn.Offset {
+			return e.abstain("missing conversion opcode")
+		}
+		wide := false
+		switch e.method.RawInsns[pc].Op {
+		case 0x81: // int-to-long
+			v, wide = int64(int32(v)), true
+		case 0x84: // long-to-int
+			v = int64(int32(v))
+		case 0x8d: // int-to-byte
+			v = int64(int8(v))
+		case 0x8e: // int-to-char
+			v = int64(uint16(v))
+		case 0x8f: // int-to-short
+			v = int64(int16(v))
+		default:
+			return e.abstain("floating-point conversion is outside the pure subset")
+		}
+		return e.setAndContinue(insn.Dst, intValue(v, wide, "convert", true), next)
 	case MIR_CMP:
 		a, ok := e.integral(insn.Src1)
 		if !ok {
@@ -474,6 +672,12 @@ func (e *dalvikExecution) step(pc int, insn MIRInsn) (int, bool) {
 		return e.setAndContinue(insn.Dst, intValue(v, false, "compare", true), next)
 	case MIR_IF:
 		a, ok := e.integralOrNull(insn.Src1)
+		if !ok && insn.Src2 < 0 && (insn.Cond == CondEQZ || insn.Cond == CondNEZ || insn.Cond == CondEQ || insn.Cond == CondNE) {
+			value, known := e.reg(insn.Src1)
+			if known && (value.kind == emuString || value.kind == emuArrayValue || value.kind == emuObject) {
+				a, ok = 1, true // A concrete reference is non-null; no reference identity is inferred.
+			}
+		}
 		if !ok {
 			return e.abstain("unknown branch condition")
 		}
@@ -545,9 +749,28 @@ func (e *dalvikExecution) step(pc int, insn MIRInsn) (int, bool) {
 		if !ok || value.kind == emuUnknown {
 			return e.abstain("unknown array value")
 		}
+		if arrayValue.array.typeName == "[B" || arrayValue.array.typeName == "[C" || arrayValue.array.typeName == "[S" || arrayValue.array.typeName == "[Z" || arrayValue.array.typeName == "[I" {
+			if !isIntegral(value) {
+				return e.abstain("non-integral primitive array value")
+			}
+			switch arrayValue.array.typeName {
+			case "[B":
+				value.i = int64(int8(value.i))
+			case "[C":
+				value.i = int64(uint16(value.i))
+			case "[S":
+				value.i = int64(int16(value.i))
+			case "[Z":
+				value.i &= 1
+			case "[I":
+				value.i = int64(int32(value.i))
+			}
+			value.kind = emuInt
+		}
 		value.transformed = true
 		value.ops = append(value.ops, "array-put")
 		arrayValue.array.elements[index] = value
+		arrayValue.array.transformedState = 2 // Every successful aput marks its element transformed.
 		arrayValue.transformed = true
 		arrayValue.ops = append(arrayValue.ops, "array-put")
 		if arrayValue.staticOrigin != "" && e.allowStaticWrites {
@@ -579,6 +802,7 @@ func (e *dalvikExecution) step(pc int, insn MIRInsn) (int, bool) {
 		for i, v := range values {
 			arrayValue.array.elements[i] = intValue(v, false, "fill-array-data", true)
 		}
+		arrayValue.array.transformedState = 0
 		arrayValue.transformed = true
 		arrayValue.ops = append(arrayValue.ops, "fill-array-data")
 		if arrayValue.staticOrigin != "" && e.allowStaticWrites {
@@ -597,13 +821,17 @@ func (e *dalvikExecution) step(pc int, insn MIRInsn) (int, bool) {
 		return next, false
 	case MIR_NEW_INSTANCE:
 		typeName := e.method.References.Types[insn.RefIdx]
-		if typeName != "Ljava/lang/StringBuilder;" && typeName != "Ljava/lang/String;" {
+		owned := false
+		if e.session != nil && e.session.resolver != nil {
+			_, owned = e.session.resolver.Resolve(MethodDescriptor(typeName, "<init>", nil, "V"))
+		}
+		if typeName != "Ljava/lang/StringBuilder;" && typeName != "Ljava/lang/String;" && !pureCryptoAllocation(typeName) && !owned {
 			return e.abstain("unsupported object allocation")
 		}
 		if !e.reserve(1, 64) {
 			return 0, true
 		}
-		obj := &emuObjectValue{typeName: typeName}
+		obj := &emuObjectValue{typeName: typeName, owned: owned}
 		if typeName == "Ljava/lang/StringBuilder;" {
 			obj.builder = &strings.Builder{}
 		}
@@ -623,6 +851,9 @@ func (e *dalvikExecution) step(pc int, insn MIRInsn) (int, bool) {
 			return e.abstain("missing static field snapshot")
 		}
 		descriptor := field.Descriptor()
+		if descriptor == "Ljava/nio/charset/StandardCharsets;->UTF_8:Ljava/nio/charset/Charset;" {
+			return e.setAndContinue(insn.Dst, stringValue("UTF-8", "standard-charset", false), next)
+		}
 		owned, ok := e.staticTxn[descriptor]
 		if !ok {
 			owned, ok = e.session.statics.Resolve(descriptor)
@@ -738,8 +969,11 @@ func (e *dalvikExecution) invoke(insn MIRInsn, next int) (int, bool) {
 	}
 	desc := method.Descriptor()
 	result, mutatesReceiver, supported := e.summarizeCall(desc, args)
+	if e.result.Status == DalvikEmulationBudgetExhausted || e.result.Status == DalvikEmulationCancelled {
+		return 0, true
+	}
 	if !supported {
-		if insn.InvokeKind != InvokeStatic {
+		if insn.InvokeKind != InvokeStatic && insn.InvokeKind != InvokeVirtual && insn.InvokeKind != InvokeDirect {
 			return e.abstain("unsupported app invoke kind " + desc)
 		}
 		var reason string
@@ -755,8 +989,20 @@ func (e *dalvikExecution) invoke(insn MIRInsn, next int) (int, bool) {
 		receiverReg := int16(insn.Args()[0])
 		_ = e.setReg(receiverReg, args[0])
 	}
+	if strings.Contains(desc, ";-><init>(") && len(args) > 0 && args[0].object != nil && args[0].object.owned {
+		args[0].object.initialized = true
+	}
 	if result.kind != emuUnknown {
 		e.pending = result
+	}
+	if e.collectPrefix {
+		value := result
+		if mutatesReceiver && value.kind == emuUnknown && len(args) > 0 {
+			value = args[0]
+		}
+		if value.kind == emuString && e.acceptString(value.s, value.transformed) {
+			e.result.RecoveredValues = append(e.result.RecoveredValues, DalvikRecoveredValue{Value: value.s, Offset: insn.Offset, Source: "pure_prefix_call", Proof: "concrete pure call result before bounded evaluation stopped; later effects and runtime dispatch unverified", Operations: append([]string(nil), value.ops...)})
+		}
 	}
 	e.tracef("pure-call %s@%d", desc, insn.Offset)
 	return next, false
@@ -775,7 +1021,15 @@ func (e *dalvikExecution) summarizeAppCall(desc string, args []emuValue, offset 
 		e.appendCallProof(proof)
 		return emuValue{}, "unresolved app invoke " + desc, false
 	}
-	if !callee.IsStatic() {
+	if callee.IsStatic() && len(args) == 0 {
+		if value, summarized := e.summarizeOwnedSingleton(callee, offset); summarized {
+			proof.Status, proof.Reason = "completed", "verified stateless singleton accessor; shared cache and locking identity not evaluated"
+			e.appendCallProof(proof)
+			e.session.metrics.Completed++
+			return value, "", true
+		}
+	}
+	if !callee.IsStatic() && (len(args) == 0 || !statelessReceiver(args[0], callee.ClassName) || !args[0].object.initialized && callee.MethodName != "<init>") {
 		e.session.metrics.Impure++
 		proof.Status, proof.Reason = "impure", "non-static app invoke"
 		e.appendCallProof(proof)
@@ -810,6 +1064,7 @@ func (e *dalvikExecution) summarizeAppCall(desc string, args []emuValue, offset 
 		return emuValue{}, "unsupported app call arguments " + desc, false
 	}
 	if value, cached := e.session.cache[key]; cached {
+		value = cloneEmuValue(value)
 		e.session.metrics.CacheHits++
 		proof.Status, proof.CacheHit = "completed", true
 		e.appendCallProof(proof)
@@ -852,6 +1107,8 @@ func (e *dalvikExecution) summarizeAppCall(desc string, args []emuValue, offset 
 	frame.run()
 	delete(e.session.active, key)
 	e.result.Steps += frame.result.Steps
+	e.result.NativeXORBytes += frame.result.NativeXORBytes
+	e.result.ReplacedMIRSteps += frame.result.ReplacedMIRSteps
 	e.result.Branches += frame.result.Branches
 	e.result.Allocations += frame.result.Allocations
 	e.allocatedBytes += frame.allocatedBytes
@@ -894,6 +1151,9 @@ func bindStaticArguments(method OwnedDEXMethod, args []emuValue) ([]emuValue, st
 		return nil, "invalid callee register window " + method.Descriptor(), false
 	}
 	words := 0
+	if !method.IsStatic() {
+		words = 1
+	}
 	for _, parameter := range method.Parameters {
 		words += descriptorWordWidth(parameter)
 	}
@@ -903,6 +1163,13 @@ func bindStaticArguments(method OwnedDEXMethod, args []emuValue) ([]emuValue, st
 	registers := make([]emuValue, int(method.RegistersSize))
 	first := int(method.RegistersSize - method.InsSize)
 	argWord := 0
+	if !method.IsStatic() {
+		if len(args) == 0 || !statelessReceiver(args[0], method.ClassName) {
+			return nil, "instance method needs exact stateless receiver", false
+		}
+		registers[first] = args[0]
+		argWord = 1
+	}
 	for _, parameter := range method.Parameters {
 		value := args[argWord]
 		if value.kind == emuUnknown || value.kind == emuObject || value.wideHigh {
@@ -992,6 +1259,11 @@ func writeEmuDigestValue(h interface{ Write([]byte) (int, error) }, value emuVal
 				return false
 			}
 		}
+	case emuObject:
+		if value.object == nil || !statelessReceiver(value, value.object.typeName) {
+			return false
+		}
+		writeDigestBytes(h, []byte(value.object.typeName))
 	default:
 		return false
 	}
@@ -1054,6 +1326,11 @@ func ownedStaticFromEmuValue(value emuValue, typeName string) (OwnedStaticValue,
 			}
 			out.Elements[i] = element
 		}
+	case emuObject:
+		if value.object == nil || !statelessReceiver(value, value.object.typeName) || !value.object.initialized {
+			return OwnedStaticValue{}, false
+		}
+		out.Kind, out.TypeName = StaticObject, value.object.typeName
 	default:
 		return OwnedStaticValue{}, false
 	}
@@ -1079,6 +1356,11 @@ func emuValueFromOwnedStatic(value OwnedStaticValue) (emuValue, bool) {
 			array.elements[i] = element
 		}
 		out = emuValue{kind: emuArrayValue, array: array, transformed: value.Transformed}
+	case StaticObject:
+		if value.TypeName == "" {
+			return emuValue{}, false
+		}
+		out = emuValue{kind: emuObject, object: &emuObjectValue{typeName: value.TypeName, owned: true, initialized: true}}
 	default:
 		return emuValue{}, false
 	}
@@ -1095,38 +1377,59 @@ func cloneEmuValue(value emuValue) emuValue {
 			out.array.elements[i] = cloneEmuValue(value.array.elements[i])
 		}
 	}
+	if value.object != nil && value.object.crypto != nil {
+		object := *value.object
+		crypto := *object.crypto
+		crypto.key = append([]byte(nil), crypto.key...)
+		crypto.iv = append([]byte(nil), crypto.iv...)
+		crypto.password = append([]byte(nil), crypto.password...)
+		crypto.salt = append([]byte(nil), crypto.salt...)
+		object.crypto = &crypto
+		out.object = &object
+	}
+	if value.object != nil && value.object.owned {
+		object := *value.object
+		out.object = &object
+	}
 	return out
 }
 
 func (e *dalvikExecution) summarizeCall(desc string, args []emuValue) (emuValue, bool, bool) {
+	if isPureCryptoDescriptor(desc) || isPureStringCryptoDescriptor(desc) {
+		return e.summarizeCryptoCall(desc, args)
+	}
 	op := "pure-call:" + desc
 	switch desc {
 	case "Ljava/lang/String;->length()I":
-		if len(args) == 1 && args[0].kind == emuString {
-			return intValue(int64(len([]rune(args[0].s))), false, op, args[0].transformed), false, true
+		if len(args) == 1 && args[0].kind == emuString && utf8.ValidString(args[0].s) {
+			return intValue(int64(len(utf16.Encode([]rune(args[0].s)))), false, op, args[0].transformed), false, true
 		}
 	case "Ljava/lang/String;->charAt(I)C":
-		if len(args) == 2 && args[0].kind == emuString && isIntegral(args[1]) {
-			r := []rune(args[0].s)
+		if len(args) == 2 && args[0].kind == emuString && utf8.ValidString(args[0].s) && isIntegral(args[1]) {
+			r := utf16.Encode([]rune(args[0].s))
 			i := args[1].i
 			if i >= 0 && i < int64(len(r)) {
 				return intValue(int64(r[i]), false, op, true), false, true
 			}
 		}
 	case "Ljava/lang/String;->substring(I)Ljava/lang/String;":
-		if len(args) == 2 && args[0].kind == emuString && isIntegral(args[1]) {
-			r := []rune(args[0].s)
+		if len(args) == 2 && args[0].kind == emuString && utf8.ValidString(args[0].s) && isIntegral(args[1]) {
+			r := utf16.Encode([]rune(args[0].s))
 			i := args[1].i
 			if i >= 0 && i <= int64(len(r)) {
-				return e.boundedString(string(r[i:]), op, args...), false, true
+				if value, ok := strictUTF16String(r[i:]); ok {
+					return e.boundedString(value, op, args...), false, true
+				}
 			}
 		}
 	case "Ljava/lang/String;->substring(II)Ljava/lang/String;":
-		if len(args) == 3 && args[0].kind == emuString && isIntegral(args[1]) && isIntegral(args[2]) {
-			r := []rune(args[0].s)
+		if len(args) == 3 && args[0].kind == emuString && utf8.ValidString(args[0].s) && isIntegral(args[1]) && isIntegral(args[2]) {
+			r := utf16.Encode([]rune(args[0].s))
 			a, b := args[1].i, args[2].i
 			if a >= 0 && b >= a && b <= int64(len(r)) {
-				return e.boundedString(string(r[a:b]), op, args...), false, true
+				if value, ok := strictUTF16String(r[a:b]); ok {
+					return e.boundedString(value, op, args...), false, true
+				}
 			}
 		}
 	case "Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;":
@@ -1134,8 +1437,8 @@ func (e *dalvikExecution) summarizeCall(desc string, args []emuValue) (emuValue,
 			return e.boundedString(args[0].s+args[1].s, op, args...), false, true
 		}
 	case "Ljava/lang/String;->toCharArray()[C":
-		if len(args) == 1 && args[0].kind == emuString {
-			r := []rune(args[0].s)
+		if len(args) == 1 && args[0].kind == emuString && utf8.ValidString(args[0].s) {
+			r := utf16.Encode([]rune(args[0].s))
 			if !e.reserve(1, len(r)*4) {
 				return emuValue{}, false, true
 			}
@@ -1145,13 +1448,33 @@ func (e *dalvikExecution) summarizeCall(desc string, args []emuValue) (emuValue,
 			}
 			return emuValue{kind: emuArrayValue, array: array, transformed: true, ops: []string{op}}, false, true
 		}
-	case "Ljava/lang/String;-><init>([B)V", "Ljava/lang/String;-><init>([C)V":
-		if len(args) == 2 && args[0].kind == emuObject && args[1].kind == emuArrayValue {
+	case "Ljava/lang/String;-><init>([B)V", "Ljava/lang/String;-><init>([C)V", "Ljava/lang/String;-><init>([BLjava/nio/charset/Charset;)V":
+		charsetOK := len(args) == 2 || (len(args) == 3 && args[2].kind == emuString && args[2].s == "UTF-8")
+		if charsetOK && args[0].kind == emuObject && args[1].kind == emuArrayValue {
 			s, ok := arrayToString(args[1].array)
 			if ok && len(s) <= e.config.MaxStringBytes {
 				args[0].kind, args[0].s, args[0].transformed = emuString, s, true
 				args[0].ops = append(combineOps(args[1]), op)
 				return emuValue{}, true, true
+			}
+		}
+	case "Ljava/lang/Integer;->rotateLeft(II)I", "Ljava/lang/Integer;->rotateRight(II)I":
+		if len(args) == 2 && isIntegral(args[0]) && isIntegral(args[1]) {
+			shift := int(args[1].i & 31)
+			if strings.Contains(desc, "rotateRight") {
+				shift = -shift
+			}
+			return intValue(int64(int32(bits.RotateLeft32(uint32(args[0].i), shift))), false, op, true), false, true
+		}
+	case "Ljava/lang/System;->arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V":
+		if len(args) == 5 && args[0].kind == emuArrayValue && args[2].kind == emuArrayValue &&
+			isIntegral(args[1]) && isIntegral(args[3]) && isIntegral(args[4]) && args[0].array != nil && args[2].array != nil && args[0].array.typeName == args[2].array.typeName {
+			source, dest, count := args[1].i, args[3].i, args[4].i
+			if count >= 0 && source >= 0 && dest >= 0 && count <= int64(len(args[0].array.elements)) && count <= int64(len(args[2].array.elements)) &&
+				source <= int64(len(args[0].array.elements))-count && dest <= int64(len(args[2].array.elements))-count {
+				copy(args[2].array.elements[dest:dest+count], args[0].array.elements[source:source+count])
+				args[2].array.transformedState = 0
+				return emuValue{}, false, true
 			}
 		}
 	case "Ljava/lang/StringBuilder;-><init>()V":
@@ -1322,7 +1645,15 @@ func (e *dalvikExecution) methodEligibility(method OwnedDEXMethod, allowStaticWr
 	visiting[cacheKey] = struct{}{}
 	defer delete(visiting, cacheKey)
 	result := methodEligibility{Eligible: true}
-	for _, insn := range LowerToMIR(method.RawInsns) {
+	insns := LowerToMIR(method.RawInsns)
+	reachable, valid := normalPureReachability(method, insns, e.config.MaxSwitchEntries)
+	if !valid {
+		return methodEligibility{Reason: "invalid normal control flow"}
+	}
+	for i, insn := range insns {
+		if !reachable[i] {
+			continue
+		}
 		switch insn.Kind {
 		case MIR_UNKNOWN, MIR_THROW, MIR_MONITOR_ENTER, MIR_MONITOR_EXIT, MIR_MOVE_EXCEPTION:
 			result = methodEligibility{Reason: fmt.Sprintf("unsupported side effect %d", insn.Kind)}
@@ -1344,14 +1675,19 @@ func (e *dalvikExecution) methodEligibility(method OwnedDEXMethod, allowStaticWr
 			if isAllowlistedPureDescriptor(desc) {
 				break
 			}
-			if insn.InvokeKind != InvokeStatic || e.session == nil || e.session.resolver == nil {
+			if (insn.InvokeKind != InvokeStatic && insn.InvokeKind != InvokeDirect && insn.InvokeKind != InvokeVirtual) || e.session == nil || e.session.resolver == nil {
 				result = methodEligibility{Reason: "non-pure invoke " + desc}
 				break
 			}
 			callee, found := e.session.resolver.Resolve(desc)
-			if !found || !callee.IsStatic() {
+			if !found {
 				result = methodEligibility{Reason: "unresolved app invoke " + desc}
 				break
+			}
+			if constructor, matched := singletonAccessorShape(callee, e.config.MaxSwitchEntries); matched {
+				if target, exists := e.session.resolver.Resolve(constructor.Descriptor()); exists {
+					callee = target
+				}
 			}
 			child := e.methodEligibility(callee, false, visiting)
 			if !child.Eligible {
@@ -1369,6 +1705,9 @@ func (e *dalvikExecution) methodEligibility(method OwnedDEXMethod, allowStaticWr
 }
 
 func isAllowlistedPureDescriptor(desc string) bool {
+	if isPureCryptoDescriptor(desc) || isPureStringCryptoDescriptor(desc) {
+		return true
+	}
 	switch desc {
 	case "Ljava/lang/String;->length()I",
 		"Ljava/lang/String;->charAt(I)C",
@@ -1378,6 +1717,10 @@ func isAllowlistedPureDescriptor(desc string) bool {
 		"Ljava/lang/String;->toCharArray()[C",
 		"Ljava/lang/String;-><init>([B)V",
 		"Ljava/lang/String;-><init>([C)V",
+		"Ljava/lang/String;-><init>([BLjava/nio/charset/Charset;)V",
+		"Ljava/lang/System;->arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V",
+		"Ljava/lang/Integer;->rotateLeft(II)I",
+		"Ljava/lang/Integer;->rotateRight(II)I",
 		"Ljava/lang/StringBuilder;-><init>()V",
 		"Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;",
 		"Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;",
@@ -1403,15 +1746,33 @@ func builderValue(v emuValue) bool {
 	return v.kind == emuObject && v.object != nil && v.object.builder != nil
 }
 func arrayTransformed(a *emuArray) bool {
+	if a.transformedState != 0 {
+		return a.transformedState == 2
+	}
 	for _, value := range a.elements {
 		if value.transformed {
+			a.transformedState = 2
 			return true
 		}
 	}
+	a.transformedState = 1
 	return false
 }
 func arrayToString(a *emuArray) (string, bool) {
 	if a == nil {
+		return "", false
+	}
+	if a.typeName == "[C" {
+		chars := make([]uint16, len(a.elements))
+		for i, value := range a.elements {
+			if !isIntegral(value) || value.i < 0 || value.i > 65535 {
+				return "", false
+			}
+			chars[i] = uint16(value.i)
+		}
+		return strictUTF16String(chars)
+	}
+	if a.typeName != "[B" {
 		return "", false
 	}
 	var b strings.Builder
@@ -1419,13 +1780,25 @@ func arrayToString(a *emuArray) (string, bool) {
 		if !isIntegral(value) {
 			return "", false
 		}
-		if a.typeName == "[B" {
-			b.WriteByte(byte(value.i))
-		} else {
-			b.WriteRune(rune(value.i))
-		}
+		b.WriteByte(byte(value.i))
 	}
 	return b.String(), true
+}
+
+// Go strings cannot preserve Java strings containing isolated UTF-16 surrogate
+// units. Abstain instead of replacing such units with an invented U+FFFD value.
+func strictUTF16String(chars []uint16) (string, bool) {
+	for i := 0; i < len(chars); i++ {
+		if chars[i] >= 0xd800 && chars[i] <= 0xdbff {
+			if i+1 >= len(chars) || chars[i+1] < 0xdc00 || chars[i+1] > 0xdfff {
+				return "", false
+			}
+			i++
+		} else if chars[i] >= 0xdc00 && chars[i] <= 0xdfff {
+			return "", false
+		}
+	}
+	return string(utf16.Decode(chars)), true
 }
 
 func decodeAndroidBase64(s string, flags int64) ([]byte, error) {

@@ -18,9 +18,10 @@
 // (const*/or-int propagation, destination invalidation on every other write).
 //
 //   flags & FLAG_IMMUTABLE (0x04000000)          → safe, no finding
-//   flags & FLAG_MUTABLE  (0x02000000)           → explicit mutable (critical)
-//   known const without either                   → missing immutability (critical)
-//   flags register not resolvable                → medium-confidence finding
+//   flags & FLAG_MUTABLE  (0x02000000)           → explicit mutable inventory
+//   known const without either                   → implicit mutability review
+//   flags register not resolvable                → unresolved review
+// The flags alone do not establish token exposure or an injectable operation.
 
 package pipeline
 
@@ -71,8 +72,8 @@ func detectPendingIntentInMethod(m *types.SmaliMethod, class *types.SmaliClass, 
 	// produced by or-int: such constants are typically built across runtime
 	// branches (compat wrappers add FLAG_MUTABLE conditionally), so the value
 	// at the call site may differ from the linearly-tracked one — those call
-	// sites stay review-grade, while a plain `const` flags register is a
-	// definite missing-FLAG_IMMUTABLE vulnerability.
+	// sites stay review-grade. A plain `const` establishes a flag value,
+	// not token exposure or an exploitable operation.
 	ints := make(map[string]int64, 16)
 	assembled := make(map[string]bool, 8)
 
@@ -162,6 +163,9 @@ func evalPendingIntentCallSite(
 		match.Confidence = confidence
 		match.EvidenceType = "smali_ast_dataflow"
 		match.Severity = severity
+		match.Metadata = map[string]string{"finding_kind": "inventory", "title": "PendingIntent API observation"}
+		match.Score = 2
+		match.ReasonForSeverity = "PendingIntent flags are an API surface observation; an untrusted token recipient and injectable operation have not been established."
 		match.Explanation = &finding.Explanation{Status: "needs_review", Summary: desc,
 			Conditions:  []string{evidence},
 			Limitations: []string{"Mutability alone does not establish an exploit. A token recipient, unspecified Intent fields and the executed operation must be checked."},
@@ -175,18 +179,15 @@ func evalPendingIntentCallSite(
 		// Correct usage — explicitly immutable.
 		return
 	case resolved && flags&piFlagMutable != 0:
-		emit(types.CategoryPendingIntentVuln, "PendingIntent uses FLAG_MUTABLE. If the token is shared with an untrusted recipient, unspecified Intent fields may be filled in. Review whether mutability is required (for example, inline reply)",
-			"PendingIntent;->"+call.method+" FLAG_MUTABLE", "high", types.SeverityMedium)
+		emit(types.CategoryPendingIntentReview, "PendingIntent uses FLAG_MUTABLE. If the token is shared with an untrusted recipient, unspecified Intent fields may be filled in. Review whether mutability is required (for example, inline reply)",
+			"PendingIntent;->"+call.method+" FLAG_MUTABLE", "high", types.SeverityInfo)
 	case resolved && !assembled[flagsReg]:
-		// A plain `const` with neither mutability bit is a fully-known flag
-		// value: the register was never rewritten and no or-int assembly can
-		// contribute extra bits at runtime. This is the classic
-		// missing-FLAG_IMMUTABLE vulnerability (targetSdk 31+ makes the
-		// PendingIntent throw or the implicit mutability becomes a hijack
-		// surface for untrusted recipients).
-		emit(types.CategoryPendingIntentVuln, "PendingIntent is created without FLAG_IMMUTABLE or FLAG_MUTABLE. The flags register is a plain constant (0x"+
-			strconv.FormatInt(flags, 16)+"), so the call site relies on implicit mutability: an untrusted recipient may fill in unspecified Intent fields or return a crafted Intent. Pass FLAG_IMMUTABLE when the PendingIntent does not need mutation",
-			"PendingIntent;->"+call.method+" flags=0x"+strconv.FormatInt(flags, 16)+" missing FLAG_IMMUTABLE", "high", types.SeverityMedium)
+		// Legacy-target apps may create an implicitly mutable token on modern
+		// devices too. Older targetSdk is not evidence of safety. Conversely,
+		// missing flags by themselves prove neither exposure nor injection.
+		emit(types.CategoryPendingIntentReview, "PendingIntent flags=0x"+
+			strconv.FormatInt(flags, 16)+" contain no explicit mutability flag. Where accepted by the platform, the token is implicitly mutable; an exploitable token recipient or unspecified Intent fields have not been established. FLAG_IMMUTABLE is available from API 23; apps targeting API 31+ must declare mutability on Android 12+",
+			"PendingIntent;->"+call.method+" flags=0x"+strconv.FormatInt(flags, 16)+" (implicit mutability)", "high", types.SeverityInfo)
 	case resolved:
 		// An or-int assembled constant with neither mutability bit: compat
 		// wrappers typically build flags across runtime branches (e.g. add

@@ -29,7 +29,7 @@ var (
 
 	// Fields
 	fieldRegex = regexp.MustCompile(
-		`\.field\s+((?:public|private|protected|static|final|volatile|transient|synthetic|enum)\s+)*([^\s:]+):(\S+)`)
+		`\.field\s+((?:(?:public|private|protected|static|final|volatile|transient|synthetic|enum)\s+)*)([^\s:]+):(\S+)`)
 
 	// Methods
 	methodStartRegex = regexp.MustCompile(
@@ -136,6 +136,16 @@ func (p *SmaliParser) Lines() []string { return p.lines }
 
 // Parse - ONLY parsing, NO analysis!
 func (p *SmaliParser) Parse() (*types.SmaliClass, error) {
+	return p.parse(true)
+}
+
+// ParseSignatures retains class/field declarations and method signatures,
+// without decoding instructions. Intended for already classified SDK leaves.
+func (p *SmaliParser) ParseSignatures() (*types.SmaliClass, error) {
+	return p.parse(false)
+}
+
+func (p *SmaliParser) parse(bodies bool) (*types.SmaliClass, error) {
 	class := &types.SmaliClass{
 		Interfaces: make([]string, 0),
 		Fields:     make([]types.SmaliField, 0),
@@ -145,7 +155,7 @@ func (p *SmaliParser) Parse() (*types.SmaliClass, error) {
 	p.parseClassHeader(class)
 	p.extractClassMetadata(class)
 	p.parseFields(class)
-	p.parseMethods(class)
+	p.parseMethods(class, bodies)
 
 	return class, nil
 }
@@ -309,7 +319,7 @@ func (p *SmaliParser) classifyType(typeStr string) (kind, baseType string) {
 // METHOD PARSING
 // ============================================================================
 
-func (p *SmaliParser) parseMethods(class *types.SmaliClass) {
+func (p *SmaliParser) parseMethods(class *types.SmaliClass, bodies bool) {
 	var currentMethod *types.SmaliMethod
 	methodStartLine := 0
 
@@ -323,9 +333,11 @@ func (p *SmaliParser) parseMethods(class *types.SmaliClass) {
 
 		case trimmed == ".end method" && currentMethod != nil:
 			currentMethod.LineEnd = i + 1
-			p.parseMethodBody(currentMethod, p.lines[methodStartLine:i+1], methodStartLine)
-			p.calculateMetrics(currentMethod)
-			p.analyzeSuspicion(currentMethod)
+			if bodies {
+				p.parseMethodBody(currentMethod, p.lines[methodStartLine:i+1], methodStartLine)
+				p.calculateMetrics(currentMethod)
+				p.analyzeSuspicion(currentMethod)
+			}
 			class.Methods = append(class.Methods, *currentMethod)
 			currentMethod = nil
 

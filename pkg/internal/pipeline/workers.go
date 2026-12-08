@@ -20,7 +20,6 @@ import (
 	"mega-analyzer/pkg/internal/cfg"
 	"mega-analyzer/pkg/internal/contentcache"
 	deobfuscator "mega-analyzer/pkg/internal/deobfuscation"
-	dexiradapters "mega-analyzer/pkg/internal/dexir/adapters"
 	"mega-analyzer/pkg/internal/parser"
 	"mega-analyzer/pkg/internal/types"
 	"mega-analyzer/pkg/logger"
@@ -168,6 +167,17 @@ func (p *Pipeline) worker(ctx context.Context, jobs <-chan FileJob, results chan
 
 // processJobSafe оборачивает processFile в panic recovery.
 func (p *Pipeline) processJobSafe(ctx context.Context, job FileJob, results chan<- *types.FileAnalysis) {
+	coverageReason := "physical file analysis did not complete"
+	defer func() {
+		p.jobCoverageMu.Lock()
+		if p.jobCoverage == nil {
+			p.jobCoverage = make(map[string]physicalJobCoverage)
+		}
+		state := p.jobCoverage[job.Path]
+		state.reason = coverageReason
+		p.jobCoverage[job.Path] = state
+		p.jobCoverageMu.Unlock()
+	}()
 	p.startActiveJob(job)
 	defer p.finishActiveJob(job.RelPath)
 	// FilesProcessed counts physical jobs, including parse failures and
@@ -180,6 +190,7 @@ func (p *Pipeline) processJobSafe(ctx context.Context, job FileJob, results chan
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			coverageReason = "physical file analysis stopped after a worker panic"
 			logger.Error("Worker panic recovered",
 				"file", job.RelPath,
 				"panic", r,
@@ -195,12 +206,19 @@ func (p *Pipeline) processJobSafe(ctx context.Context, job FileJob, results chan
 
 	if isDEX {
 		p.updateActiveJob(job.RelPath, "parsing DEX", 0, 0)
-		p.processDEXJob(ctx, job, results)
+		coverageReason = p.processDEXJob(ctx, job, results)
 		return
 	}
 
 	analysis := p.processFile(ctx, job)
 	p.sendAnalysis(ctx, results, analysis)
+	if ctx.Err() != nil {
+		coverageReason = "physical file analysis or result delivery was cancelled"
+	} else if analysis != nil && analysis.ParseError == "" {
+		coverageReason = ""
+	} else if analysis != nil {
+		coverageReason = "physical file could not be fully read or parsed"
+	}
 }
 
 func (p *Pipeline) sendAnalysis(ctx context.Context, results chan<- *types.FileAnalysis, analysis *types.FileAnalysis) {
@@ -218,11 +236,12 @@ func (p *Pipeline) sendAnalysis(ctx context.Context, results chan<- *types.FileA
 
 // processDEXJob parses a physical DEX once and feeds one class IR at a time to
 // the existing matchers/detectors. No Smali file or compact stream is written.
-func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<- *types.FileAnalysis) {
+func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<- *types.FileAnalysis) string {
 	p.stats.BytesProcessed.Add(job.Size)
 
 	type dexClassTask struct {
 		className string
+		padding   bool
 		ir        []byte
 		methods   []apkloader.OwnedDEXMethod
 		resolver  *apkloader.OwnedMethodResolver
@@ -234,11 +253,25 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 		workerCount = 1
 	}
 
-	classChan := make(chan dexClassTask, workerCount*16)
+	// Keep a small number of class IRs queued per DEX. Every simultaneous
+	// outer DEX job owns its own channel, so a workerCount*16 buffer multiplied
+	// across several DEX inputs retained large IR payloads unnecessarily.
+	classChan := make(chan dexClassTask, workerCount*2)
 	var wg sync.WaitGroup
+	var closeClassOnce sync.Once
+	closeClassChan := func() { closeClassOnce.Do(func() { close(classChan) }) }
+	defer func() {
+		// A panic in the DEX producer must release class workers waiting on the
+		// channel before processJobSafe recovers the outer worker panic.
+		closeClassChan()
+		wg.Wait()
+	}()
 	sem := p.dexClassSemaphore()
 	var classesDone atomic.Int64
 	var classesTotal atomic.Int64
+	var paddingClasses atomic.Int64
+	var paddingMethods atomic.Int64
+	var classFailed atomic.Bool
 
 	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
@@ -273,6 +306,7 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 					defer func() {
 						<-sem
 						if r := recover(); r != nil {
+							classFailed.Store(true)
 							logger.Error("DEX class worker panic recovered",
 								"file", job.RelPath, "class", task.className,
 								"panic", r, "stack", string(debug.Stack()))
@@ -287,7 +321,10 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 						}
 					}()
 					p.stats.ClassesAnalyzed.Add(1)
-					p.stats.MethodsAnalyzed.Add(int64(bytes.Count(task.ir, []byte(".method "))))
+					methods, native := dexMethodDeclarations(task.ir)
+					p.stats.MethodsAnalyzed.Add(int64(methods))
+					p.stats.DEXMethods.Add(int64(methods))
+					p.stats.DEXNativeMethods.Add(int64(native))
 					virtualJob := FileJob{
 						Path: job.Path,
 						// Use a conventional smali path only as an in-memory identity.
@@ -298,7 +335,26 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 						Type:    types.FileTypeSmali,
 						Size:    int64(len(task.ir)),
 					}
-					analysis := p.processContent(ctx, virtualJob, task.ir)
+					if serviceClassDescriptor(task.className) == mosaicBridgeDescriptor {
+						p.recordMosaicBridge(virtualJob.RelPath)
+					}
+					var analysis *types.FileAnalysis
+					if task.padding {
+						// The DEX parser checked every instruction, string and external
+						// reference. Retain declarations for the graph; expensive CFG,
+						// deobfuscation and category scans add no behavior to these bodies.
+						analysis = types.NewFileAnalysis(virtualJob.RelPath, types.FileTypeDex, virtualJob.Size)
+						analysis.TrivialPadding = true
+						analysis.SmaliClass, _ = parser.NewSmaliParser(string(task.ir)).ParseSignatures()
+						classification := p.filter.ClassifyForPipeline(classificationPath(virtualJob.RelPath))
+						analysis.IsAppCode = classification.IsAppCode || virtualJob.ForceAppCode
+						analysis.IsLibrary = classification.IsLibrary && !analysis.IsAppCode
+						analysis.Importance = classification.Importance
+						paddingClasses.Add(1)
+						paddingMethods.Add(int64(methods))
+					} else {
+						analysis = p.processContent(ctx, virtualJob, task.ir)
+					}
 					if analysis != nil {
 						// Report the real source format; Smali exists only as an in-memory
 						// detector grammar and is never exposed as a generated file.
@@ -325,16 +381,18 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 		// with the number of classes in the DEX. IR buffers are fresh per
 		// class, so ownership transfers to the queue with no extra copy.
 		irErr = apkloader.StreamOwnedBundleFile(ctx, job.Path, apkloader.OwnedDEXOptions{
-			EnableHyperion:      true,
-			MinCandidateScore:   4,
-			MaxReachableDepth:   3,
-			MaxReachableMethods: 256,
-			MaxOwnedCodeUnits:   1 << 20,
+			PriorityClassPrefix:     p.result.AppPackage,
+			CompactTrivialPaddingIR: true,
+			EnableHyperion:          true,
+			MinCandidateScore:       4,
+			MaxReachableDepth:       3,
+			MaxReachableMethods:     256,
+			MaxOwnedCodeUnits:       1 << 20,
 		}, func(class apkloader.DEXClassIR, env *apkloader.OwnedEnvironment) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case classChan <- dexClassTask{className: class.ClassName, ir: class.IR, methods: class.Methods, resolver: env.Resolver, statics: env.Statics}:
+			case classChan <- dexClassTask{className: class.ClassName, ir: class.IR, padding: class.TrivialPadding, methods: class.Methods, resolver: env.Resolver, statics: env.Statics}:
 				return nil
 			}
 		}, func(done, total int) {
@@ -342,11 +400,11 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 			p.updateActiveJob(job.RelPath, "DEX classes", classesDone.Load(), int64(total))
 		})
 	} else {
-		irErr = apkloader.WalkDEXClassOwnedFileProgress(ctx, job.Path, apkloader.OwnedDEXOptions{}, func(class apkloader.DEXClassIR) error {
+		irErr = apkloader.WalkDEXClassOwnedFileProgress(ctx, job.Path, apkloader.OwnedDEXOptions{PriorityClassPrefix: p.result.AppPackage, CompactTrivialPaddingIR: true}, func(class apkloader.DEXClassIR) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case classChan <- dexClassTask{className: class.ClassName, ir: class.IR}:
+			case classChan <- dexClassTask{className: class.ClassName, ir: class.IR, padding: class.TrivialPadding}:
 				return nil
 			}
 		}, func(done, total int) {
@@ -357,7 +415,7 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 		})
 	}
 
-	close(classChan)
+	closeClassChan()
 	wg.Wait()
 	p.updateActiveJob(job.RelPath, "DEX classes", classesDone.Load(), classesTotal.Load())
 	// A DEX with no class definitions is still one declared work unit. Likewise,
@@ -374,16 +432,27 @@ func (p *Pipeline) processDEXJob(ctx context.Context, job FileJob, results chan<
 		content, readErr := boundedfile.ReadFile(job.Path, 64<<20)
 		if readErr != nil {
 			p.stats.FilesFailed.Add(1)
-			return
+			return "DEX parsing and raw inspection failed"
 		}
 		rawAnalysis := p.processContent(ctx, job, content)
 		if rawAnalysis != nil {
 			rawAnalysis.ParseError = irErr.Error()
 		}
 		p.sendAnalysis(ctx, results, rawAnalysis)
-		return
+		return "DEX could not be fully parsed; raw inspection is partial"
 	}
 	p.stats.FilesParsed.Add(1)
+	p.recordPhysicalParsed(job.Path)
+	if paddingClasses.Load() >= 128 {
+		p.sendAnalysis(ctx, results, dexPaddingInventory(job, paddingClasses.Load(), paddingMethods.Load()))
+	}
+	if ctx.Err() != nil {
+		return "DEX class analysis or result delivery was cancelled"
+	}
+	if classFailed.Load() {
+		return "one or more DEX class analyses failed"
+	}
+	return ""
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -418,6 +487,7 @@ func (p *Pipeline) processFile(ctx context.Context, job FileJob) *types.FileAnal
 	content = decodeBinaryManifest(job.RelPath, job.Type, content)
 
 	p.stats.FilesParsed.Add(1)
+	p.recordPhysicalParsed(job.Path)
 	if job.Type == types.FileTypeSmali {
 		p.stats.ClassesAnalyzed.Add(1)
 		p.stats.MethodsAnalyzed.Add(int64(bytes.Count(content, []byte(".method "))))
@@ -447,7 +517,9 @@ func (p *Pipeline) processContent(ctx context.Context, job FileJob, content []by
 
 	// Library names affect attribution and scoring, never whether untrusted
 	// content reaches the parsers and security detectors.
-	classification := p.filter.ClassifyForPipeline(job.RelPath)
+	// classificationPath strips embedded-container provenance so the SDK
+	// classifier sees the in-container path (androidx/... stays library).
+	classification := p.filter.ClassifyForPipeline(classificationPath(job.RelPath))
 	isAppCode := classification.IsAppCode || job.ForceAppCode
 
 	buffer := newFileBuffer(content)
@@ -491,7 +563,13 @@ func (p *Pipeline) processContent(ctx context.Context, job FileJob, content []by
 		analysis.Matches = p.matcher.MatchContentWithFilterLower(
 			buffer.String(), buffer.LowerString(), job.RelPath, isAppCode,
 		)
+		if job.Type == types.FileTypeNative {
+			refineNativeCryptoReferences(content, analysis)
+		}
 		p.stats.InternalTimings.PatternMatch.Record(time.Since(t0pm))
+	}
+	if job.Type == types.FileTypeNative {
+		inspectELFReadOnlyData(content, analysis)
 	}
 
 	// ── Smali AST (parsed BEFORE detectors) ─────────────────────────────────
@@ -503,7 +581,11 @@ func (p *Pipeline) processContent(ctx context.Context, job FileJob, content []by
 	smaliCompact := job.Type == types.FileTypeSmali &&
 		strings.Contains(filepath.ToSlash(job.RelPath), "smali_compact/")
 	if job.Type == types.FileTypeSmali && !smaliCompact {
-		p.processSmali(analysis, buffer.String())
+		if job.ParsedClass != nil && job.ParsedLines != nil {
+			p.processSmaliClass(analysis, job.ParsedClass, job.ParsedLines)
+		} else {
+			p.processSmali(analysis, buffer.String())
+		}
 	}
 
 	var precomputedPiracy *[]types.Match
@@ -550,6 +632,7 @@ func (p *Pipeline) processContent(ctx context.Context, job FileJob, content []by
 		PrecomputedPiracy:    precomputedPiracy,
 		PiracyDuration:       piracyDuration,
 		PrecomputedDetectors: precomputedDetectors,
+		DeferOrderStateful:   job.DeferOrderStatefulDetectors,
 	}
 
 	t0det := time.Now()
@@ -569,6 +652,7 @@ func (p *Pipeline) processContent(ctx context.Context, job FileJob, content []by
 		}
 	case types.FileTypeXML:
 		p.processXML(analysis, content, contentLower)
+		retainResourceNetworkReferences(analysis, content)
 	case types.FileTypeMedia:
 		engine := media.NewForensicEngine()
 		res := engine.Analyze(content, job.RelPath, job.RelPath)
@@ -577,49 +661,41 @@ func (p *Pipeline) processContent(ctx context.Context, job FileJob, content []by
 		if res.RiskScore > 0 {
 			// Compressed formats (MP3/OGG/PNG/JPEG/...) sit at entropy
 			// 7.8–7.95 by design, so entropy-only findings there are expected
-			// and never anomalous. Only corroborated signals (polyglot,
-			// embedded executable/archive) may score such files.
+			// and never anomalous. Format/payload indicators may prioritize
+			// review, but cannot establish malware on their own.
 			entropyExpected := isCompressedMediaPath(job.RelPath) ||
 				media.IsExpectedHighEntropy(res.Classification.PrimaryFormat)
-			hasRealThreat := res.Classification.IsPolyglot
+			hasStructuralEvidence := res.Classification.IsPolyglot
 			for _, r := range res.Regions {
 				if r.FusedSeverity > 0.6 && regionHasCorroboratingSignal(r) {
-					hasRealThreat = true
+					hasStructuralEvidence = true
 					break
 				}
 			}
-			if !entropyExpected || hasRealThreat {
-				analysis.SuspiciousScore += res.RiskScore
+			if hasStructuralEvidence {
+				analysis.SuspiciousScore += min(res.RiskScore, 10)
 			}
 
-			// A polyglot is itself a 2-signal finding: a valid image/media
-			// header AND an embedded executable/archive format. Keep critical.
+			// Format/signature combinations establish unusual content, not
+			// malicious behavior. Executable images enter code recovery and
+			// receive their own code-level findings independently.
 			if res.Classification.IsPolyglot {
-				msg := "Detected polyglot: Primary=" + string(res.Classification.PrimaryFormat)
+				msg := "Media format anomaly: Primary=" + string(res.Classification.PrimaryFormat)
 				if len(res.Classification.HiddenFormats) > 0 {
 					msg += ", Hidden=" + string(res.Classification.HiddenFormats[0])
 				}
-				analysis.Matches = append(analysis.Matches, newMatch(
-					types.CategoryMalware, analysis.Path, 1,
-					"Media Polyglot", msg, true,
-				))
+				analysis.Matches = append(analysis.Matches, mediaStructureObservation(analysis.Path, "Media format anomaly", msg))
 			}
 
-			// Per-region: require a SECOND corroborating signal before calling
-			// a resource file malware. Compressed images legitimately reach
-			// entropy 7.8–7.95, so "high entropy alone" is NOT a threat — it is
-			// demoted to an informational Media Anomaly. Only a region that also
-			// carries a magic-byte / embedded-payload / archive-structure signal
-			// is escalated to malware. See plan §1.1.
+			// Archive signatures, executable magic and textual payload patterns
+			// remain visible for review. Even combined with high entropy, they
+			// do not independently prove encryption, exploitability or malware.
 			for _, r := range res.Regions {
 				if r.FusedSeverity <= 0.6 {
 					continue
 				}
 				if regionHasCorroboratingSignal(r) {
-					analysis.Matches = append(analysis.Matches, newMatchWithScore(
-						types.CategoryMalware, analysis.Path, 1,
-						"Embedded Threat", strings.Join(r.DominantSignals, ", "), r.FusedSeverity*10, r.FusedSeverity > 0.8,
-					))
+					analysis.Matches = append(analysis.Matches, mediaStructureObservation(analysis.Path, "Embedded content indicator", strings.Join(r.DominantSignals, ", ")))
 				} else if !entropyExpected {
 					// Entropy-only signal on a resource file whose format is NOT
 					// compressed-by-design: informational.
@@ -691,6 +767,29 @@ func regionHasCorroboratingSignal(r media.Region) bool {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func (p *Pipeline) collectResult(analysis *types.FileAnalysis) {
+	p.collectResultMode(analysis, false)
+}
+
+// collectResultMode stores one analyzed unit. retainAppClasses keeps
+// app-code classes that produced no matches: recovered-container code is
+// reconciled against the recovered manifests by the VPN matrix, the
+// service-declaration check and the phantom/component logic, and a quiet
+// VpnService subclass (observed: com.shell.a.PpVpn — its entire technique
+// lives in Invokes, not in string matches) used to vanish between the scan
+// and those matrices. Retention is bounded by the recovered-container class
+// budgets, so retail-sized apps cannot blow up here.
+func (p *Pipeline) collectResultMode(analysis *types.FileAnalysis, retainAppClasses bool) {
+	// Classes without findings may still implement manifest components.
+	if analysis.SmaliClass != nil {
+		if p.analyzedClasses == nil {
+			p.analyzedClasses = make(map[string]struct{})
+		}
+		p.analyzedClasses[devicePostClass(analysis.SmaliClass.Name)] = struct{}{}
+		if p.androidCodeIndex == nil {
+			p.androidCodeIndex = make(map[string]*types.FileAnalysis)
+		}
+		p.androidCodeIndex[analysis.Path] = analysis
+	}
 	p.stats.AnalysisUnits.Add(1)
 	p.result.FilesByType[analysis.Type]++
 	if analysis.IsAppCode {
@@ -713,10 +812,14 @@ func (p *Pipeline) collectResult(analysis *types.FileAnalysis) {
 		len(analysis.RecoveredArtifacts) > 0 ||
 		(analysis.IsAppCode && analysis.SuspiciousScore > p.suspiciousScoreThreshold())
 
-	if !hasFindings {
+	retain := (retainAppClasses && analysis.IsAppCode && analysis.SmaliClass != nil) ||
+		hasNetworkInventoryLiterals(analysis) || hasBankingBehaviorSources(analysis) || analysis.AndroidPaymentForm != nil || len(analysis.AndroidPaymentSubmissions) > 0
+	if !hasFindings && !retain {
 		return
 	}
-	p.stats.FindingsBearing.Add(1)
+	if hasFindings {
+		p.stats.FindingsBearing.Add(1)
+	}
 
 	// 🆕 v8.3.0 - Применяем user feedback
 	if p.userFeedback != nil {
@@ -751,18 +854,9 @@ func (p *Pipeline) collectResult(analysis *types.FileAnalysis) {
 	// manufacture anti-analysis findings. Drop them from non-app code; the
 	// match counters below have not run yet, so removal keeps stats honest.
 	if !analysis.IsAppCode {
-		kept := analysis.Matches[:0]
-		for _, m := range analysis.Matches {
-			switch m.Category {
-			case types.CategoryIntegrityCheck, types.CategoryDebugDetection,
-				types.CategoryEmulatorDetection, types.CategoryRootBypass,
-				types.CategoryTamperDetection:
-				continue
-			}
-			kept = append(kept, m)
-		}
-		analysis.Matches = kept
+		filterNonAppProtectionMatches(analysis)
 	}
+	normalizeRootProfilingMatches(analysis)
 
 	p.result.Files[analysis.Path] = analysis
 	p.result.Stats.TotalMatches += len(analysis.Matches)
@@ -780,6 +874,20 @@ func (p *Pipeline) collectResult(analysis *types.FileAnalysis) {
 	}
 }
 
+func filterNonAppProtectionMatches(analysis *types.FileAnalysis) {
+	kept := analysis.Matches[:0]
+	for _, match := range analysis.Matches {
+		switch match.Category {
+		case types.CategoryIntegrityCheck, types.CategoryDebugDetection,
+			types.CategoryEmulatorDetection, types.CategoryRootBypass,
+			types.CategoryTamperDetection:
+			continue
+		}
+		kept = append(kept, match)
+	}
+	analysis.Matches = kept
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // SMALI & XML PROCESSING
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -794,13 +902,19 @@ func (p *Pipeline) processSmali(analysis *types.FileAnalysis, content string) {
 		return
 	}
 
+	p.processSmaliClass(analysis, class, smaliParser.Lines())
+}
+
+// processSmaliClass runs the post-parse smali pipeline (method bodies,
+// decision points, call graph, deobfuscation) on an already-parsed class.
+// Embedded-DEX jobs reuse the index parse through FileJob.ParsedClass instead
+// of paying for a second identical SmaliParser.Parse per class.
+func (p *Pipeline) processSmaliClass(analysis *types.FileAnalysis, class *types.SmaliClass, lines []string) {
 	class.IsAppCode = analysis.IsAppCode
 	analysis.SmaliClass = class
 
 	var shortMethodNames int
 	totalMethods := len(class.Methods)
-
-	lines := smaliParser.Lines()
 
 	for i := range class.Methods {
 		method := &class.Methods[i]
@@ -875,8 +989,14 @@ func (p *Pipeline) processSmali(analysis *types.FileAnalysis, content string) {
 	if totalMethods > 0 {
 		analysis.ObfuscationDensity = float64(shortMethodNames) / float64(totalMethods)
 	}
-	if p.dataFlow != nil {
-		p.dataFlow.AddClass(analysis.Path, class)
+	if p.dataFlow != nil && !analysis.IsLibrary {
+		// SDK/library methods never declare taint sources or sinks of their
+		// own; ingesting them makes backward slices chase androidx/okhttp
+		// plumbing (observed: the packed stub's 856 library classes outweighed
+		// the payload). App-code classes stay fully indexed, so interprocedural
+		// joins inside app code are unaffected. The class is ingested at the
+		// data_flow stage (see graphInputs).
+		p.graphInputs.addDataFlow(analysis.Path, class)
 	}
 
 	// Suspicious methods scoring
@@ -886,12 +1006,10 @@ func (p *Pipeline) processSmali(analysis *types.FileAnalysis, content string) {
 		}
 	}
 
-	// Call graph
+	// Call graph: both graphs are built from this record at the call_graph
+	// stage (see graphInputs).
 	if p.config.EnableCallGraph && analysis.IsAppCode {
-		for i := range class.Methods {
-			p.cgBuilder.AddMethod(class.Name, &class.Methods[i], analysis.Path)
-		}
-		p.typedCGBuilder.AddClass(dexiradapters.FromSmaliClassLines(class, lines))
+		p.graphInputs.addCallGraph(analysis.Path, class, lines)
 	}
 
 	// Deobfuscation runs here, during the scan, not in post-processing.
@@ -940,17 +1058,51 @@ func (p *Pipeline) runOneDetector(d FileDetector, dctx *FileDetectContext, analy
 // runDetectors applies the detector chain to one content view.
 func (p *Pipeline) runDetectors(dctx *FileDetectContext, analysis *types.FileAnalysis, job FileJob) {
 	defer normalizeSubscriptionVocabulary(dctx, analysis)
-	// Raw forensic data blobs (e.g. global-metadata.dat, save files) are admitted
-	// as Unknown only for the dedicated data/ detectors; skip generic detectors on
-	// them to avoid false positives from scanning binary content.
+	from := len(analysis.Matches)
+	p.forEachDetector(job, func(detector FileDetector) {
+		if dctx.DeferOrderStateful && isOrderStateful(detector) {
+			return
+		}
+		p.runOneDetector(detector, dctx, analysis)
+	})
+
+	// Metadata enrichment for smali findings (audit P2-13 / E1).
+	enrichSmaliMatchMetadata(dctx, analysis, from)
+}
+
+// runDeferredDetectors runs the order-stateful detectors that runDetectors
+// skipped for a file scanned out of order (FileDetectContext.DeferOrderStateful).
+// The caller invokes it once per file in its deterministic order, so the
+// detectors' APK-wide state advances exactly as it does in a sequential scan.
+func (p *Pipeline) runDeferredDetectors(dctx *FileDetectContext, analysis *types.FileAnalysis) {
+	from := len(analysis.Matches)
+	p.forEachDetector(dctx.Job, func(detector FileDetector) {
+		if isOrderStateful(detector) {
+			p.runOneDetector(detector, dctx, analysis)
+		}
+	})
+	enrichSmaliMatchMetadata(dctx, analysis, from)
+}
+
+func isOrderStateful(detector FileDetector) bool {
+	stateful, ok := detector.(orderStatefulDetector)
+	return ok && stateful.orderStateful()
+}
+
+// forEachDetector applies fn to every detector that applies to the job, in
+// dispatch order.
+//
+// Raw forensic data blobs (e.g. global-metadata.dat, save files) are admitted
+// as Unknown only for the dedicated data/ detectors; generic detectors are
+// skipped on them to avoid false positives from scanning binary content.
+func (p *Pipeline) forEachDetector(job FileJob, fn func(FileDetector)) {
 	forensicOnly := job.Type == types.FileTypeUnknown && isForensicDataFile(job.RelPath)
 	idx := p.getDetectorIndex()
-	from := len(analysis.Matches)
 
 	// 1. Fast path: detectors pre-indexed by FileType
 	if int(job.Type) < len(idx.byType) {
 		for _, detector := range idx.byType[job.Type] {
-			p.runOneDetector(detector, dctx, analysis)
+			fn(detector)
 		}
 	}
 
@@ -958,7 +1110,7 @@ func (p *Pipeline) runDetectors(dctx *FileDetectContext, analysis *types.FileAna
 	for _, detector := range idx.pathSensitive {
 		if selective, ok := detector.(FileTypeAwareDetector); ok {
 			if selective.SupportsFile(job.Type, job.RelPath) {
-				p.runOneDetector(detector, dctx, analysis)
+				fn(detector)
 			}
 		}
 	}
@@ -966,12 +1118,9 @@ func (p *Pipeline) runDetectors(dctx *FileDetectContext, analysis *types.FileAna
 	// 3. Generic detectors (do not implement FileTypeAwareDetector)
 	if !forensicOnly {
 		for _, detector := range idx.generic {
-			p.runOneDetector(detector, dctx, analysis)
+			fn(detector)
 		}
 	}
-
-	// 4. Metadata enrichment for smali findings (audit P2-13 / E1).
-	enrichSmaliMatchMetadata(dctx, analysis, from)
 }
 
 // enrichSmaliMatchMetadata fills the provenance fields that byte-pattern
@@ -1038,6 +1187,7 @@ func (p *Pipeline) rescanRecoveredContent(ctx context.Context, analysis *types.F
 	lower := strings.ToLower(content)
 
 	before := len(analysis.Matches)
+	referencesBefore := len(analysis.NetworkReferences)
 	if p.matcher != nil {
 		analysis.Matches = append(analysis.Matches,
 			p.matcher.MatchContentWithFilterLower(content, lower, job.RelPath, analysis.IsAppCode)...)
@@ -1057,6 +1207,7 @@ func (p *Pipeline) rescanRecoveredContent(ctx context.Context, analysis *types.F
 	for i := before; i < len(analysis.Matches); i++ {
 		analysis.Matches[i].ResolvedContext = "decrypted string"
 	}
+	dedupeRescannedNetworkContext(analysis, before, referencesBefore)
 	p.dispatchRecoveredArtifacts(ctx, analysis, job)
 }
 
@@ -1080,26 +1231,19 @@ func (p *Pipeline) deobfuscateClass(analysis *types.FileAnalysis, class *types.S
 	summary := &types.DeobfuscationResult{}
 	var recovered []string
 
-	// Sized once, ahead of the loop. This used to be re-tested on every method
-	// and, on the first iteration, allocated a fresh slice that discarded any
-	// graph a previous class had already stored for this file.
-	if len(analysis.MethodCFGs) < len(class.Methods) {
-		analysis.MethodCFGs = make([]*cfg.ControlFlowGraph, len(class.Methods))
-	}
-
+	// The CFG feeds the engine for one method and is released with the
+	// iteration. Retaining per-class graphs (analysis.MethodCFGs) held ~1 GB
+	// live for the whole post-processing on packed apps, to spare crack-point
+	// analysis and the GNN pass a ~30 µs rebuild per method — both already
+	// build on demand (analyzeCrackPoints, runner_gnn).
 	for mi := range class.Methods {
 		m := &class.Methods[mi]
 
-		// ── Build CFG for method & retain in analysis ─────────────────────
-		//
-		// This runs before the deobfuscation cache lookup below and must keep
-		// doing so: MethodCFGs is an output in its own right, consumed by the
-		// GNN runner, so a cache hit may skip engine.Analyze() but not the
-		// graph itself.
+		// The graph must exist before the deobfuscation cache lookup below:
+		// a hit skips engine.Analyze() for this method only.
 		t0cfg := time.Now()
 		graph := buildMethodCFG(builder, class.Name, m)
 		p.stats.InternalTimings.CFGBuild.Record(time.Since(t0cfg))
-		analysis.MethodCFGs[mi] = graph
 
 		// ── Deobfuscation content-cache check ─────────────────────────────
 		// The versioned key includes method identity and every engine option.

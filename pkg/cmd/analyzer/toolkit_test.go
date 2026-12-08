@@ -15,6 +15,7 @@ func TestApp_ToolkitCommands(t *testing.T) {
 
 	app := NewApp()
 	app.opts = &CLIOptions{}
+	t.Cleanup(app.closeRunLogger)
 
 	// Test --js-deobf
 	app.opts.JSDeobfuscate = true

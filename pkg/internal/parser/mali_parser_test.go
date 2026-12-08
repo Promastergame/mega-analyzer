@@ -119,7 +119,10 @@ func TestSmaliParserParsesMultipleFields(t *testing.T) {
 `)
 	cls, _ := p.Parse()
 	if len(cls.Fields) != 3 {
-		t.Errorf("Fields = %d, want 3", len(cls.Fields))
+		t.Fatalf("Fields = %d, want 3", len(cls.Fields))
+	}
+	if flags := cls.Fields[2].Access; !flags.IsPublic() || !flags.IsStatic() || !flags.IsFinal() {
+		t.Fatalf("expected all three field modifiers, got %v", flags)
 	}
 }
 

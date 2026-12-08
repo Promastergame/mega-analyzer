@@ -6,27 +6,22 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"mega-analyzer/pkg/internal/apkloader/axml"
 )
 
-// manifest.go — the two AndroidManifest.xml attributes that change NSC
-// verdicts. The manifest wins over the NSC in both cases:
-//
-//   - android:debuggable="true" makes <debug-overrides> legitimate —
-//     flagging it Medium in a dev build is a false positive (the old
-//     looksLikeDebugBuild stub always returned false, so it fired always).
-//   - android:usesCleartextTraffic="true" on <application> permits plain
-//     HTTP app-wide regardless of what the NSC says — a hardened NSC next
-//     to this flag is a false negative without the cross-check.
-//
-// Binary (AXML) manifests cannot be read here; they yield Found=false and
-// the audit keeps its previous conservative behavior.
+// Manifest signals select the network policy and determine whether debug
+// overrides are active. On API 24+, a networkSecurityConfig declaration takes
+// precedence over usesCleartextTraffic. Binary AXML is decoded before reading
+// the same attributes, so obfuscated resource filenames retain their context.
 
 // ManifestSignals carries manifest attributes into the audit. Zero value
 // means "manifest unknown" and preserves the old behavior exactly.
 type ManifestSignals struct {
-	Found              bool
-	Debuggable         bool
-	CleartextPermitted *bool // nil = attribute absent/unknown
+	Found                    bool
+	Debuggable               bool
+	CleartextPermitted       *bool // nil = attribute absent/unknown
+	HasNetworkSecurityConfig bool  // On API 24+, NSC supersedes usesCleartextTraffic.
 }
 
 // LocateManifest looks for a text AndroidManifest.xml under an extracted
@@ -46,15 +41,18 @@ func LocateManifest(root string) string {
 }
 
 // ReadManifestSignals extracts the NSC-relevant attributes from a manifest.
-// Binary AXML and unreadable files yield Found=false, never an error: the
-// caller falls back to manifest-unaware auditing.
+// Unreadable or malformed text/binary files yield Found=false.
 func ReadManifestSignals(path string) ManifestSignals {
 	data, err := readFileCappedManifest(path)
 	if err != nil || len(data) == 0 {
 		return ManifestSignals{}
 	}
-	if len(data) >= 4 && data[0] == 0x03 && data[1] == 0x00 && data[2] == 0x08 && data[3] == 0x00 {
-		return ManifestSignals{} // AXML: not parseable here
+	if axml.IsBinaryXML(data) {
+		text, err := axml.Render(data)
+		if err != nil {
+			return ManifestSignals{}
+		}
+		data = []byte(text)
 	}
 	d := xml.NewDecoder(bytes.NewReader(data))
 	d.Strict = false
@@ -70,7 +68,12 @@ func ReadManifestSignals(path string) ManifestSignals {
 		var ms ManifestSignals
 		ms.Found = true
 		for _, a := range start.Attr {
+			if a.Name.Space != "http://schemas.android.com/apk/res/android" {
+				continue
+			}
 			switch a.Name.Local {
+			case "networkSecurityConfig":
+				ms.HasNetworkSecurityConfig = a.Value != ""
 			case "debuggable":
 				ms.Debuggable = a.Value == "true"
 			case "usesCleartextTraffic":

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"mega-analyzer/pkg/internal/evidencegraph"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -36,9 +37,10 @@ func (r *MarkdownRenderer) Render(view ReportView) string {
 
 func (r *MarkdownRenderer) RenderStream(w io.Writer, view ReportView) error {
 	r.sb = markdownWriter{Writer: w}
+	view = boundedPresentation(view)
 
 	if view.BundleAnalysis != nil && view.BundleAnalysis.Standalone {
-		r.sb.WriteString("# JS/Hermes Bundle Analysis Report\n\n")
+		r.sb.WriteString("# " + bundleReportTitle(view) + "\n\n")
 		r.renderBundleOverview(view)
 		r.renderArtifactFindings(view.ArtifactFindings)
 		r.renderEvidenceGraph(view.EvidenceGraph)
@@ -46,10 +48,15 @@ func (r *MarkdownRenderer) RenderStream(w io.Writer, view ReportView) error {
 		return nil
 	}
 	r.renderHeader(view.Meta)
+	r.renderPlainBrief(view.PlainBrief)
 	r.renderDashboard(view)
 	r.renderTableOfContents(view)
 	r.renderProtectionMap(view.Summary, view.Stats)
 	r.renderStats(view.Stats)
+	r.renderRecoveredComponents(view.RecoveredComponents)
+	r.renderCodeRecovery(view.CodeRecovery, view.TypedFindings)
+	r.renderManifestDeepLinks(view.DeepLinks)
+	r.renderStaticIntelligence(view.Intelligence)
 	r.renderNetworkIndicators(view.NetworkIndicators)
 	r.renderTypedFindings(view.TypedFindings)
 	r.renderFindingExplanations(view.TypedFindings)
@@ -70,7 +77,6 @@ func (r *MarkdownRenderer) RenderStream(w io.Writer, view ReportView) error {
 	r.renderRuleFindings(view.RuleFindings)
 	r.renderBankingThreats(view.BankingThreats)
 	r.renderAttackSurface(view.RiskSummary)
-	r.renderRecommendations(view.Recommendations)
 	r.renderFooter(view.Meta)
 
 	return nil
@@ -90,6 +96,9 @@ func (r *MarkdownRenderer) renderEvidenceGraph(graph *types.EvidenceGraph) {
 	}
 	sort.Strings(keys)
 	r.sb.WriteString("## Evidence Graph\n\n")
+	summary := evidencegraph.Summarize(graph)
+	fmt.Fprintf(r.sb, "Actionable findings: **%d**; inventory observations: **%d**; hardening observations: **%d**; unique component declarations: **%d**.\n\n", summary.ActionableFindings, summary.InventoryObservations, summary.HardeningObservations, summary.ComponentDeclarations)
+	r.sb.WriteString("Finding records, saved evidence and detector provenance have separate roles. A record and its evidence are not independent incidents. Structural correlations and model predictions do not establish a causal execution chain.\n\n")
 	r.sb.WriteString(fmt.Sprintf("- Nodes: **%d**\n- Typed relations: **%d**\n", len(graph.Nodes), len(graph.Edges)))
 	for _, key := range keys {
 		r.sb.WriteString(fmt.Sprintf("- `%s`: %d\n", key, counts[key]))
@@ -116,6 +125,8 @@ func (r *MarkdownRenderer) renderHeader(meta MetaView) {
 		r.sb.WriteString(fmt.Sprintf("  SHA-256:  %s\n", meta.ArtifactSHA256))
 	}
 	r.sb.WriteString("```\n\n")
+	r.renderAPKSigning(meta.APKSigning)
+	r.renderHashReputation(meta.HashReputation)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -128,10 +139,20 @@ func (r *MarkdownRenderer) renderDashboard(view ReportView) {
 	risk := view.RiskSummary
 
 	r.sb.WriteString("## 📌 Quick Summary\n\n")
+	if skipped := st.SkippedAPKResources; skipped > 0 {
+		fmt.Fprintf(r.sb, "> **%s** %s\n\n",
+			r.opts.Language.text("Incomplete archive coverage."), fmt.Sprintf(r.opts.Language.text("Extraction omitted %d APK resource entries."), skipped))
+	}
 
-	riskBar := buildRiskBar(s.RiskLevel)
-	r.sb.WriteString(fmt.Sprintf("### %s Overall Risk: **%s**\n\n", s.RiskEmoji, s.RiskLevel.String()))
-	r.sb.WriteString(fmt.Sprintf("```\n%s\n```\n\n", riskBar))
+	profile := view.Suspicion.Profile
+	if profile != nil && profile.Scores != nil {
+		fmt.Fprintf(r.sb, "| %s | %s |\n|---|---|\n| %d / 100 | %d / 100 |\n\n", r.opts.Language.pick("Vulnerabilities", "Уязвимости"), r.opts.Language.pick("Malware", "Вредоносный код"), profile.Scores.Vulnerabilities, profile.Scores.Malware)
+	} else {
+		riskBar := buildRiskBar(s.RiskLevel)
+		r.sb.WriteString(fmt.Sprintf("### %s Overall Risk: **%s**\n\n", s.RiskEmoji, summaryRiskLabel(s)))
+		r.sb.WriteString(fmt.Sprintf("```\n%s\n```\n\n", riskBar))
+
+	}
 
 	r.sb.WriteString("| 🔍 Files | 🎯 Hotspots | ⚡ Decision Points |\n")
 	r.sb.WriteString("|----------|-------------|--------------------|\n")
@@ -143,26 +164,30 @@ func (r *MarkdownRenderer) renderDashboard(view ReportView) {
 	r.sb.WriteString("| 📊 Pattern matches | 🛡️ Security references | 💰 Monetization references |\n")
 	r.sb.WriteString("|------------|-------------|------------------|\n")
 	r.sb.WriteString(fmt.Sprintf("| %d total (%d priority flags) | %s | %s |\n\n",
-		st.TotalMatches, st.CriticalMatches,
+		st.PatternMatches, st.PatternFlags,
 		dashboardBadge(s.DetectedGroups[types.GroupSecurity], "Found", "None"),
 		monetizationSummary(s.DetectedGroups),
 	))
+	r.sb.WriteString("Pattern matches include metadata, inventory and repeated references; they are not a count of security incidents.\n\n")
+	if st.PriorityFindings > 0 {
+		fmt.Fprintf(r.sb, "**%s** · %d\n\n", r.opts.Language.pick("High and critical findings", "Высокие и критические находки"), st.PriorityFindings)
+	}
 
-	scoreBar := buildProgressBar(float64(view.Suspicion.Score)/100.0, 20)
-	r.sb.WriteString(fmt.Sprintf("**Risk Score:** `%s` %d/100\n\n", scoreBar, view.Suspicion.Score))
+	if profile == nil || profile.Scores == nil {
+		scoreBar := buildProgressBar(float64(view.Suspicion.Score)/100.0, 20)
+		r.sb.WriteString(fmt.Sprintf("**Risk Score:** `%s` %d/100\n\n", scoreBar, view.Suspicion.Score))
 
-	confBar := buildProgressBar(risk.Confidence, 20)
-	r.sb.WriteString(fmt.Sprintf("**Analysis Confidence:** `%s` %.0f%%\n\n", confBar, risk.Confidence*100))
+	}
 	if risk.Inconclusive {
-		r.sb.WriteString(fmt.Sprintf("> **Verdict: INCONCLUSIVE** — %s. Treat the risk level as an upper bound; extend the limits and re-run before a final decision.\n\n", risk.InconclusiveReason))
+		r.sb.WriteString(fmt.Sprintf("> **Verdict: INCONCLUSIVE** — %s. The score is provisional; unresolved code or paths may change the assessment. Review the limitations and re-run before a final decision.\n\n", risk.InconclusiveReason))
 	}
 	if len(risk.Breakdown) > 0 {
-		r.sb.WriteString("**Score breakdown** (overall = max category score × 10):\n\n")
+		fmt.Fprintf(r.sb, "**%s**\n\n%s\n\n", r.opts.Language.pick("Category indices", "Индексы категорий"), riskScoreLegend(r.opts.Language))
 		r.sb.WriteString("| Category | Score | Level | Findings | Strongest |\n")
 		r.sb.WriteString("|---|---|---|---|---|\n")
 		for _, bc := range risk.Breakdown {
-			r.sb.WriteString(fmt.Sprintf("| %s | %d/10 | %s | %d | %.0f |\n",
-				bc.Name, bc.Score, bc.Level, bc.Findings, bc.MaxScore))
+			r.sb.WriteString(fmt.Sprintf("| %s | %d/100 | %s | %d | %.0f |\n",
+				r.opts.Language.reportLabel(bc.Name), bc.Score, r.opts.Language.reportLabel(bc.Level), bc.Findings, bc.MaxScore))
 		}
 		r.sb.WriteString("\n")
 	}
@@ -280,6 +305,12 @@ func (r *MarkdownRenderer) renderTableOfContents(view ReportView) {
 		{"🧩", "Detections", fmt.Sprintf("%d matches", view.Stats.TotalMatches)},
 		{"🎯", "Hotspots", fmt.Sprintf("%d found", view.Stats.HotspotsCount)},
 	}
+	if view.CodeRecovery != nil {
+		sections = append(sections, tocEntry{"", "Embedded Code Recovery", fmt.Sprintf("%d payloads", len(view.CodeRecovery.Artifacts))})
+	}
+	if len(view.RecoveredComponents) > 0 {
+		sections = append(sections, tocEntry{"", r.opts.Language.pick("Recovered manifest components", "Восстановленные компоненты манифеста"), fmt.Sprintf("%d", len(view.RecoveredComponents))})
+	}
 	if r.opts.ShowDetails && len(view.HotspotDetails) > 0 {
 		sections = append(sections, tocEntry{
 			"🔍", "Hotspot Details", fmt.Sprintf("%d detailed", len(view.HotspotDetails)),
@@ -296,10 +327,7 @@ func (r *MarkdownRenderer) renderTableOfContents(view ReportView) {
 		sections = append(sections, tocEntry{"👻", "Anomalies", fmt.Sprintf("%d (Zero-Noise)", len(view.Anomalies))})
 	}
 
-	sections = append(sections,
-		tocEntry{"🎯", "Attack Surface", ""},
-		tocEntry{"💡", "Recommendations", fmt.Sprintf("%d items", len(view.Recommendations))},
-	)
+	sections = append(sections, tocEntry{"🎯", "Attack Surface", ""})
 
 	for _, s := range sections {
 		extra := ""
@@ -320,12 +348,13 @@ func (r *MarkdownRenderer) renderRiskMatrix(risk RiskSummaryView) {
 	r.sb.WriteString("## ⚠️ Risk Matrix\n\n")
 
 	if len(risk.ByCategory) == 0 {
-		r.sb.WriteString("*No risks identified.*\n\n---\n\n")
+		r.sb.WriteString("No actionable vulnerability or malware findings in this summary. Check analysis coverage before treating the result as safe.\n\n---\n\n")
 		return
 	}
 
-	r.sb.WriteString("| Category | Risk | Bar | Indicators | Top File |\n")
-	r.sb.WriteString("|----------|------|-----|------------|----------|\n")
+	r.sb.WriteString("Severity of the strongest unique vulnerability or malware finding in each category. Counts do not raise severity; inventory and hardening are excluded. The overall verdict also reflects analysis limitations.\n\n")
+	r.sb.WriteString("| Category | Strongest severity | Bar | Unique findings | Top File |\n")
+	r.sb.WriteString("|----------|--------------------|-----|-----------------|----------|\n")
 
 	for _, cat := range risk.ByCategory {
 		bar := buildProgressBar(riskToFloat(cat.Risk), 10)
@@ -357,8 +386,8 @@ func (r *MarkdownRenderer) renderStats(st StatsView) {
 		st.SkippedBySize, st.SkippedByLimit, st.Unsupported, st.CoverageLimited))
 	r.sb.WriteString(fmt.Sprintf("Units:     %d classes | %d methods | %d analysis units | %d findings-bearing files\n",
 		st.AnalyzedClasses, st.AnalyzedMethods, st.AnalysisUnits, st.FindingsBearing))
-	r.sb.WriteString(fmt.Sprintf("Matches:   %d total | %d critical\n",
-		st.TotalMatches, st.CriticalMatches))
+	r.sb.WriteString(fmt.Sprintf("Matches:   %d total | %d priority flags\n",
+		st.PatternMatches, st.PatternFlags))
 	r.sb.WriteString(fmt.Sprintf("Hotspots:  %d | Decision Points: %d\n",
 		st.HotspotsCount, st.DecisionPoints))
 	if st.PiracyFindings > 0 {
@@ -455,13 +484,14 @@ func (r *MarkdownRenderer) renderTypedFindingRows(findings []TypedFindingView) {
 		if index >= maxShown {
 			break
 		}
+		item = boundedPresentation(item)
 		location := item.File
 		if item.Line > 0 {
 			location = fmt.Sprintf("%s:%d", location, item.Line)
 		}
 		taxonomy := strings.Trim(strings.Join([]string{item.CWE, item.MASVS}, " "), " ")
 		r.sb.WriteString(fmt.Sprintf("| %s | %s | `%s` | %s | %.0f%% | `%s` | %s |\n",
-			mdCell(item.Severity), mdCell(item.Kind), mdCell(item.RuleID), mdCell(item.Title),
+			mdCell(item.Severity), mdCell(item.Kind), mdCell(item.RuleID), mdCell(r.opts.Language.reportLabel(item.Title)),
 			item.Confidence*100, mdCell(location), mdCell(taxonomy)))
 		if item.Evidence != "" {
 			r.sb.WriteString(fmt.Sprintf("|  | evidence |  | <code>%s</code> |  | detector: `%s` | fingerprint: `%s` |\n",
@@ -469,7 +499,7 @@ func (r *MarkdownRenderer) renderTypedFindingRows(findings []TypedFindingView) {
 		}
 	}
 	if len(findings) > maxShown {
-		r.sb.WriteString(fmt.Sprintf("\n_%d additional findings omitted from Markdown; use analysis.json for the complete set._\n", len(findings)-maxShown))
+		r.sb.WriteString(fmt.Sprintf("\n_%d additional findings omitted from Markdown; the complete set is in the JSON export (-json-export=full)._\n", len(findings)-maxShown))
 	}
 	r.sb.WriteString("\n")
 }
@@ -662,7 +692,12 @@ func (r *MarkdownRenderer) renderHotspots(hotspots []HotspotView) {
 		return
 	}
 
-	r.sb.WriteString(fmt.Sprintf("*Top %d files by suspicion score*\n\n", len(hotspots)))
+	r.sb.WriteString(fmt.Sprintf("*Top %d files by strongest unique actionable finding, then review score. Repeated references do not raise severity.*\n\n", len(hotspots)))
+	var strength float64
+	for _, hs := range hotspots {
+		strength += hs.Confidence
+	}
+	fmt.Fprintf(r.sb, "<details>\n<summary>Hotspot ranking diagnostics</summary>\n\n**Hotspot Signal Strength:** %.0f%%. Mean heuristic strength across displayed hotspots, not calibrated confidence in the verdict or a probability of infection. Media structural anomaly scores use a separate scale.\n\n</details>\n\n", strength/float64(len(hotspots))*100)
 
 	topN := len(hotspots)
 	if topN > 3 {
@@ -681,7 +716,7 @@ func (r *MarkdownRenderer) renderHotspots(hotspots []HotspotView) {
 		r.sb.WriteString("<details>\n<summary>📋 Full hotspot table</summary>\n\n")
 	}
 
-	r.sb.WriteString("| # | Score | Risk | Category | File | Crit | Reasons |\n")
+	r.sb.WriteString("| # | Score | Risk | Category | File | Priority flags | Reasons |\n")
 	r.sb.WriteString("|---|-------|------|----------|------|------|--------|\n")
 
 	for _, hs := range hotspots {
@@ -728,7 +763,7 @@ func (r *MarkdownRenderer) renderHotspotDetails(details []HotspotDetailView) {
 		r.sb.WriteString(fmt.Sprintf("Path:       %s\n", d.Path))
 		r.sb.WriteString(fmt.Sprintf("Score:      %.1f\n", d.Score))
 		r.sb.WriteString(fmt.Sprintf("Risk:       %s\n", d.Risk.String()))
-		r.sb.WriteString(fmt.Sprintf("Confidence: %.0f%%\n", d.Confidence*100))
+		r.sb.WriteString(fmt.Sprintf("Signal strength: %.0f%%\n", d.Confidence*100))
 		r.sb.WriteString("```\n\n")
 
 		if len(d.Categories) > 0 {
@@ -788,25 +823,6 @@ func (r *MarkdownRenderer) renderAttackSurface(risk RiskSummaryView) {
 	}
 
 	r.sb.WriteString("---\n\n")
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// RECOMMENDATIONS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-func (r *MarkdownRenderer) renderRecommendations(recs []RecommendationView) {
-	r.sb.WriteString("## 💡 Recommendations\n\n")
-
-	if len(recs) == 0 {
-		r.sb.WriteString("*No specific recommendations.*\n\n---\n\n")
-		return
-	}
-
-	for i, rec := range recs {
-		r.sb.WriteString(fmt.Sprintf("%d. %s **%s** — %s\n",
-			i+1, rec.Emoji, rec.Title, rec.Description))
-	}
-	r.sb.WriteString("\n---\n\n")
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -930,14 +946,16 @@ func (r *MarkdownRenderer) renderRuleFindings(findings []RuleFindingView) {
 	}
 
 	r.sb.WriteString("## 🛡️ Rule-Based Findings\n\n")
-	r.sb.WriteString("Detections from permission risk, malware combo, and banking threat rule models.\n\n")
+	r.sb.WriteString("Detections from analyzer rules and correlated app behavior.\n\n")
 
 	// Summary counts by severity
 	sevCounts := map[string]int{}
 	totalScore := 0
 	for _, f := range findings {
 		sevCounts[f.Severity]++
-		totalScore += f.Score
+		if f.HasScore {
+			totalScore += f.Score
+		}
 	}
 
 	r.sb.WriteString("| Severity | Count |\n")
@@ -971,8 +989,12 @@ func (r *MarkdownRenderer) renderRuleFindings(findings []RuleFindingView) {
 			desc = truncateToRuneBoundary(desc, 77) + "..."
 		}
 
-		r.sb.WriteString(fmt.Sprintf("| %d | %s %s | %d | %s | %s |\n",
-			i+1, emoji, strings.ToUpper(f.Severity), f.Score, name, desc))
+		score := "—"
+		if f.HasScore {
+			score = fmt.Sprintf("%d", f.Score)
+		}
+		r.sb.WriteString(fmt.Sprintf("| %d | %s %s | %s | %s | %s |\n",
+			i+1, emoji, strings.ToUpper(f.Severity), score, name, desc))
 	}
 	r.sb.WriteString("\n")
 
@@ -1015,8 +1037,8 @@ func (r *MarkdownRenderer) renderBankingThreats(findings []RuleFindingView) {
 	r.sb.WriteString("High-confidence banking malware patterns (overlay, ATS, screen capture, OTP steal). ")
 	r.sb.WriteString("Static combinations relevant to credential and UI risks. Actual behavior requires linked code evidence.\n\n")
 
-	r.sb.WriteString("| Severity | Rule | Tags | Description |\n")
-	r.sb.WriteString("|----------|------|------|-------------|\n")
+	r.sb.WriteString("| Severity | Rule | Tags | Sources | Description |\n")
+	r.sb.WriteString("|----------|------|------|---------|-------------|\n")
 	for i, f := range findings {
 		if i >= 12 {
 			r.sb.WriteString(fmt.Sprintf("| | | | *... and %d more* |\n", len(findings)-i))
@@ -1030,8 +1052,16 @@ func (r *MarkdownRenderer) renderBankingThreats(findings []RuleFindingView) {
 		if tags == "" {
 			tags = "—"
 		}
-		r.sb.WriteString(fmt.Sprintf("| %s **%s** | %s | `%s` | %s |\n",
-			severityEmoji(f.Severity), strings.ToUpper(f.Severity), f.Name, tags, desc))
+		sources := f.References
+		if sources == "" {
+			sources = "—"
+		}
+		name := f.Name
+		if f.RuleID != "" {
+			name += " (`" + f.RuleID + "`)"
+		}
+		r.sb.WriteString(fmt.Sprintf("| %s **%s** | %s | `%s` | %s | %s |\n",
+			severityEmoji(f.Severity), strings.ToUpper(f.Severity), name, tags, sources, desc))
 	}
 	r.sb.WriteString("\n")
 }
@@ -1176,25 +1206,26 @@ func (r *MarkdownRenderer) renderArtifactFindings(findings []ArtifactFindingView
 	r.sb.WriteString("|-------|-----------------|---------|\n")
 
 	for _, f := range findings {
+		f = boundedPresentation(f)
 		r.sb.WriteString(fmt.Sprintf("| %s %s | `%s` | %s |\n",
-			f.Emoji, strings.ToUpper(f.Severity), f.Path, f.Reason))
+			f.Emoji, strings.ToUpper(f.Severity), mdCell(f.Path), html.EscapeString(mdCell(reportTitlePreview(f.Reason)))))
 	}
 	r.sb.WriteString("\n")
 
 	// Phase 1-4 Details
 	for _, f := range findings {
+		f = boundedPresentation(f)
 		if len(f.Stages) > 0 {
-			r.sb.WriteString(fmt.Sprintf("### ⚔️ ML-Apli-Ex Trace: `%s`\n\n", f.Path))
+			r.sb.WriteString(fmt.Sprintf("<details>\n<summary>Analysis evidence · %s</summary>\n\n", html.EscapeString(f.Path)))
 			for _, stage := range f.Stages {
-				r.sb.WriteString(fmt.Sprintf("- %s\n", stage))
+				r.sb.WriteString(fmt.Sprintf("- %s\n", html.EscapeString(stage)))
 			}
 			if showsArtifactPayload(f) {
-				r.sb.WriteString("\n#### 💎 Exploit Primitive / Payload\n")
-				r.sb.WriteString("```\n")
-				r.sb.WriteString(f.Payload)
-				r.sb.WriteString("\n```\n")
+				r.sb.WriteString("\n<pre>")
+				r.sb.WriteString(html.EscapeString(f.Payload))
+				r.sb.WriteString("</pre>\n")
 			}
-			r.sb.WriteString("\n")
+			r.sb.WriteString("\n</details>\n\n")
 		}
 	}
 

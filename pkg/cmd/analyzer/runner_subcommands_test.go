@@ -15,6 +15,7 @@ func TestApp_RunnerSubsystems(t *testing.T) {
 	app.opts = &CLIOptions{}
 	app.opts.Target = tempDir
 	app.opts.Output = filepath.Join(tempDir, "out")
+	t.Cleanup(app.closeRunLogger)
 	_ = app.initialize()
 
 	// Call all the handles with empty/invalid inputs just to trigger the paths.

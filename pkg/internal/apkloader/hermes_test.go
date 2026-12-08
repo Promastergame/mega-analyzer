@@ -226,8 +226,29 @@ func TestClassifyBundle(t *testing.T) {
 	if got := classifyBundle([]byte("var React = require('react'); module.exports = {};")); got != bundleJS {
 		t.Errorf("JS source => %v, want bundleJS", got)
 	}
+	if got := classifyBundle([]byte("/* Apache license */ MathJax.Localization.addTranslation(\"en\", null, {});")); got != bundleJS {
+		t.Errorf("MathJax localization source => %v, want bundleJS", got)
+	}
 	if got := classifyBundle([]byte{0x00, 0x01, 0x02, 0x03, 0xff, 0xfe}); got != bundleUnknown {
 		t.Errorf("opaque binary => %v, want bundleUnknown", got)
+	}
+}
+
+func TestBundleDocumentationURLIsNotNetworkFinding(t *testing.T) {
+	tempDir := t.TempDir()
+	p := filepath.Join(tempDir, "MathMenu.js")
+	content := []byte("/* http://www.apache.org/licenses/LICENSE-2.0 */ MathJax.Localization.addTranslation(\"en\", null, {});")
+	if err := os.WriteFile(p, content, 0644); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := ScanHermes(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if strings.Contains(f.Reason, "URL reference") || strings.Contains(f.Reason, "Binary Bundle") {
+			t.Fatalf("license-only JavaScript should not produce network/binary finding: %+v", f)
+		}
 	}
 }
 

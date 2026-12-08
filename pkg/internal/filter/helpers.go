@@ -59,7 +59,7 @@ func NormalizePath(path string) PathInfo {
 //	smali/kotlin/Unit.smali                 -> unchanged
 //	lib/arm64-v8a/libfoo.so                 -> unchanged
 func CanonicalSmaliPath(path string) string {
-	p := path
+	p := EmbeddedClassificationPath(path)
 	if strings.ContainsRune(p, '\\') {
 		p = strings.ReplaceAll(p, "\\", "/")
 	}

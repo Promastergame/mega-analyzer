@@ -10,15 +10,15 @@
 //
 // This detector resolves the ACTUAL operand of each load call site:
 //
-//   - DexClassLoader / PathClassLoader <init>: literal path on world-writable
-//     external storage → critical; runtime-computed path → critical
-//     (download & execute); literal app-private path → not flagged.
-//   - InMemoryDexClassLoader <init>: always critical (payload never touches
-//     disk — evasion / shellcode-loader pattern).
-//   - System.load / Runtime.load: computed absolute path → high; literal
-//     external-storage path → critical; normal literal → not flagged.
-//   - System.loadLibrary / Runtime.loadLibrary: computed name → medium
-//     (literal names are ordinary JNI and must stay silent).
+//   - DexClassLoader / PathClassLoader <init>: resolved shared-storage path
+//     is a conditional code-injection vulnerability; unresolved operands are
+//     prioritized for source review, and private literal paths stay silent.
+//   - InMemoryDexClassLoader <init>: a review observation until an untrusted
+//     source of the ByteBuffer is independently established.
+//   - System.load / Runtime.load: resolved external paths retain conditional
+//     code-injection risk; computed paths need provenance review.
+//   - System.loadLibrary / Runtime.loadLibrary: computed names remain review
+//     observations; literal names are ordinary JNI and stay silent.
 
 package pipeline
 
@@ -26,10 +26,11 @@ import (
 	pathpkg "path"
 	"strings"
 
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/types"
 )
 
-// dynLoadWorldWritable prefixes that any other app (or adb) can write to.
+// Shared-storage prefixes whose write access needs platform/context review.
 var dynLoadWorldWritable = []string{
 	"/sdcard", "mnt/sdcard", "/storage/emulated", "/mnt/media_rw",
 }
@@ -70,6 +71,27 @@ func detectDynamicLoadInMethod(m *types.SmaliMethod, class *types.SmaliClass, an
 		match.ClassName = class.Name
 		match.Confidence = confidence
 		match.EvidenceType = "smali_ast_dataflow"
+		match.Metadata = map[string]string{"finding_kind": string(finding.KindInventory), "title": "Runtime code loading API observation"}
+		match.Severity = types.SeverityInfo
+		match.IsCritical = false
+		match.Score = 2
+		match.ReasonForSeverity = "A runtime loader call is present; an untrusted source, unsafe search path or malicious payload has not been established."
+		match.Explanation = &finding.Explanation{Status: "observation", Summary: desc,
+			Limitations: []string{"An unresolved operand does not establish downloading, attacker control or malicious execution."},
+			NextChecks:  []string{"Trace the loaded image's source, integrity checks and the behavior of recovered code."}}
+		if strings.HasSuffix(evidence, " external path") {
+			// A resolved shared-storage operand is stronger evidence than a
+			// loader reference or an unresolved path. Keep this conditional
+			// code-injection risk in the canonical findings and risk profile.
+			match.Metadata = map[string]string{"finding_kind": string(finding.KindVulnerability), "title": "Code loading from shared external storage"}
+			match.Severity = types.SeverityHigh
+			match.IsCritical = critical
+			match.ReasonForSeverity = "The loader operand resolves to shared external storage; code injection depends on file write access and integrity validation."
+			match.Explanation = &finding.Explanation{Status: "needs_review", Summary: desc,
+				Conditions:  []string{"An attacker can modify the loaded file and the loader does not enforce a trusted signature or integrity check."},
+				Limitations: []string{"Write access depends on Android version, storage permissions and file ownership; this static call does not prove successful exploitation."},
+				NextChecks:  []string{"Trace the file producer, access controls and any signature validation before the load."}}
+		}
 		analysis.Matches = append(analysis.Matches, match)
 	}
 
@@ -128,14 +150,14 @@ func detectDynamicLoadInMethod(m *types.SmaliMethod, class *types.SmaliClass, an
 			path, literal := strs[call.registers[1]]
 			switch {
 			case literal && externalStoragePath(path):
-				emit(loader+" loads DEX from world-writable external storage ("+path+
-					") — any app can replace the payload for code execution (CWE-829)",
+				emit(loader+" loads DEX from shared external storage ("+path+
+					") — a writable, unverified payload could allow code injection (CWE-829)",
 					loader+".<init> external path", types.SeverityCritical, true, "high", lineNumber)
 			case literal:
 				// Literal app-private path: ordinary hot-patch/loader usage.
 			default:
 				emit(loader+" invoked with a runtime-computed DEX path — "+
-					"download & execute pattern; the payload source must be verified (CWE-494)",
+					"the payload source and integrity checks require review; downloading or untrusted code is not established",
 					loader+".<init> computed path", types.SeverityCritical, true, "medium", lineNumber)
 			}
 
@@ -144,8 +166,8 @@ func detectDynamicLoadInMethod(m *types.SmaliMethod, class *types.SmaliClass, an
 			call.method == "load":
 			path, literal := libNameRegister(call, strs)
 			if literal && externalStoragePath(path) {
-				emit("System.load loads a native library from world-writable external storage ("+
-					path+") — any app can replace the .so for code execution (CWE-829)",
+				emit("System.load loads a native library from shared external storage ("+
+					path+") — a writable, unverified .so could allow code injection (CWE-829)",
 					"System.load external path", types.SeverityCritical, true, "high", lineNumber)
 			} else if !literal {
 				// ReLinker-style re-link: the operand comes from a File that the
@@ -157,7 +179,7 @@ func detectDynamicLoadInMethod(m *types.SmaliMethod, class *types.SmaliClass, an
 					continue
 				}
 				emit("System.load invoked with a runtime-computed absolute library path — "+
-					"the .so origin cannot be verified (CWE-427)",
+					"the loaded image's source and integrity checks require review",
 					"System.load computed path", types.SeverityHigh, false, "medium", lineNumber)
 			}
 
@@ -166,7 +188,7 @@ func detectDynamicLoadInMethod(m *types.SmaliMethod, class *types.SmaliClass, an
 			call.method == "loadLibrary":
 			if _, literal := libNameRegister(call, strs); !literal {
 				emit("loadLibrary invoked with a runtime-computed library name — "+
-					"obfuscated or input-driven native loading (CWE-427)",
+					"the loaded library and source require review",
 					"loadLibrary computed name", types.SeverityMedium, false, "medium", lineNumber)
 			}
 		}

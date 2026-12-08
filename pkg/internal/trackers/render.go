@@ -39,5 +39,12 @@ func RenderMarkdown(r *Report) string {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d |\n", m.Severity, m.Category, m.Name, m.ID, len(m.Hits))
 		}
 	}
+	if len(r.UnverifiedMatches) > 0 {
+		b.WriteString("\n## Unverified namespace matches\n\nThese matches do not establish an installed tracker SDK and do not contribute to the privacy score.\n\n")
+		b.WriteString("| name | reason | hits |\n|---|---|---:|\n")
+		for _, m := range r.UnverifiedMatches {
+			fmt.Fprintf(&b, "| %s | %s | %d |\n", m.Name, m.Reason, len(m.Hits))
+		}
+	}
 	return b.String()
 }

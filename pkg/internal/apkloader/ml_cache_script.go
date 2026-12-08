@@ -116,28 +116,28 @@ func scoreFinding(f CacheFinding) MLCachePrediction {
 	// Type-specific adjustments (simulating an ML model)
 	switch f.Type {
 	case "api_key":
-		pred.ExploitProb = min(baseProb+0.3, 1.0)
+		pred.ExploitProb = mlCacheMin(baseProb+0.3, 1.0)
 		pred.ImpactScore = 0.9
 		pred.Difficulty = "trivial"
 		pred.AttackVector = "Direct reuse of leaked credential in API calls"
 		pred.Prerequisites = []string{"network access to API endpoint"}
 
 	case "token":
-		pred.ExploitProb = min(baseProb+0.2, 1.0)
+		pred.ExploitProb = mlCacheMin(baseProb+0.2, 1.0)
 		pred.ImpactScore = 0.85
 		pred.Difficulty = "trivial"
 		pred.AttackVector = "Session hijacking or unauthorized API access"
 		pred.Prerequisites = []string{"token not expired", "same IP or no IP binding"}
 
 	case "unencrypted_save":
-		pred.ExploitProb = min(baseProb+0.15, 1.0)
+		pred.ExploitProb = mlCacheMin(baseProb+0.15, 1.0)
 		pred.ImpactScore = 0.6
 		pred.Difficulty = "easy"
 		pred.AttackVector = "Save file tampering (currency, level, unlocks)"
 		pred.Prerequisites = []string{"write access to cache dir", "app trusts local save"}
 
 	case "weak_crypto":
-		pred.ExploitProb = min(baseProb+0.1, 1.0)
+		pred.ExploitProb = mlCacheMin(baseProb+0.1, 1.0)
 		pred.ImpactScore = 0.7
 		pred.Difficulty = "moderate"
 		pred.AttackVector = "Decrypt sensitive data offline or tamper encrypted saves"
@@ -287,7 +287,7 @@ func writeMLCacheReport(outputDir string, res *MLCacheScriptResult) error {
 	return os.WriteFile(path, data, 0644)
 }
 
-func min(a, b float64) float64 {
+func mlCacheMin(a, b float64) float64 {
 	if a < b {
 		return a
 	}

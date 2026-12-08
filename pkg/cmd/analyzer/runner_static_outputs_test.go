@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"mega-analyzer/pkg/internal/apkloader"
@@ -124,5 +125,68 @@ func TestStaticBundlePatchesSkipUnity(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "bundle_patches")); !os.IsNotExist(err) {
 		t.Fatal("binary asset text-patched")
+	}
+}
+
+func TestStandaloneJScriptTextSuffixRequiresContent(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"sample.js.txt", []byte(`WScript.CreateObject("WScript.Shell");`), true},
+		{"sample.txt", []byte(`new ActiveXObject("WScript.Shell");`), true},
+		{"notes.txt", []byte(`var docs='WScript.Run("cmd")';`), false},
+		{"plain.js.txt", []byte(`const value="ordinary JavaScript";`), false},
+		{"binary.txt", []byte("UnityFS\x00WScript.CreateObject('WScript.Shell');"), false},
+	} {
+		path := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(path, tc.data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := isStandaloneBundle(path); got != tc.want {
+			t.Errorf("%s standalone=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStaticJScriptPreparationAndPatchesStayInert(t *testing.T) {
+	t.Setenv("OMNISEC_SCRIPT_ENGINE", filepath.Join(t.TempDir(), "absent-engine.exe"))
+	for _, name := range []string{"sample.js", "sample.txt", "sample.js.txt"} {
+		t.Run(name, func(t *testing.T) {
+			input := filepath.Join(t.TempDir(), name)
+			data := []byte(`var shell=new ActiveXObject("WScript.Shell");shell.Run("stage.exe",0);`)
+			if err := os.WriteFile(input, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			app := staticTestApp(&CLIOptions{Target: input, BundlePatches: true})
+			target, err := app.prepareBundle(context.Background(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(target)
+			entries, err := os.ReadDir(target)
+			if err != nil || len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".js.txt") {
+				t.Fatalf("temporary source is executable or absent: %v %v", entries, err)
+			}
+			if app.bundleScan == nil || len(app.bundleScan.Files) != 1 || app.bundleScan.Files[0].Kind != "wsh_jscript" || app.bundleScan.Files[0].ScannedStrings == 0 {
+				t.Fatalf("inert source missed by discovery: %+v", app.bundleScan)
+			}
+			out := t.TempDir()
+			if err := app.runStaticOutputs(context.Background(), target, out); err != nil {
+				t.Fatal(err)
+			}
+			if len(app.staticOutputs) != 1 || app.staticOutputs[0].Status != "scan_only" {
+				t.Fatalf("WSH entered patching path: %+v", app.staticOutputs)
+			}
+			if _, err := os.Stat(filepath.Join(out, "bundle_patches")); !os.IsNotExist(err) {
+				t.Fatal("WSH patch output generated")
+			}
+			original, err := os.ReadFile(input)
+			if err != nil || !bytes.Equal(original, data) {
+				t.Fatalf("input changed during preparation: %v", err)
+			}
+		})
 	}
 }

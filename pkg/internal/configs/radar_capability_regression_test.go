@@ -1,6 +1,7 @@
 package configs
 
 import (
+	"strings"
 	"testing"
 
 	"mega-analyzer/pkg/internal/rules"
@@ -38,7 +39,7 @@ func TestAPIPrimitivesDoNotEstablishMaliciousPurpose(t *testing.T) {
 	for _, id := range []string{
 		"bank_overlay_a11y_modern", "bank_overlay_webview_js_bridge", "bank_cred_clipboard_steal",
 		"bank_ats_gesture_injection", "bank_ats_full_chain", "bank_ats_sleep_fraud",
-		"bank_target_package_scan", "bank_target_resolver_probe", "bank_c2_firebase",
+		"recon_installed_packages", "bank_target_resolver_probe", "bank_c2_firebase",
 		"bank_c2_websocket_realtime", "bank_antifraud_accessibility_check_bypass", "bank_combo_sharkbot_ats",
 		"banking_auto_transfer", "spyware_screen_recording", "spyware_clipboard_monitor",
 		"dropper_package_installer_abuse", "ussd_abuse", "c2_websocket", "c2_firebase_abuse", "network_proxy_mitm",
@@ -56,6 +57,49 @@ func TestAPIPrimitivesDoNotEstablishMaliciousPurpose(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDynamicLoadingCapabilitiesDoNotEstablishDropper(t *testing.T) {
+	e := loadShippedEngine(t)
+	ctx := &rules.ConditionContext{Permissions: []string{"android.permission.INTERNET"},
+		APICalls: []string{"DexClassLoader", "loadClass", "getMethod", "defineClass"}}
+	found := make(map[string]bool)
+	for _, result := range e.EvaluateAll(ctx) {
+		if result.RuleID != "dropper_dex_loading" && result.RuleID != "dropper_reflection_loading" {
+			continue
+		}
+		found[result.RuleID] = true
+		if result.FindingKind != "inventory" || result.Score != 0 || result.Severity != "info" || result.RuleCategory != "runtime_loading" {
+			t.Fatalf("generic loading APIs became malware: %+v", result)
+		}
+		for _, ref := range result.References {
+			if strings.Contains(ref, "T1407") {
+				t.Fatalf("generic loading APIs acquired confirmed ATT&CK attribution: %+v", result)
+			}
+		}
+	}
+	if len(found) != 2 {
+		t.Fatalf("loader capabilities disappeared: %+v", found)
+	}
+}
+
+func TestEmulatorMarkersRemainInventoryWithoutAntiAnalysisBehavior(t *testing.T) {
+	e := loadShippedEngine(t)
+	ctx := &rules.ConditionContext{Strings: []string{"generic", "google_sdk", "goldfish"},
+		APICalls: []string{"Build.FINGERPRINT", "Build.MODEL"}}
+	for _, result := range e.EvaluateAll(ctx) {
+		if result.RuleID != "evasion_emulator_detection" {
+			continue
+		}
+		if len(result.Evidence) < 3 || result.FindingKind != "inventory" || result.Score != 0 || result.Severity != "info" {
+			t.Fatalf("generic markers should remain visible as low-risk inventory: %+v", result)
+		}
+		if len(result.Limitations) == 0 || !strings.Contains(result.Limitations[0], "conditional response") {
+			t.Fatalf("anti-analysis behavior limitation missing: %+v", result)
+		}
+		return
+	}
+	t.Fatal("emulator markers disappeared from inventory")
 }
 
 func TestCapabilityCorrectionsKeepDistinguishingThreatEvidence(t *testing.T) {

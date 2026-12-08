@@ -12,3 +12,7 @@ path = "src/lib.rs"
 # Intentionally NO [dependencies] and NO [build-dependencies].
 # The only "dependency" is a working C compiler on PATH (cc/gcc/clang),
 # which is already required to build any Rust std/cdylib target.
+
+[lints.rust]
+# The NIF runtime requires unsafe FFI and is also built outside the Rust workspace.
+unsafe_code = "allow"

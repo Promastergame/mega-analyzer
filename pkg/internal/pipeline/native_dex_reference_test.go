@@ -11,6 +11,51 @@ import (
 	"mega-analyzer/pkg/internal/types"
 )
 
+func TestNativeCryptoEvidenceUsesMatchedBytesAndFileOffset(t *testing.T) {
+	analysis := &types.FileAnalysis{Path: "lib/test.so", Matches: []types.Match{
+		{Pattern: "AES encryption", Context: "unrelated log text"},
+		{Pattern: "TLS trust manager reference; pinning not established", Context: "another log"},
+	}}
+	content := []byte("\xff\x00unrelated log text\x00AES/GCM/NoPadding\x00")
+	refineNativeCryptoReferences(content, analysis)
+	if len(analysis.Matches) != 1 {
+		t.Fatalf("expected just one actual marker: %+v", analysis.Matches)
+	}
+	m := analysis.Matches[0]
+	if m.Severity != types.SeverityInfo || len(m.Evidence) != 1 || m.Evidence[0].Snippet != "AES/GCM/" ||
+		!strings.Contains(m.Evidence[0].Description, "0x15") {
+		t.Fatalf("unexpected marker evidence: %+v", m)
+	}
+}
+
+func TestNativePostQuantumSymbolsAreInformationalInventory(t *testing.T) {
+	marker := "OQS_KEM_ml_kem_768"
+	content := []byte("\xff\x00" + marker + "\x00")
+	analysis := &types.FileAnalysis{Path: "lib/arm64-v8a/liboqs.so"}
+	refineNativeCryptoReferences(content, analysis)
+	if len(analysis.Matches) != 1 {
+		t.Fatalf("expected one native PQC observation, got %+v", analysis.Matches)
+	}
+	match := analysis.Matches[0]
+	if match.Metadata["rule_id"] != "native.crypto.post_quantum.ml_kem" || match.Category != types.CategoryCryptoObservation ||
+		match.Severity != types.SeverityInfo || match.IsCritical || len(match.Evidence) != 1 || match.Evidence[0].Snippet != marker {
+		t.Fatalf("native PQC symbol was not retained as inventory: %+v", match)
+	}
+	if !strings.Contains(match.Evidence[0].Description, "0x2") {
+		t.Fatalf("native symbol byte offset missing from evidence: %+v", match.Evidence[0])
+	}
+	item := typedFindingFromMatch(match, "")
+	if item.Kind != finding.KindInventory || item.Explanation == nil || item.Explanation.Status != "observation" || len(item.CWE) != 0 {
+		t.Fatalf("native PQC symbol overstated security implications: %+v", item)
+	}
+
+	control := &types.FileAnalysis{Path: "lib/arm64-v8a/libexample.so"}
+	refineNativeCryptoReferences([]byte("\x00ML-KEM and PQC are discussed here\x00"), control)
+	if len(control.Matches) != 0 {
+		t.Fatalf("plain post-quantum prose became a native symbol finding: %+v", control.Matches)
+	}
+}
+
 func TestNativeDexStringsRemainInventoryThroughTriage(t *testing.T) {
 	for _, marker := range []string{"DexClassLoader", "InMemoryDexClassLoader", "classes.dex", "/dex/"} {
 		for _, abi := range []string{"x86_64", "arm64"} {

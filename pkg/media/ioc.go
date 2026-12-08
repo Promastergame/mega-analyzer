@@ -32,6 +32,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"mega-analyzer/pkg/internal/addresssyntax"
 )
 
 // IOCType classifies an indicator of compromise.
@@ -136,6 +138,9 @@ func scanForIOCs(data []byte, baseOffset int, source string, regions []Region, d
 
 	scan := func(re *regexp.Regexp, t IOCType, sev float64) {
 		for _, m := range re.FindAllIndex(data, -1) {
+			if t == IOCTypeIPv4 && addresssyntax.IsOIDReference(data, m[0], m[1]) {
+				continue
+			}
 			add(t, string(data[m[0]:m[1]]), m[0], sev)
 		}
 	}

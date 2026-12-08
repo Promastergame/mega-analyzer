@@ -44,7 +44,7 @@ func independentFileDetector(d FileDetector) bool {
 		*VulnResourceIntegrityDetector, *VulnStagingEndpointDetector,
 		*VulnModMenuInjectionDetector, *VulnCryptoDetector,
 		*VulnWebViewDetector, *VulnZipSlipDetector, *VulnPendingIntentDetector,
-		*VulnAndroidSurfaceDetector, *VulnDynamicLoadDetector, *VulnInsecureStorageDetector:
+		*VulnDynamicLoadDetector, *VulnInsecureStorageDetector:
 		return true
 	}
 	return false
@@ -77,7 +77,7 @@ func NewFileScanWorker(cfg *config.Config) (*FileScanWorker, error) {
 		NewVulnSecretDetector(), NewVulnNetworkDetector(), NewVulnDlopenObfuscationDetector(),
 		NewVulnResourceIntegrityDetector(), NewVulnStagingEndpointDetector(), NewVulnModMenuInjectionDetector(),
 		NewVulnCryptoDetector(), NewVulnWebViewDetector(), NewVulnZipSlipDetector(),
-		NewVulnPendingIntentDetector(), NewVulnAndroidSurfaceDetector(),
+		NewVulnPendingIntentDetector(),
 		NewVulnDynamicLoadDetector(), NewVulnInsecureStorageDetector(),
 	}
 	return w, nil

@@ -414,9 +414,9 @@ func (cf *CorrelationFinder) findCrossReferences() []types.Correlation {
 		}
 
 		correlations = append(correlations, types.Correlation{
-			Type:  types.CorrelationCallChain,
+			Type:  types.CorrelationSimilarPattern,
 			Files: files,
-			Description: fmt.Sprintf("%s references %d other suspicious files (%d refs)",
+			Description: fmt.Sprintf("Class-name text references from %s to %d files with observations (%d text matches); call edges and data flow are not established",
 				filepath.Base(source), len(targets), totalRefs),
 			Score: float64(totalRefs) * float64(len(targets)) * 2.0,
 		})
@@ -512,9 +512,9 @@ func (cf *CorrelationFinder) findProtectionChains() []types.Correlation {
 		}
 
 		correlations = append(correlations, types.Correlation{
-			Type:  types.CorrelationCallChain,
+			Type:  types.CorrelationSamePackage,
 			Files: files,
-			Description: fmt.Sprintf("Protection chain (%s): %d files, %d categories, anchored by %s",
+			Description: fmt.Sprintf("Package/category overlap (%s): %d files, %d categories, including %s; shared package membership does not establish a call chain or protection mechanism",
 				ch.group, len(ch.files), len(ch.catSet), filepath.Base(ch.anchor)),
 			Score: ch.score,
 		})

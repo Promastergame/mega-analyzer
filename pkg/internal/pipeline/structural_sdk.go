@@ -42,12 +42,15 @@ func (p *Pipeline) markObfuscatedLibraryPackages() {
 
 	appPackage := p.result.AppPackage
 	components := p.manifestComponentNames()
+	priorities := manifestClassPriorities(p.result)
 
 	type pkgStat struct {
 		files       []*types.FileAnalysis
 		obfuscated  int
 		suspicious  bool
 		hasComp     bool
+		hasReach    bool
+		provenance  int
 		hasNoSmali  bool
 		nonObfNames []string
 	}
@@ -77,6 +80,12 @@ func (p *Pipeline) markObfuscatedLibraryPackages() {
 		} else {
 			stat.nonObfNames = append(stat.nonObfNames, simple)
 		}
+		if _, reachable := priorities["L"+serviceClassDescriptor(fa.SmaliClass.Name)+";"]; reachable && !fa.IsLibrary {
+			stat.hasReach = true
+		}
+		if sdkClassProvenance(fa.SmaliClass) {
+			stat.provenance++
+		}
 		if classMatchesComponent(fa.SmaliClass.Name, components, appPackage) {
 			stat.hasComp = true
 		}
@@ -90,7 +99,7 @@ func (p *Pipeline) markObfuscatedLibraryPackages() {
 
 	marked := make([]string, 0, 4)
 	for pkg, stat := range packages {
-		if stat.suspicious || stat.hasComp || len(stat.files) < minStructuralLibClasses {
+		if stat.suspicious || stat.hasComp || (stat.hasReach && stat.provenance == 0) || len(stat.files) < minStructuralLibClasses {
 			continue
 		}
 		if isAppPackageOrChild(pkg, appPackage) {
@@ -276,4 +285,141 @@ func looksObfuscatedClassName(name string) bool {
 		}
 	}
 	return hasDigit && letters >= 4 && vowels == 0
+}
+
+// markReferencedSDKPackages uses retained provenance and dependency majority,
+// rather than treating every short package name as a library. Exact packages
+// are classified independently to avoid swallowing an app in a shared R8 root.
+func (p *Pipeline) markReferencedSDKPackages() {
+	if p.result == nil || p.filter == nil {
+		return
+	}
+	priorities := manifestClassPriorities(p.result)
+	known := make(map[string]bool)
+	groups := make(map[string][]*types.FileAnalysis)
+	for _, file := range p.result.Files {
+		if file == nil || file.SmaliClass == nil {
+			continue
+		}
+		class := file.SmaliClass
+		name := serviceClassDescriptor(class.Name)
+		if file.IsLibrary || sdkNamespace(name) {
+			known[name] = true
+		}
+		pkg := class.PackageName
+		if pkg == "" {
+			pkg = smaliPackageOf(file.Path)
+		}
+		if pkg != "" {
+			groups[pkg] = append(groups[pkg], file)
+		}
+	}
+	for pass := 0; pass < 3; pass++ {
+		changed := false
+		packages := make([]string, 0, len(groups))
+		for pkg := range groups {
+			packages = append(packages, pkg)
+		}
+		sort.Strings(packages)
+		for _, pkg := range packages {
+			files := groups[pkg]
+			if len(files) < 6 || isAppPackageOrChild(pkg, p.result.AppPackage) {
+				continue
+			}
+			anchored, obfuscated, provenance := 0, 0, 0
+			protected, reachable := false, false
+			for _, file := range files {
+				class := file.SmaliClass
+				name := serviceClassDescriptor(class.Name)
+				if rank, ok := priorities["L"+name+";"]; ok && !file.IsLibrary {
+					if rank == 0 {
+						protected = true
+						break
+					}
+					reachable = true
+				}
+				if sdkClassProvenance(class) {
+					provenance++
+				}
+				if looksObfuscatedClassName(classSimpleName(class.Name)) {
+					obfuscated++
+				}
+				for _, match := range file.Matches {
+					if match.Category == types.CategoryMalware || match.IsCritical {
+						protected = true
+						break
+					}
+				}
+				refs := append([]string{class.SuperClass}, class.Interfaces...)
+				for _, method := range class.Methods {
+					for _, call := range method.Invokes {
+						refs = append(refs, call.Class)
+					}
+					for _, literal := range method.StringConsts {
+						if sdkNamespace(strings.ReplaceAll(literal.Value, ".", "/")) {
+							refs = append(refs, literal.Value)
+						}
+					}
+				}
+				hit := false
+				for _, ref := range refs {
+					ref = serviceClassDescriptor(ref)
+					if sdkNamespace(ref) || (known[ref] && !strings.HasPrefix(ref, strings.ReplaceAll(pkg, ".", "/")+"/")) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					anchored++
+				}
+			}
+			if protected || (reachable && provenance == 0) || obfuscated*5 < len(files)*4 || anchored*5 < len(files)*3 {
+				continue
+			}
+			for _, file := range files {
+				if !file.IsLibrary {
+					changed = true
+				}
+				file.IsLibrary = true
+				file.IsAppCode = false
+				file.SmaliClass.IsLibrary = true
+				file.SmaliClass.IsAppCode = false
+				known[serviceClassDescriptor(file.SmaliClass.Name)] = true
+			}
+			p.filter.MarkStructuralLibrary("smali/" + strings.ReplaceAll(pkg, ".", "/") + "/")
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+func sdkNamespace(name string) bool {
+	name = strings.ReplaceAll(strings.TrimPrefix(name, "L"), ".", "/")
+	for _, prefix := range []string{"androidx/", "com/google/android/material/", "kotlin/", "kotlinx/coroutines/", "dagger/"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// Provenance must describe the library itself, not merely an API call to it.
+// It permits safe reclassification of SDK helpers called by app components,
+// while renamed app packages with ordinary Kotlin/AndroidX calls stay visible.
+func sdkClassProvenance(class *types.SmaliClass) bool {
+	if sdkNamespace(serviceClassDescriptor(class.SuperClass)) {
+		return true
+	}
+	for _, method := range class.Methods {
+		for _, literal := range method.StringConsts {
+			text := strings.ToLower(literal.Value)
+			for _, marker := range []string{"androidx.", "kotlinx.coroutines.", "kotlin.jvm.", "kotlin.coroutines.", "kotlin.reflect.", "theme.appcompat", "com.google.android.material.", "dagger.internal."} {
+				if strings.Contains(text, marker) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

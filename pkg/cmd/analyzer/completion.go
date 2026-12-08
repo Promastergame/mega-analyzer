@@ -50,6 +50,10 @@ _analyzer_completion() {
             COMPREPLY=($(compgen -W "quick balanced deep paranoid" -- "${cur}"))
             return
             ;;
+        -report-lang|--report-lang)
+            COMPREPLY=($(compgen -W "en ru" -- "${cur}"))
+            return
+            ;;
         -report)
             COMPREPLY=($(compgen -W "short default full all" -- "${cur}"))
             return
@@ -86,7 +90,7 @@ _analyzer_completion() {
     local flags="-t --target -o --output -p --profile -w --workers -timeout"
     flags="$flags -max-files -max-file-size -max-resource-size -callgraph"
     flags="$flags -correlations -deep-scan -d --debug -q --quiet -no-color"
-    flags="$flags -json -no-html -no-json -clean-output -report -keep-temp"
+    flags="$flags -json -no-html -no-json -json-export -json-compact -clean-output -report -report-lang -keep-temp"
     flags="$flags -dex-only -r --rebuild -b --build --decode --no-sign --no-align --preserve-signature --ks --ks-alias"
     flags="$flags --no-resources --no-smali --copy-original --framework-dir"
     flags="$flags --dex-backend --class-cache --smali-api --smali-jobs --smali-incremental"
@@ -120,7 +124,7 @@ _analyzer_completion() {
     flags="$flags --deobf-iterations --deobf-min-confidence --enable-deobf-cp"
     flags="$flags --enable-deobf-dce --enable-deobf-opr --enable-deobf-ps"
     flags="$flags --enable-deobf-vr --enable-deobf-mr --enable-name-quality"
-    flags="$flags --gnn-model --proguard-map"
+    flags="$flags --gnn-model --skip-gnn --skip-gnn-dataset --proguard-map"
     flags="$flags --aeg --ml-ex --ml-ex-apply --ml-ex-list --ml-ex-output"
     flags="$flags --ml-ex-timeout --ml-ex-parallel --ml-ex-json"
 
@@ -163,8 +167,11 @@ _analyzer() {
         {-no-color,}'[Disable colored output]' \
         {-json,}'[Output as JSON to stdout]' \
         {-no-html,}'[Skip HTML report generation]' \
-        {-no-json,}'[Skip JSON report generation]' \
+        {-no-json,}'[Accepted for compatibility: analysis.json is off by default]' \
+        {-json-export,}'[Write analysis.json]:mode:(compact app full)' \
+        {-json-compact,}'[Shorthand for -json-export=compact]' \
         {-clean-output,}'[Clean output dir before writing reports]' \
+        {-report-lang,--report-lang}'[Report language]:language:(en ru)' \
         {-report,}'[Report preset]:((short\:"Short report" default\:"Default report" full\:"Full report" all\:"All reports"))' \
         {-keep-temp,}'[Keep temporary files]' \
         {-dex-only,}'[Analyze DEX code only]' \
@@ -266,6 +273,8 @@ _analyzer() {
         {--deobf-iterations,}'[Max deobfuscation iterations]:number' \
         {--deobf-min-confidence,}'[Min deobfuscation confidence]:number' \
         {--gnn-model,}'[Path to GNN weights JSON]:file:_files' \
+        '--skip-gnn[Skip GNN classification]' \
+        '--skip-gnn-dataset[Disable GNN training-example collection]' \
         {--proguard-map,}'[Path to ProGuard/R8 mapping.txt]:file:_files' \
         {--aeg,}'[Run Automated Exploit Generation]' \
         {--ml-ex,}'[Enable experimental modules]' \
@@ -311,7 +320,9 @@ complete -c analyzer -l quiet -s q -d "Minimal output"
 complete -c analyzer -l no-color -d "Disable colored output"
 complete -c analyzer -l json -d "Output as JSON to stdout"
 complete -c analyzer -l no-html -d "Skip HTML report generation"
-complete -c analyzer -l no-json -d "Skip JSON report generation"
+complete -c analyzer -l no-json -d "Accepted for compatibility: analysis.json is off by default"
+complete -c analyzer -l json-export -d "Write analysis.json" -x -a "{compact,app,full}"
+complete -c analyzer -l json-compact -d "Shorthand for -json-export=compact"
 complete -c analyzer -l clean-output -d "Clean output dir before writing reports"
 complete -c analyzer -l report -d "Report preset" -x -a "{short,default,full,all}"
 
@@ -446,6 +457,8 @@ complete -c analyzer -l deobf-min-confidence -d "Min deobfuscation confidence"
 
 # GNN / ProGuard
 complete -c analyzer -l gnn-model -d "Path to GNN weights JSON" -r
+complete -c analyzer -l skip-gnn -d "Skip GNN classification"
+complete -c analyzer -l skip-gnn-dataset -d "Disable GNN training-example collection"
 complete -c analyzer -l proguard-map -d "Path to ProGuard/R8 mapping.txt" -r
 
 # Experimental

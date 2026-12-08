@@ -78,16 +78,10 @@ def build_staged(output: Path, prebuilt: Path | None = None, ide_dist: Path | No
     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
     shutil.copyfile(ROOT / "third-party/iced-x86/LICENSE.txt", static / "iced-x86-LICENSE.txt")
     shutil.copyfile(ROOT / "pkg/internal/apkloader/hermes_spec/LICENSE", static / "Hermes-LICENSE.txt")
-    # Native browser signing imports these Go modules; ship their license texts.
-    signing_notices = []
-    for module, license_name in (("software.sslmate.com/src/go-pkcs12", "go-pkcs12-LICENSE.txt"),
-                                 ("golang.org/x/crypto", "golang-x-crypto-LICENSE.txt")):
-        dependency = json.loads(subprocess.check_output(["go", "list", "-m", "-json", module], cwd=ROOT, text=True))
-        shutil.copyfile(Path(dependency["Dir"]) / "LICENSE", static / license_name)
-        signing_notices.append(f'{module} {dependency["Version"]}: {license_name}')
-    (static / "Signing-THIRD-PARTY-NOTICES.txt").write_text("\n".join(signing_notices) + "\n", encoding="utf-8")
+    shutil.copyfile(ROOT / "third-party/licenses/MPL-2.0.txt", static / "MPL-2.0.txt")
+    shutil.copyfile(ROOT / "pkg/internal/networkrefs/public_suffix_list.dat", static / "public_suffix_list.dat")
     for name in ("app.css", "app.js", "site-check.css", "site-check.js", "ide-handoff.js", "workspace.css", "workspace.js", "workspace-preview.js",
-                 "favicon.ico", "favicon-32.png", "apple-touch-icon.png"):
+                 "favicon.ico", "favicon-32.png", "apple-touch-icon.png", "mrbeast-mark.webp"):
         shutil.copyfile(ASSETS / name, static / name)
     # Browsers request /favicon.ico at the site root; the SPA _redirects rule
     # would otherwise answer with index.html and no icon would ever appear.
@@ -183,7 +177,7 @@ def build_staged(output: Path, prebuilt: Path | None = None, ide_dist: Path | No
         encoding="utf-8",
     )
     (output / "robots.txt").write_text("User-agent: *\nDisallow: /api/\n", encoding="utf-8")
-    manifest = {"go": subprocess.check_output(["go", "version"], text=True).strip(), "wasm_sha256": hashlib.sha256(wasm.read_bytes()).hexdigest(), "wasm_bytes": wasm.stat().st_size,
+    manifest = {"version": version, "go": subprocess.check_output(["go", "version"], text=True).strip(), "wasm_sha256": hashlib.sha256(wasm.read_bytes()).hexdigest(), "wasm_bytes": wasm.stat().st_size,
                 "source_commit": git_commit, "source_modified": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()),
                 "source_sha256": source_hash if not prebuilt else None, "built_at": datetime.now(timezone.utc).isoformat(),
                 "target": "js/wasm", "cgo": False, "optimizations": "Go default optimization and inlining; -trimpath; -ldflags=-s -w",

@@ -159,7 +159,7 @@ func TestCompilerHeuristics(t *testing.T) {
 		order []uint16
 		want  string
 	}{
-		{"com.android.jack", nil, "jack"}, {"com/android/jack", nil, "jack"}, {"jf.dexlib2", nil, "dexlib2"}, {"dexlib2.writer", nil, "dexlib2"}, {"com.android.tools.r8", nil, "d8/r8"},
+		{"com.android.jack", nil, "jack"}, {"com/android/jack", nil, "jack"}, {"jf.dexlib2", nil, "dexlib2"}, {"dexlib2.writer", nil, "dexlib2"}, {"com.android.tools.r8", nil, "d8/r8"}, {"r8-map-id-abcdef", nil, "d8/r8"},
 		{"", []uint16{TypeAnnotationSetRefList, TypeCodeItem, TypeDebugInfoItem}, "d8/r8"},
 		{"", []uint16{TypeCodeItem, TypeCodeItem, TypeDebugInfoItem}, ""},
 		{"", []uint16{TypeCodeItem, TypeDebugInfoItem, TypeDebugInfoItem}, "dx"},

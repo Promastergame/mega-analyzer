@@ -1,6 +1,7 @@
 
 (() => {
   'use strict';
+  const ui = (en, ru) => document.documentElement.lang === "ru" ? ru : en;
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Configuration
@@ -22,28 +23,7 @@
     hintsVisible: false
   };
 
-  const sectionDefaults = {
-    overview: true,
-    stats: true,
-    actions: true,
-    comparative: true,
-    risk: true,
-    heatmap: true,
-    'signal-chain': true,
-    detections: true,
-    'pattern-tree': true,
-    hotspots: true,
-    matches: true,
-    piracy: true,
-    'confidence-chart': true,
-    recommendations: true
-  };
-
-  const sectionVisibility = Object.assign(
-    {},
-    sectionDefaults,
-    safeJson(localStorage.getItem('sectionVisibility')) || {}
-  );
+  const sectionVisibility = safeJson(localStorage.getItem('sectionVisibility')) || {};
 
   // ═══════════════════════════════════════════════════════════════════════════
   // DOM Helpers
@@ -64,6 +44,7 @@
     modalClose: $('#modal-close'),
     exportModal: $('#export-modal'),
     matchesBody: $('#matches-body'),
+    matchesDisclosure: $('#matches > .matches-disclosure'),
     counter: $('#match-counter'),
     filterSearch: $('#filter-search'),
     filterGroup: $('#filter-group'),
@@ -81,6 +62,8 @@
     feedbackDownloadBtn: $('#feedback-download-btn'),
     toastContainer: $('#toast-container')
   };
+
+  const hotspotEvidenceToggle = $('#hotspot-evidence-toggle');
 
   const rows = $$('#matches-body tr');
 
@@ -163,7 +146,7 @@
     localStorage.setItem('theme', theme);
     if (el.themeToggle) {
       const iconId = theme === 'dark' ? 'sun' : 'moon';
-      const label = theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+      const label = theme === 'dark' ? ui("Light theme", "Светлая тема") : ui("Dark theme", "Тёмная тема");
       const use = el.themeToggle.querySelector('use');
       if (use) use.setAttribute('href', '#icon-' + iconId);
       const svg = el.themeToggle.querySelector('svg');
@@ -182,14 +165,14 @@
   // ═══════════════════════════════════════════════════════════════════════════
 
   function applySectionVisibility() {
-    Object.keys(sectionDefaults).forEach((id) => {
+    $$('#settings-panel input[data-section]').forEach(checkbox => {
+      const id = checkbox.dataset.section;
       const visible = sectionVisibility[id] !== false;
       const section = document.getElementById(id);
       const navItem = document.querySelector('.nav-item[data-section="' + id + '"]');
       if (section) section.hidden = !visible;
       if (navItem) navItem.hidden = !visible;
-      const checkbox = document.querySelector('.settings-item input[data-section="' + id + '"]');
-      if (checkbox) checkbox.checked = visible;
+      checkbox.checked = visible;
     });
   }
 
@@ -208,6 +191,19 @@
     });
   }
 
+  function bindHotspotEvidenceToggle() {
+    if (!hotspotEvidenceToggle) return;
+    const chains = () => $$('.hotspot-chain');
+    hotspotEvidenceToggle.addEventListener('click', () => {
+      const open = hotspotEvidenceToggle.getAttribute('aria-expanded') !== 'true';
+      chains().forEach(chain => { chain.open = open; });
+      hotspotEvidenceToggle.setAttribute('aria-expanded', String(open));
+      hotspotEvidenceToggle.textContent = open
+        ? ui('Hide all review reasons', 'Скрыть все основания')
+        : ui('Show all review reasons', 'Показать все основания');
+    });
+  }
+
   function syncSettingsPanel() {
     $$('#settings-panel .settings-item').forEach(item => {
       const id = item.querySelector('input')?.dataset.section;
@@ -223,7 +219,7 @@
 
   function toggleSidebar() {
     el.sidebar?.classList.toggle('open');
-    el.main?.classList.toggle('expanded');
+    $('#mobile-nav')?.setAttribute('aria-expanded', String(el.sidebar?.classList.contains('open')));
   }
 
   function updateActiveNav() {
@@ -265,7 +261,8 @@
       const matchSearch = !search ||
         (d.pattern || '').includes(search) ||
         (d.file || '').includes(search) ||
-        (d.category || '').includes(search);
+        (d.category || '').includes(search) ||
+        row.querySelector('.cat-badge')?.textContent.toLowerCase().includes(search);
       const matchGroup = !group || d.group === group;
       const matchCategory = !category || d.category === category;
       const matchSeverity = !severity ||
@@ -293,7 +290,7 @@
 
   function updateCounter(visible) {
     if (el.counter) {
-      el.counter.textContent = visible + ' / ' + rows.length + ' matches';
+      el.counter.textContent = visible + ' / ' + rows.length + ui(" matches", " совпадений");
     }
   }
 
@@ -462,7 +459,8 @@
 
         // Scroll to matches section
         const matchesSection = document.getElementById('matches');
-        if (matchesSection) {
+        if (matchesSection && el.matchesDisclosure) {
+          el.matchesDisclosure.open = true;
           matchesSection.scrollIntoView({ behavior: 'smooth' });
         }
       });
@@ -577,7 +575,7 @@
     }).join('\n');
 
     navigator.clipboard.writeText(stats).then(() => {
-      alert('Stats copied to clipboard!');
+      alert(ui("Summary copied", "Сводка скопирована"));
     });
   };
 
@@ -591,7 +589,7 @@
       const btn = $('#modal-body .code-btn');
       if (btn) {
         const orig = btn.textContent;
-        btn.textContent = 'Copied!';
+        btn.textContent = ui("Copied", "Скопировано");
         setTimeout(() => btn.textContent = orig, 1500);
       }
     });
@@ -639,7 +637,7 @@
 
     toast.innerHTML = iconHtml +
       '<div class="toast-message">' + escapeHtml(message) + '</div>' +
-      (onUndo ? '<a class="toast-undo">Undo</a>' : '');
+      (onUndo ? ui("<a class=\"toast-undo\">Undo</a>", "<a class=\"toast-undo\">Отменить</a>") : '');
 
     el.toastContainer.appendChild(toast);
 
@@ -690,7 +688,7 @@
     });
 
     if (entries.length === 0) {
-      showToast('No feedback recorded to download yet!', 'noise');
+      showToast(ui("No annotations to download", "Пока нет разметки для скачивания"), 'noise');
       return;
     }
 
@@ -701,7 +699,7 @@
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
-    showToast('Feedback JSON downloaded successfully!', 'relevant');
+    showToast(ui("Annotations saved", "Разметка сохранена"), 'relevant');
   }
 
   function applyFeedbackOnLoad() {
@@ -762,11 +760,19 @@
 
     // ── Sidebar ──
     el.sidebarToggle?.addEventListener('click', toggleSidebar);
+    $('#mobile-nav')?.addEventListener('click', toggleSidebar);
     window.addEventListener('scroll', debounce(updateActiveNav, 100));
+
+    const openLinkedMatches = () => {
+      if (el.matchesDisclosure && window.location.hash === '#matches') el.matchesDisclosure.open = true;
+    };
+    openLinkedMatches();
+    window.addEventListener('hashchange', openLinkedMatches);
 
     // Smooth scroll for nav + auto-close on mobile
     $$('.nav-item').forEach(item => {
       item.addEventListener('click', () => {
+        if (el.matchesDisclosure && item.dataset.section === 'matches') el.matchesDisclosure.open = true;
         if (window.innerWidth <= 1024) toggleSidebar();
       });
     });
@@ -816,6 +822,7 @@
     // ── Section Visibility ──
     syncSettingsPanel();
     bindSectionToggles();
+  bindHotspotEvidenceToggle();
     applySectionVisibility();
 
     // ── Initial Nav State ──
@@ -904,19 +911,19 @@
         updateFeedbackState(matchId, newStatus);
 
         if (newStatus === 'relevant') {
-          showToast('Match marked as Relevant!', 'relevant', () => {
+          showToast(ui("Match confirmed", "Совпадение подтверждено"), 'relevant', () => {
             updateFeedbackState(matchId, previousStatus);
           });
         } else if (newStatus === 'decent') {
-          showToast('Match marked as Decent!', 'decent', () => {
+          showToast(ui("Match marked neutral", "Совпадение отмечено как нейтральное"), 'decent', () => {
             updateFeedbackState(matchId, previousStatus);
           });
         } else if (newStatus === 'noise') {
-          showToast('Match marked as Noise!', 'noise', () => {
+          showToast(ui("Match marked as a false positive", "Совпадение отмечено как ложное"), 'noise', () => {
             updateFeedbackState(matchId, previousStatus);
           });
         } else {
-          showToast('Feedback cleared.', 'relevant');
+          showToast(ui("Annotation removed", "Отметка снята"), 'relevant');
         }
       });
     });
@@ -973,7 +980,7 @@
     function copyCliCommand(flag, pattern) {
       const cmd = './analyzer.exe ' + flag + ' "' + pattern + '"';
       navigator.clipboard.writeText(cmd).then(() => {
-        showToast('Copied CLI command to clipboard!', 'relevant');
+        showToast(ui("Command copied", "Команда скопирована"), 'relevant');
       }).catch(err => {
         console.error('Failed to copy: ', err);
       });
@@ -1021,7 +1028,7 @@
       const downloadBtn = $('#download-console-btn');
 
       if (commands.length === 0) {
-        consoleOutput.textContent = 'No items marked yet. Click checkmark (relevant) or cross (noise), or add triage notes in the action column above to dynamically generate CLI commands here.';
+        consoleOutput.textContent = ui("Annotate a match or add a note in the table to see its import command.", "Отметьте совпадение или добавьте заметку в таблице. Здесь появятся команды для переноса разметки.");
         consoleOutput.style.color = 'var(--text-secondary)';
         if (copyBtn) copyBtn.disabled = true;
         if (downloadBtn) downloadBtn.disabled = true;
@@ -1039,7 +1046,7 @@
       if (!text || text.startsWith('No items marked')) return;
 
       navigator.clipboard.writeText(text).then(() => {
-        showToast('Commands copied to clipboard!', 'relevant');
+        showToast(ui("Commands copied", "Команды скопированы"), 'relevant');
       }).catch(err => {
         console.error('Failed to copy commands: ', err);
       });
@@ -1050,7 +1057,7 @@
       if (!text || text.startsWith('No items marked')) return;
 
       downloadFile(text, 'feedback_commands.bat', 'text/plain');
-      showToast('Commands script downloaded!', 'relevant');
+      showToast(ui("Script saved", "Скрипт сохранён"), 'relevant');
     };
 
     updateConsoleCommands();
@@ -1066,3 +1073,24 @@
     init();
   }
 })();
+
+
+function exportIntel(format) {
+  const names = {json:'IOC.json', csv:'IOC.csv', stix:'IOC.stix.json', yara:'DRAFT.yar'};
+  const name = names[format], element = document.getElementById('intel-export-data');
+  if (!name || !element) return;
+  const files = JSON.parse(element.textContent), value = files[name];
+  if (typeof value !== 'string') return;
+  const type = format === 'csv' ? 'text/csv;charset=utf-8' : format === 'yara' ? 'text/plain;charset=utf-8' : 'application/json';
+  const url = URL.createObjectURL(new Blob([value], {type}));
+  const link = document.createElement('a'); link.href = url; link.download = name;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function copyIOCs() {
+  const block = document.getElementById('ioc-copy-block'); if (!block) return;
+  try { await navigator.clipboard.writeText(block.textContent); }
+  catch (_) { const range = document.createRange(); range.selectNodeContents(block);
+    const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    document.execCommand('copy'); }
+}

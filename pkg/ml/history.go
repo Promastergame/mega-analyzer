@@ -70,6 +70,12 @@ func LoadHistoryDefault() (*AnalysisHistory, error) {
 
 // 🆕 Fix: Lock (не RLock!) + dirty=false после успешной записи + 0600
 // 🆕 Fix: Используем уникальный .tmp файл + гарантированная очистка
+//
+// The journal is written compact (no indentation): it is consumed by the ml
+// commands and the analysis path, not read by humans, and indentation used to
+// grow a 36 MB journal to 54 MB and slow every load and write by a third.
+// After the rename the fast-path index (history.json.idx) is refreshed so the
+// next analysis run can skip decoding the whole file (see history_fast.go).
 func (h *AnalysisHistory) Save() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -83,7 +89,7 @@ func (h *AnalysisHistory) Save() error {
 		return err
 	}
 
-	data, err := json.MarshalIndent(h.records, "", "  ")
+	data, err := json.Marshal(h.records)
 	if err != nil {
 		return err
 	}
@@ -118,6 +124,8 @@ func (h *AnalysisHistory) Save() error {
 	}
 
 	h.dirty = false
+	// Best effort: a stale index is detected by size+mtime and rebuilt.
+	_ = refreshHistoryIndex(h.path, shellsFromRecords(h.records))
 	return nil
 }
 

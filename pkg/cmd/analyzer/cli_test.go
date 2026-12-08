@@ -1187,3 +1187,29 @@ func TestCLIParser_Helpers(t *testing.T) {
 		t.Errorf("splitArgs failed: %v", err)
 	}
 }
+
+func TestReportLanguageFlag(t *testing.T) {
+	for _, language := range []string{"", "en", "ru", "fr"} {
+		args := []string{"--target", "app"}
+		if language != "" {
+			args = append(args, "--report-lang", language)
+		}
+		opts, err := NewCLIParser().Parse(args)
+		if err == nil {
+			err = opts.Validate()
+		}
+		if language == "fr" {
+			if err == nil {
+				t.Fatal("unsupported language accepted")
+			}
+			continue
+		}
+		want := language
+		if want == "" {
+			want = "en"
+		}
+		if err != nil || opts.ReportLang != want {
+			t.Fatalf("language %q: options=%v, err=%v", language, opts, err)
+		}
+	}
+}

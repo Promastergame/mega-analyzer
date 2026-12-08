@@ -1,7 +1,6 @@
 package apkloader
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -10,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"mega-analyzer/pkg/internal/apkzip"
 )
 
 // xmlnsRe matches an XML namespace declaration for the android prefix,
@@ -28,6 +29,17 @@ func NewSplitMerger(tempDir string) *SplitMerger {
 
 // Merge combines the base APK and split APKs inside apkFiles into destDir.
 func (sm *SplitMerger) Merge(ctx context.Context, extractor *Extractor, apkFiles []string, destDir string) error {
+	return sm.merge(ctx, extractor, apkFiles, destDir, false)
+}
+
+// MergeForAnalysis permits unreadable non-DEX entries to be omitted with a
+// coverage finding while still rejecting damaged DEX code. Decode/export paths
+// keep using Merge, which remains strict.
+func (sm *SplitMerger) MergeForAnalysis(ctx context.Context, extractor *Extractor, apkFiles []string, destDir string) error {
+	return sm.merge(ctx, extractor, apkFiles, destDir, true)
+}
+
+func (sm *SplitMerger) merge(ctx context.Context, extractor *Extractor, apkFiles []string, destDir string, allowPartialAPK bool) error {
 	if len(apkFiles) == 0 {
 		return fmt.Errorf("no APK files provided for merging")
 	}
@@ -40,7 +52,7 @@ func (sm *SplitMerger) Merge(ctx context.Context, extractor *Extractor, apkFiles
 
 	// 2. Extract base APK into destDir
 	extractor.warn("[merger] selected base APK: %s", filepath.Base(baseAPK))
-	if err := extractor.extractZipSafe(ctx, baseAPK, destDir); err != nil {
+	if err := extractor.extractZip(ctx, baseAPK, destDir, allowPartialAPK); err != nil {
 		return fmt.Errorf("failed to extract base APK: %w", err)
 	}
 
@@ -69,7 +81,7 @@ func (sm *SplitMerger) Merge(ctx context.Context, extractor *Extractor, apkFiles
 		}
 		defer os.RemoveAll(splitExtractDir)
 
-		if err := extractor.extractZipSafe(ctx, splitAPK, splitExtractDir); err != nil {
+		if err := extractor.extractZip(ctx, splitAPK, splitExtractDir, allowPartialAPK); err != nil {
 			return fmt.Errorf("extract split %s: %w", filepath.Base(splitAPK), err)
 		}
 
@@ -87,7 +99,7 @@ func (sm *SplitMerger) Merge(ctx context.Context, extractor *Extractor, apkFiles
 }
 
 func (sm *SplitMerger) hasManifestAndDex(apkPath string) bool {
-	r, err := zip.OpenReader(apkPath)
+	r, err := apkzip.OpenReader(apkPath)
 	if err != nil {
 		return false
 	}

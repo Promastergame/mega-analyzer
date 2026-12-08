@@ -24,6 +24,9 @@ type LoadOptions struct {
 	MaxTotalBytes   int64
 	MaxFiles        int
 	IncludeBinary   bool
+	// AcceptPath selects relevant relative paths before reads and budget use.
+	// A nil filter preserves the general-purpose loader behavior.
+	AcceptPath func(string) bool
 	// RequireComplete fails instead of comparing a silently truncated sample.
 	RequireComplete bool
 }
@@ -81,6 +84,12 @@ func LoadFiles(root string, opts LoadOptions) ([]ScannedFile, error) {
 	if looksTar(root) || looksTarGZ(root) {
 		return loadTar(root, opts)
 	}
+	if opts.AcceptPath != nil && !opts.AcceptPath(filepath.ToSlash(filepath.Base(root))) {
+		return nil, nil
+	}
+	if opts.RequireComplete && info.Size() > min64(opts.MaxBytesPerFile, opts.MaxTotalBytes) {
+		return nil, fmt.Errorf("%w: size limit for %s", ErrIncompleteInput, root)
+	}
 	data, truncated, err := readCapped(root, min64(opts.MaxBytesPerFile, opts.MaxTotalBytes))
 	if err != nil {
 		return nil, err
@@ -108,6 +117,10 @@ func loadDir(root string, opts LoadOptions) ([]ScannedFile, error) {
 			}
 			return nil
 		}
+		rel, _ := filepath.Rel(root, path)
+		if opts.AcceptPath != nil && !opts.AcceptPath(filepath.ToSlash(rel)) {
+			return nil
+		}
 		if !info.Mode().IsRegular() {
 			if opts.RequireComplete {
 				return fmt.Errorf("%w: non-regular file %s", ErrIncompleteInput, path)
@@ -117,7 +130,7 @@ func loadDir(root string, opts LoadOptions) ([]ScannedFile, error) {
 		if len(out) >= opts.MaxFiles || used >= opts.MaxTotalBytes {
 			return errLoadBudgetExhausted
 		}
-		if info.Size() > opts.MaxBytesPerFile && !opts.IncludeBinary {
+		if info.Size() > opts.MaxBytesPerFile && (!opts.IncludeBinary || opts.RequireComplete) {
 			if opts.RequireComplete {
 				return fmt.Errorf("%w: size limit for %s", ErrIncompleteInput, path)
 			}
@@ -136,7 +149,6 @@ func loadDir(root string, opts LoadOptions) ([]ScannedFile, error) {
 		if !opts.IncludeBinary && !isLikelyText(data) {
 			return nil
 		}
-		rel, _ := filepath.Rel(root, path)
 		out = append(out, ScannedFile{Path: filepath.ToSlash(rel), Data: data, Size: info.Size()})
 		used += int64(len(data))
 		return nil
@@ -164,13 +176,16 @@ func loadZip(path string, opts LoadOptions) ([]ScannedFile, error) {
 		if f.FileInfo().IsDir() {
 			continue
 		}
+		if opts.AcceptPath != nil && !opts.AcceptPath(filepath.ToSlash(f.Name)) {
+			continue
+		}
 		if len(out) >= opts.MaxFiles || used >= opts.MaxTotalBytes {
 			if opts.RequireComplete {
 				return out, fmt.Errorf("%w: file count or total byte limit", ErrIncompleteInput)
 			}
 			break
 		}
-		if f.UncompressedSize64 > uint64(opts.MaxBytesPerFile) && !opts.IncludeBinary {
+		if f.UncompressedSize64 > uint64(opts.MaxBytesPerFile) && (!opts.IncludeBinary || opts.RequireComplete) {
 			if opts.RequireComplete {
 				return out, fmt.Errorf("%w: size limit for %s", ErrIncompleteInput, f.Name)
 			}
@@ -233,13 +248,16 @@ func loadTar(path string, opts LoadOptions) ([]ScannedFile, error) {
 		if hdr.FileInfo().IsDir() || hdr.Size <= 0 {
 			continue
 		}
+		if opts.AcceptPath != nil && !opts.AcceptPath(filepath.ToSlash(hdr.Name)) {
+			continue
+		}
 		if len(out) >= opts.MaxFiles || used >= opts.MaxTotalBytes {
 			if opts.RequireComplete {
 				return out, fmt.Errorf("%w: file count or total byte limit", ErrIncompleteInput)
 			}
 			break
 		}
-		if hdr.Size > opts.MaxBytesPerFile && !opts.IncludeBinary {
+		if hdr.Size > opts.MaxBytesPerFile && (!opts.IncludeBinary || opts.RequireComplete) {
 			if opts.RequireComplete {
 				return out, fmt.Errorf("%w: size limit for %s", ErrIncompleteInput, hdr.Name)
 			}

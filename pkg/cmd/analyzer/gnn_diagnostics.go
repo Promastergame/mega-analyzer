@@ -34,6 +34,14 @@ func newGNNDiagnostics(result *types.AnalysisResult, modelPath string) (*types.G
 		if file == nil || file.SmaliClass == nil {
 			continue
 		}
+		// Vendored SDK/library classes carry no app-owned protection signal;
+		// scheduling their graphs burns FFI rounds on androidx/kotlin/okhttp
+		// code (observed: a packed stub's 856 library classes outweighed the
+		// payload). They are counted honestly but never scheduled.
+		if file.IsLibrary && !file.IsAppCode {
+			report.LibraryMethodsSkipped += len(file.SmaliClass.Methods)
+			continue
+		}
 		for i := range file.SmaliClass.Methods {
 			method := &file.SmaliClass.Methods[i]
 			report.MethodsDiscovered++

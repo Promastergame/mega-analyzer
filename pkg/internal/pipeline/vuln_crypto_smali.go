@@ -13,8 +13,9 @@
 // and evaluates the actual crypto API call sites:
 //
 //   - Cipher.getInstance transformations: ECB (incl. default "AES"/"DES"),
-//     DES/3DES, RC2/RC4/Blowfish, textbook RSA (NoPadding)
-//   - MessageDigest.getInstance: MD5 / SHA-1 (escalated in password context)
+//     DES/3DES, RC2/RC4/Blowfish; raw RSA (NoPadding) stays inventory until
+//     the caller's encoding is assessed
+//   - MessageDigest.getInstance: MD4 / MD5 / SHA-1 as purpose-unresolved inventory
 //   - SecretKeyFactory.getInstance: DES / DESede key factories
 //   - SecretKeySpec / DESKeySpec / IvParameterSpec constructed from literal
 //     byte-array payloads or const-string bytes → hardcoded key / static IV
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -77,7 +79,6 @@ func detectCryptoInMethod(m *types.SmaliMethod, class *types.SmaliClass, analysi
 	regs := make(map[string]cryptoRegValue, 16)
 	var pending cryptoRegValue
 	hasPending := false
-	hasPasswordCtx := false
 
 	emit := func(kind string, line int, desc, evidence string, critical bool) {
 		key := kind + "\x00" + strconv.Itoa(line)
@@ -93,8 +94,27 @@ func detectCryptoInMethod(m *types.SmaliMethod, class *types.SmaliClass, analysi
 		match.ClassName = class.Name
 		match.Confidence = "high"
 		match.EvidenceType = "smali_ast_dataflow"
-		if !critical {
+		if critical {
+			match.Severity = types.SeverityHigh
+		} else {
 			match.Severity = types.SeverityMedium
+		}
+		if strings.HasSuffix(kind, "_digest_review") {
+			markDigestReview(&match, desc)
+		}
+		if kind == "rsa_raw_review" {
+			// NoPadding selects the raw primitive. Callers can supply an
+			// encoded signature block themselves (for example ADB auth).
+			// The factory call alone cannot prove unpadded encryption.
+			markUnstructuredCryptoReview(&match)
+			match.Score = 0
+			match.Metadata["title"] = "Raw RSA operation; review caller encoding"
+			match.ReasonForSeverity = desc
+			match.Explanation = &finding.Explanation{Status: "needs_review", Summary: desc,
+				NextChecks: []string{"Trace Cipher.update/doFinal inputs and the key type to verify the caller's padding or signature encoding."}}
+		}
+		if strings.HasPrefix(kind, "post_quantum_") {
+			markPostQuantumCryptoObservation(&match, strings.TrimPrefix(kind, "post_quantum_"), desc)
 		}
 		analysis.Matches = append(analysis.Matches, match)
 	}
@@ -110,9 +130,6 @@ func detectCryptoInMethod(m *types.SmaliMethod, class *types.SmaliClass, analysi
 		case strings.HasPrefix(line, "const-string"):
 			if reg, val, ok := parseConstStringLine(line); ok {
 				regs[reg] = cryptoRegValue{kind: cryptoRegString, str: val}
-				if !hasPasswordCtx && looksLikePasswordContext(val) {
-					hasPasswordCtx = true
-				}
 			}
 			hasPending = false
 
@@ -147,6 +164,11 @@ func detectCryptoInMethod(m *types.SmaliMethod, class *types.SmaliClass, analysi
 			call.line = lineNumber
 			hasPending = false
 			pending = cryptoRegValue{}
+			if family, label, ok := postQuantumCryptoCall(call, regs); ok {
+				emit("post_quantum_"+family, lineNumber,
+					"Post-quantum cryptography API call for "+label+". This identifies an algorithm reference, not its successful runtime use, negotiated protocol, hybrid configuration or security posture.",
+					call.raw, false)
+			}
 
 			// String.getBytes() turns a literal string into key/IV bytes.
 			if call.classDesc == "Ljava/lang/String;" && call.method == "getBytes" {
@@ -159,7 +181,7 @@ func detectCryptoInMethod(m *types.SmaliMethod, class *types.SmaliClass, analysi
 				continue
 			}
 
-			analyzeCryptoCall(call, regs, m, analysis, ctx, emit, &hasPasswordCtx)
+			analyzeCryptoCall(call, regs, m, analysis, ctx, emit)
 		}
 	}
 }
@@ -172,7 +194,6 @@ func analyzeCryptoCall(
 	analysis *types.FileAnalysis,
 	ctx *FileDetectContext,
 	emit func(kind string, line int, desc, evidence string, critical bool),
-	hasPasswordCtx *bool,
 ) {
 	args := call.registers
 	if !strings.HasPrefix(call.opcode, "invoke-static") && len(args) > 0 {
@@ -202,7 +223,7 @@ func analyzeCryptoCall(
 			emit("ecb_default", line,
 				`Cipher.getInstance("`+transformation+`") without mode/padding — Android's default provider resolves this to ECB, which leaks plaintext structure (CWE-327)`,
 				"Cipher.getInstance default ECB", true)
-		case strings.Contains(t, "/ecb/"):
+		case !strings.HasPrefix(t, "rsa/") && strings.Contains(t, "/ecb/"):
 			emit("ecb", line,
 				`Cipher transformation "`+transformation+`" uses ECB mode — identical plaintext blocks produce identical ciphertext (CWE-327)`,
 				"Cipher ECB mode", true)
@@ -219,9 +240,9 @@ func analyzeCryptoCall(
 				`Cipher transformation "`+transformation+`" — broken/legacy cipher (CWE-327)`,
 				"Cipher weak algorithm", true)
 		case strings.HasPrefix(t, "rsa") && strings.Contains(t, "nopadding"):
-			emit("rsa_nopad", line,
-				`Cipher transformation "`+transformation+`" — textbook RSA without padding is malleable and vulnerable to chosen-ciphertext attacks (CWE-327)`,
-				"RSA NoPadding", true)
+			emit("rsa_raw_review", line,
+				`Cipher transformation "`+transformation+`" selects raw RSA. Whether the caller supplies padding or signature encoding has not been established; the JCA ECB token does not describe a symmetric block mode`,
+				"RSA NoPadding", false)
 		}
 
 	// ── MessageDigest.getInstance(algorithm) ──
@@ -232,18 +253,20 @@ func analyzeCryptoCall(
 		}
 		a := strings.ToLower(alg)
 		switch {
-		case a == "md5" || a == "md4":
-			desc := `MessageDigest.getInstance("` + alg + `") — MD5 is collision-broken and must not be used for security purposes (CWE-328)`
-			critical := false
-			if *hasPasswordCtx || looksLikePasswordContext(strings.ToLower(m.Name)) {
-				desc = `MessageDigest.getInstance("` + alg + `") in a password/credential context — password hashing with MD5 is trivially crackable; use bcrypt/PBKDF2/Argon2 (CWE-328/916)`
-				critical = true
+		case a == "md5" || a == "md4" || a == "sha-1" || a == "sha1":
+			// The selected algorithm is known, but its security purpose is
+			// not. Checksums/cache names and password storage must not receive
+			// the same defect classification. Even credential-related method
+			// names are hints rather than digest input/output data flow.
+			if looksLikePasswordContext(strings.ToLower(m.Name)) {
+				emit(a+"_digest_review", line,
+					`MessageDigest.getInstance("`+alg+`") appears in a password/credential-named method, but digest inputs and output use have not established password storage or another security purpose`,
+					"MessageDigest "+alg+" in "+m.Name, false)
+			} else {
+				emit(a+"_digest_review", line,
+					`MessageDigest.getInstance("`+alg+`") selects a legacy digest. Use for password storage, authentication or integrity protection is not established at this call site`,
+					"MessageDigest "+alg, false)
 			}
-			emit("md5", line, desc, "MessageDigest MD5", critical)
-		case a == "sha-1" || a == "sha1":
-			emit("sha1", line,
-				`MessageDigest.getInstance("`+alg+`") — SHA-1 is deprecated for security use (collision attacks, CWE-328)`,
-				"MessageDigest SHA-1", false)
 		}
 
 	// ── SecretKeyFactory.getInstance(algorithm) ──
@@ -317,6 +340,41 @@ func analyzeCryptoCall(
 			"SecureRandom.setSeed() — seeding the CSPRNG can make its output predictable (CWE-336)",
 			"SecureRandom.setSeed", true)
 	}
+}
+
+// markDigestReview preserves a known legacy digest as inventory while callers
+// and data-flow analysis establish whether a security guarantee depends on it.
+// Algorithm presence alone must not create a vulnerability or inflate risk.
+func markDigestReview(match *types.Match, description string) {
+	match.Category = types.CategoryDigestObservation
+	if match.Metadata == nil {
+		match.Metadata = make(map[string]string)
+	}
+	match.Metadata["finding_kind"] = "inventory"
+	match.Metadata["title"] = "Digest algorithm observation"
+	match.Severity = types.SeverityInfo
+	match.IsCritical = false
+	match.Score = 2
+	match.ReasonForSeverity = "Legacy digest use is confirmed; a security-sensitive purpose or exploitable weakness is not established."
+	match.Explanation = &finding.Explanation{Status: "needs_review", Summary: description,
+		Limitations: []string{"Checksums and cache identifiers do not by themselves require collision resistance. Authentication, password storage and adversarial integrity checks need separate assessment."},
+		NextChecks:  []string{"Trace digest inputs, callers and output consumers before determining whether a security property depends on the algorithm."}}
+}
+
+func markUnstructuredCryptoReview(match *types.Match) {
+	match.Category = types.CategoryCryptoObservation
+	if match.Metadata == nil {
+		match.Metadata = make(map[string]string)
+	}
+	match.Metadata["finding_kind"] = "inventory"
+	match.Metadata["title"] = "Cryptographic algorithm or API reference"
+	match.Severity = types.SeverityInfo
+	match.IsCritical = false
+	match.Score = 2
+	match.ReasonForSeverity = "A text pattern references cryptography; a parsed API operation and its security purpose have not been established."
+	match.Explanation = &finding.Explanation{Status: "needs_review", Summary: match.ReasonForSeverity,
+		Limitations: []string{"Algorithm lists, configuration values, comments and documentation can contain the same text as executable code."},
+		NextChecks:  []string{"Resolve an actual crypto API call and its arguments before treating this reference as a vulnerability."}}
 }
 
 // ── smali line helpers ──────────────────────────────────────────────────────
