@@ -47,7 +47,7 @@ func brandDomainFindings(result *types.AnalysisResult) []finding.Finding {
 			}
 			loc := finding.Location{File: firstNonEmpty(match.File, canonicalArtifactPath(result.TargetDir, file)), Line: match.Line}
 			const title = "Possible brand lookalike domain"
-			description := host + " resembles " + brand + " by its registrable domain label."
+			description := host + " resembles " + brand + " by the spelling of its parent domain."
 			item := finding.FromLegacy(finding.LegacyInput{
 				RuleID: rule, Detector: "networkrefs", Kind: finding.KindInventory,
 				Category: string(types.CategoryNetworkEndpoint), Title: title, Description: description,
@@ -59,7 +59,10 @@ func brandDomainFindings(result *types.AnalysisResult) []finding.Finding {
 			item.Fingerprint = finding.Fingerprint(rule, finding.Location{}, host)
 			item.ID = item.Fingerprint
 			item.Explanation = &finding.Explanation{Status: "needs_context", Summary: description,
-				Limitations: []string{"Name resemblance leaves ownership, intent and any connection unverified."}}
+				Limitations: []string{
+					"Name resemblance leaves ownership, intent and any connection unverified.",
+					"Brand resemblance checks cover common suffixes and selected country-code registration categories; unsupported structures are skipped.",
+				}}
 			items = append(items, item)
 		}
 	}

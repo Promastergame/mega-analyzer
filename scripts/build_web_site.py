@@ -78,8 +78,6 @@ def build_staged(output: Path, prebuilt: Path | None = None, ide_dist: Path | No
     shutil.copyfile(ROOT / "LICENSE", output / "LICENSE")
     shutil.copyfile(ROOT / "third-party/iced-x86/LICENSE.txt", static / "iced-x86-LICENSE.txt")
     shutil.copyfile(ROOT / "pkg/internal/apkloader/hermes_spec/LICENSE", static / "Hermes-LICENSE.txt")
-    shutil.copyfile(ROOT / "third-party/licenses/MPL-2.0.txt", static / "MPL-2.0.txt")
-    shutil.copyfile(ROOT / "pkg/internal/networkrefs/public_suffix_list.dat", static / "public_suffix_list.dat")
     for name in ("app.css", "app.js", "site-check.css", "site-check.js", "ide-handoff.js", "workspace.css", "workspace.js", "workspace-preview.js",
                  "favicon.ico", "favicon-32.png", "apple-touch-icon.png", "mrbeast-mark.webp"):
         shutil.copyfile(ASSETS / name, static / name)

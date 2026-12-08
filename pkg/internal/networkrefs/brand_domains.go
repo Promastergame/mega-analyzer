@@ -1,9 +1,6 @@
 package networkrefs
 
-import (
-	"net"
-	"strings"
-)
+import "strings"
 
 var brandDomains = [...]string{
 	"amazon.com", "android.com", "apple.com", "cloudflare.com", "facebook.com",
@@ -11,15 +8,17 @@ var brandDomains = [...]string{
 	"office.com", "paypal.com", "samsung.com", "whatsapp.com", "youtube.com",
 }
 
-// SimilarBrandDomain returns an offline resemblance hint for the registrable
-// part of a hostname. It does not establish ownership or intent.
+// SimilarBrandDomain returns an offline spelling resemblance hint within the
+// local domain policy's supported suffixes. It does not establish ownership or
+// intent, and unsupported domain structures produce no hint.
 func SimilarBrandDomain(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if net.ParseIP(host) != nil || !IsRecoveredHostname(host) {
+	domain, suffix := brandComparisonDomain(host)
+	if domain == "" {
 		return ""
 	}
-	domain, suffix := icannRegistrableDomain(host)
-	if domain == "" {
+	// Microsoft's tenant namespace is an official service parent, not a
+	// two-character misspelling of microsoft.com. Tenant labels stay ignored.
+	if domain == "onmicrosoft.com" {
 		return ""
 	}
 	label, _, _ := strings.Cut(domain, ".")

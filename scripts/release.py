@@ -123,7 +123,7 @@ def verify(args):
         verify_package_docs(stage)
         binary = stage / ("analyzer.exe" if os.name == "nt" else "analyzer")
         env = dict(os.environ, MEGA_ANALYZER_CONFIG_DIR=str(stage), MEGA_ANALYZER_WORKSPACE=str(stage / "workspace"), MEGA_ANALYZER_JOB_ROOT=str(stage / "jobs"), MEGA_ANALYZER_SCAN_ROOT=str(stage), MEGA_ANALYZER_API_BIND="127.0.0.1", MEGA_ANALYZER_API_TOKEN="", MEGA_ANALYZER_CORS_ORIGINS="", NO_COLOR="1")
-        for label, cli in (("version", ["--version"]), ("help", ["--help"]), ("demo", ["-t", "demo/vulnerable-app", "-report", "all", "-sarif", "-no-profile"])):
+        for label, cli in (("version", ["--version"]), ("help", ["--help"]), ("demo", ["-t", "demo/vulnerable-app", "-report", "all", "-json-export=compact", "-sarif", "-no-profile"])):
             with (output / (label + ".log")).open("wb") as log:
                 command([str(binary), *cli], cwd=stage, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=180)
         version_text = (output / "version.log").read_text(encoding="utf-8")

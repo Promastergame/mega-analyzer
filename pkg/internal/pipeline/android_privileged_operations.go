@@ -12,8 +12,12 @@ import (
 // Correlate executable app code within the installed APK. Quiet helpers in the
 // scan index must participate too; publish only the files cited by a finding.
 func (p *Pipeline) privilegedOperationFindings() []finding.Finding {
-	view := *p.result
-	view.Files = make(map[string]*types.FileAnalysis, len(p.result.Files)+len(p.androidCodeIndex))
+	view := types.AnalysisResult{
+		TargetDir:    p.result.TargetDir,
+		AppPackage:   p.result.AppPackage,
+		CodeRecovery: p.result.CodeRecovery,
+		Files:        make(map[string]*types.FileAnalysis, len(p.result.Files)+len(p.androidCodeIndex)),
+	}
 	for path, file := range p.androidCodeIndex {
 		view.Files[path] = file
 	}

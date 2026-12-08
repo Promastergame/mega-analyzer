@@ -454,3 +454,74 @@ paths = ["\\Apkg/internal/antivm/adapter/thermal\\.go\\z", "\\A\\.gitleaks\\.tom
 regexes = [
   "\\Athermal_zone0\\.temperature\\z",
 ]
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Deterministic XOR fixture key used only to encode synthetic metadata assets"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Apkg/internal/apkloader/metadata_assets_test\\.go\\z", "\\Apkg/internal/pipeline/metadata_asset_recovery_test\\.go\\z", "\\A\\.gitleaks\\.toml\\z"]
+regexes = [
+  "\\A00112233445566778899aabbccddeeff\\z",
+]
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Sequential synthetic AWS-shaped detector inputs in a generated ELF fixture"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Apkg/internal/apkloader/native_elf_recovery_test\\.go\\z", "\\A\\.gitleaks\\.toml\\z"]
+regexes = [
+  "\\AAKIA1B2C3D4E5F6G7H8J\\z",
+  "\\AAKIA9J8H7G6F5E4D3C2B\\z",
+]
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Public AOSP shared signing certificate SHA-256 following the testkey map label"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Apkg/internal/pipeline/apk_signing_findings\\.go\\z", "\\A\\.gitleaks\\.toml\\z"]
+regexes = [
+  "\\A28bbfe4a7b97e74681dc55c2fbb6ccb8d6c74963733f6af6ae74d8c3a6e879fd\\z",
+]
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Cipher transformation name passed after the key argument; not key material"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Apkg/internal/pipeline/asset_decryptor_test\\.go\\z", "\\A\\.gitleaks\\.toml\\z"]
+regexes = [
+  "\\AAES/CBC/PKCS5Padding\\z",
+]
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Generated PKCS#12 output filename in the WASM key-generation test"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Ascripts/test_keygen_wasm\\.cjs\\z", "\\A\\.gitleaks\\.toml\\z"]
+regexes = [
+  "\\Agenerated-key\\.p12\\z",
+]
+
+[[allowlists]]
+targetRules = ["private-key"]
+description = "PEM parser-delimiter regression code matched across string literals; no encoded key body"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Apkg/internal/fpfilter/pem_regression_test\\.go\\z", "\\A\\.gitleaks\\.toml\\z"]
+regexes = [
+  "\\A-----BEGIN RSA PRIVATE KEY-----\"\\}\\); got\\.IsReal \\{\n\t\tt\\.Fatalf\\(\"PEM parser constant confirmed as a credential: %\\+v\", got\\)\n\t\\}\n\tbody := base64\\.StdEncoding\\.EncodeToString\\(make\\(\\[\\]byte, 64\\)\\)\n\tif got := v\\.Validate\\(&types\\.Match\\{Text: \"-----BEGIN PRIVATE KEY-----\\z",
+]
+
+[[allowlists]]
+targetRules = ["private-key"]
+description = "PEM parser-delimiter regression code matched across string literals; no encoded key body"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Apkg/internal/sastrules/secrets_crypto_test\\.go\\z", "\\A\\.gitleaks\\.toml\\z"]
+regexes = [
+  "\\A-----BEGIN RSA PRIVATE KEY-----\"; String end = \"-----END PRIVATE KEY-----\";`,\n\t\t`String pem = \"-----BEGIN PRIVATE KEY-----\\z",
+]

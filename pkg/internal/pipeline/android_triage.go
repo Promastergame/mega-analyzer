@@ -319,8 +319,11 @@ func (p *Pipeline) prepareAndroidTriage() {
 	if p.result == nil || len(p.androidCodeIndex) == 0 {
 		return
 	}
-	view := *p.result
-	view.Files = make(map[string]*types.FileAnalysis, len(p.result.Files)+len(p.androidCodeIndex))
+	view := types.AnalysisResult{
+		TargetDir:  p.result.TargetDir,
+		AppPackage: p.result.AppPackage,
+		Files:      make(map[string]*types.FileAnalysis, len(p.result.Files)+len(p.androidCodeIndex)),
+	}
 	for path, file := range p.result.Files {
 		view.Files[path] = file
 	}
