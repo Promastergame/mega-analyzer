@@ -39,10 +39,10 @@ import (
 )
 
 const (
-	decryptorStepsPerMethod    = 2000 // interpreter budget per method
-	decryptorMaxDepth          = 3    // invoke recursion depth
-	decryptorMaxAssetBytes     = 64 << 20
-	decryptorMaxEmulationBytes = 4 << 20
+	decryptorStepsPerMethod    = 10000     // interpreter budget per method (raised for complex obfuscation)
+	decryptorMaxDepth          = 8         // invoke recursion depth (deeper for nested calls)
+	decryptorMaxAssetBytes     = 128 << 20 // 128 MB
+	decryptorMaxEmulationBytes = 16 << 20  // 16 MB (more room for large key derivation)
 )
 
 // ─── entry point ─────────────────────────────────────────────────────────────
@@ -73,6 +73,15 @@ func (p *Pipeline) decryptProtectedAssets(root string) []embeddedCodePayload {
 		// without the crypto trio are the normal case, not a finding.
 		if chainFound && planFailure != "" && p.codeRecoverySummary() != nil {
 			p.recordCodeRecoveryIssue("payload decryptor", planFailure, false)
+		}
+
+		// No smali chain to evaluate: the key may live in native code (JNI
+		// loaders keep it in lib/<abi>/*.so). The native fallback probes the
+		// encrypted asset with key candidates harvested from those libraries.
+		if p.codeRecoverySummary() != nil {
+			if nativePayloads := p.tryNativeFallback(root); len(nativePayloads) > 0 {
+				return nativePayloads
+			}
 		}
 		return nil
 	}
@@ -146,6 +155,15 @@ func (p *Pipeline) decryptProtectedAssets(root string) []embeddedCodePayload {
 			p.recordCodeRecoveryIssue("assets/"+plan.assetName,
 				"payload decryptor: "+probeHex+" — magic mismatch", false)
 		}
+
+		// Fallback: smali-derived key didn't work, try native keys
+		logger.Info("Smali-derived key failed, trying native key extraction", "asset", resolvedName)
+		if assetData != nil && len(assetData) > 0 {
+			nativePayloads := p.tryNativeKeyDecryption(root, "assets/"+resolvedName, assetData)
+			if len(nativePayloads) > 0 {
+				return nativePayloads
+			}
+		}
 		return nil
 	}
 
@@ -177,6 +195,46 @@ func (p *Pipeline) decryptProtectedAssets(root string) []embeddedCodePayload {
 	_ = plan.classPath
 	_ = plan.className
 	return payloads
+}
+
+// tryNativeFallback covers loaders whose key never appears in smali: it probes
+// the likely payload assets with key candidates harvested from the native
+// libraries (see native_key_extractor.go). Asset names are often built at
+// runtime, so the usual loader file names are tried before the largest opaque
+// asset the inventory recorded.
+func (p *Pipeline) tryNativeFallback(root string) []embeddedCodePayload {
+	probed := make(map[string]bool)
+	tryAsset := func(name string) []embeddedCodePayload {
+		assetData, assetPath := readAssetFile(root, name)
+		if len(assetData) <= 1024 || probed[assetPath] {
+			return nil
+		}
+		probed[assetPath] = true
+		reportPath := name
+		// The extractor may rename duplicate entries, so report the file
+		// that was actually read.
+		if rel, err := filepath.Rel(filepath.Join(root, "assets"), assetPath); err == nil {
+			reportPath = "assets/" + filepath.ToSlash(rel)
+		}
+		return p.tryNativeKeyDecryption(root, reportPath, assetData)
+	}
+	for _, name := range []string{"data/config.bin", "config.bin", "payload.bin", "data.bin"} {
+		if payloads := tryAsset(name); len(payloads) > 0 {
+			return payloads
+		}
+	}
+
+	var largest *types.HighEntropyAsset
+	for i := range p.codeRecoverySummary().HighEntropyAssets {
+		asset := &p.result.CodeRecovery.HighEntropyAssets[i]
+		if strings.HasPrefix(asset.Path, "assets/") && (largest == nil || asset.Size > largest.Size) {
+			largest = asset
+		}
+	}
+	if largest == nil {
+		return nil
+	}
+	return tryAsset(largest.Path)
 }
 
 // resolveDecryptPlan locates the dropper class and walks back from its
