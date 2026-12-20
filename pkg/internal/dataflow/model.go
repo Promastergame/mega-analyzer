@@ -17,6 +17,7 @@ const (
 	LabelPushCommand
 	LabelAccessibility
 	LabelNotification
+	LabelClipboard
 )
 
 type Sanitizer uint8

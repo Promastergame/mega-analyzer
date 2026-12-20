@@ -50,6 +50,7 @@ var payloadKnownMagicPrefixes = [][]byte{
 	[]byte("PK\x03\x04"), []byte("dex\n"), []byte("dey\n"),
 	[]byte("\x89PNG"), {0xff, 0xd8, 0xff}, {0x1f, 0x8b}, {0x42, 0x4d},
 	{0x00, 0x00, 0x00, 0x18}, {0x00, 0x00, 0x00, 0x20}, // ftyp/mp4 boxes
+	[]byte("OggS"), []byte("ID3"), []byte("RIFF"), []byte("RPGMV"), // ordinary media containers
 }
 
 func hasKnownMagic(head []byte) bool {

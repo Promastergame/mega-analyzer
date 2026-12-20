@@ -69,6 +69,10 @@ const ANTI_TAMPER_MARKERS: &[&str] = &[
     "TracerPid",
     "frida",
     "Frida",
+    "frida-agent",
+    "frida-server",
+    "frida-gadget",
+    "libfrida",
     "gum-js-loop",
     "xposed",
     "Xposed",
@@ -104,8 +108,94 @@ const ANDROID_PACKER_MARKERS: &[&str] = &[
     "libshell",
 ];
 
+/// Marker match with token boundaries for single-word markers.
+///
+/// Bare substring matching fires on ordinary words that merely contain a
+/// marker as a substring: the MSVC CRT weekday table puts "Friday" in
+/// every statically linked binary, and "Frida" is a substring of it.
+/// Single-word alphabetic markers therefore require a non-identifier
+/// boundary on both sides (regex `\b` semantics), or a CamelCase token
+/// boundary (`detectFrida`, `isXposedDetected` are real probes). Compound
+/// markers (`frida-agent`, `/proc/self/maps`, `TracerPid`) keep plain
+/// substring matching.
+fn marker_matches(s: &str, marker: &str) -> bool {
+    if !marker.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return s.contains(marker);
+    }
+    bounded_token(s.as_bytes(), marker.as_bytes())
+        || camel_token_equals(s, &marker.to_ascii_lowercase())
+}
+
+/// True if `hay` contains `needle` delimited on both sides by a
+/// non-identifier byte (or the string edges). Identifier bytes are
+/// alphanumerics and `_`.
+fn bounded_token(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return false;
+    }
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut from = 0usize;
+    while from + needle.len() <= hay.len() {
+        match hay[from..].windows(needle.len()).position(|w| w == needle) {
+            None => return false,
+            Some(rel) => {
+                let start = from + rel;
+                let end = start + needle.len();
+                let left_ok = start == 0 || !is_ident(hay[start - 1]);
+                let right_ok = end >= hay.len() || !is_ident(hay[end]);
+                if left_ok && right_ok {
+                    return true;
+                }
+                from = end;
+            }
+        }
+    }
+    false
+}
+
+/// CamelCase/separator tokenization: true if any token of `raw` equals
+/// `needle_lower` case-insensitively. Mirrors the Go crackpoint engine
+/// (`detectFrida` -> detect|Frida, `VFXExposed` -> VFX|Exposed) while
+/// "Friday" stays a single token that is not equal to "frida".
+fn camel_token_equals(raw: &str, needle_lower: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut tok: Vec<u8> = Vec::new();
+    let mut prev_class = 0u8; // 0 separator, 1 lower/digit, 2 upper
+    let flush = |tok: &mut Vec<u8>| -> bool {
+        let ok = tok
+            .iter()
+            .map(|b| b.to_ascii_lowercase())
+            .collect::<Vec<u8>>()
+            == needle_lower.as_bytes();
+        tok.clear();
+        ok
+    };
+    for i in 0..bytes.len() {
+        let c = bytes[i];
+        let class = match c {
+            b'a'..=b'z' | b'0'..=b'9' => 1,
+            b'A'..=b'Z' => 2,
+            _ => 0,
+        };
+        let boundary = class == 0
+            || (class == 2 && prev_class == 1)
+            || (class == 2
+                && prev_class == 2
+                && i + 1 < bytes.len()
+                && bytes[i + 1].is_ascii_lowercase());
+        if boundary && flush(&mut tok) {
+            return true;
+        }
+        if class != 0 {
+            tok.push(c);
+        }
+        prev_class = class;
+    }
+    flush(&mut tok)
+}
+
 /// Run every string-level probe.
-pub(crate) fn scan(_bin: &LoadedBinary, bytes: &[u8], findings: &mut Vec<Finding>) {
+pub(crate) fn scan(bin: &LoadedBinary, bytes: &[u8], findings: &mut Vec<Finding>) {
     if bytes.is_empty() {
         return;
     }
@@ -122,7 +212,7 @@ pub(crate) fn scan(_bin: &LoadedBinary, bytes: &[u8], findings: &mut Vec<Finding
     };
 
     detect_embedded_elf(bytes, findings);
-    detect_high_entropy_blobs(bytes, findings);
+    detect_high_entropy_blobs(bytes, &bin.sections, findings);
     scan_numeric_candidates(bytes, findings);
 
     // Single linear scan over extracted ASCII strings.
@@ -139,7 +229,9 @@ pub(crate) fn scan(_bin: &LoadedBinary, bytes: &[u8], findings: &mut Vec<Finding
     let mut packer_count = 0;
 
     for (offset, s) in &strings {
-        if url_count < MAX_PER_CATEGORY && is_url(s) {
+        if url_count < MAX_PER_CATEGORY
+            && let Some(url) = extract_url(s)
+        {
             findings.push(
                 Finding::new(
                     "embedded-url",
@@ -149,7 +241,7 @@ pub(crate) fn scan(_bin: &LoadedBinary, bytes: &[u8], findings: &mut Vec<Finding
                     "Embedded URL",
                     "A URL is hard-coded in the binary. Map to a known C2 \
                      list before drawing conclusions.",
-                    s.clone(),
+                    url,
                 )
                 .with_offset(*offset as u64),
             );
@@ -249,7 +341,7 @@ pub(crate) fn scan(_bin: &LoadedBinary, bytes: &[u8], findings: &mut Vec<Finding
             path_count += 1;
         }
         if anti_tamper_count < MAX_PER_CATEGORY
-            && let Some(m) = ANTI_TAMPER_MARKERS.iter().find(|m| s.contains(*m))
+            && let Some(m) = ANTI_TAMPER_MARKERS.iter().find(|m| marker_matches(s, m))
         {
             findings.push(
                 Finding::new(
@@ -348,7 +440,11 @@ fn detect_embedded_elf(bytes: &[u8], findings: &mut Vec<Finding>) {
 /// (start..end + average entropy), capped at [`MAX_REGIONS`] regions.
 /// Threshold is ~7.4 bits/byte (close to the theoretical 8 max) over a
 /// 1 KiB window — strongly suggests encrypted or compressed embedded data.
-fn detect_high_entropy_blobs(bytes: &[u8], findings: &mut Vec<Finding>) {
+fn detect_high_entropy_blobs(
+    bytes: &[u8],
+    sections: &[omnisec_loader::Section],
+    findings: &mut Vec<Finding>,
+) {
     const WIN: usize = 1024;
     const THRESHOLD: f64 = 7.4;
     /// Maximum number of *distinct* high-entropy regions to surface.
@@ -384,17 +480,43 @@ fn detect_high_entropy_blobs(bytes: &[u8], findings: &mut Vec<Finding>) {
     for (start, end, sum_h, n) in regions.into_iter().take(MAX_REGIONS) {
         let avg = sum_h / f64::from(n);
         let kib = (end - start) / 1024;
-        findings.push(
-            Finding::new(
-                "high-entropy-blob",
-                Category::EmbeddedPayload,
+        // A region lying entirely inside the PE resource section is
+        // routinely compressed icons/manifests (a 462 KiB .rsrc holding
+        // one HD icon reads exactly like this) — inventory, not a payload
+        // signal. Regions crossing out of .rsrc keep the original verdict.
+        let in_rsrc = sections.iter().any(|sec| {
+            sec.name.eq_ignore_ascii_case(".rsrc")
+                && (start as u64) >= sec.file_offset
+                && (end as u64) <= sec.file_offset.saturating_add(sec.file_size)
+        });
+        let (severity, confidence, description) = if in_rsrc {
+            (
+                Severity::Info,
+                Confidence::Low,
+                "A region of the binary has Shannon entropy near the \
+                 maximum possible (8 bits/byte). The region lies entirely \
+                 inside the .rsrc resource section, where compressed \
+                 icons and manifests legitimately reach this entropy; \
+                 recorded as inventory unless corroborated elsewhere.",
+            )
+        } else {
+            (
                 Severity::Low,
                 Confidence::Medium,
-                "High-entropy data region",
                 "A region of the binary has Shannon entropy near the \
                  maximum possible (8 bits/byte), strongly suggesting \
                  encrypted or compressed data. May be a legitimate \
                  compressed resource OR a packed payload.",
+            )
+        };
+        findings.push(
+            Finding::new(
+                "high-entropy-blob",
+                Category::EmbeddedPayload,
+                severity,
+                confidence,
+                "High-entropy data region",
+                description,
                 format!("{kib} KiB starting at 0x{start:x}, avg entropy {avg:.2}"),
             )
             .with_offset(start as u64),
@@ -490,6 +612,22 @@ fn has_secret_keyword_nearby(bytes: &[u8], start: usize, end: usize) -> bool {
         .any(|k| contains_subslice(&lower, k.as_bytes()))
 }
 
+/// Entropy of the window around a digit run. Inside encrypted/packed
+/// regions (entropy ≈ 8.0) short ASCII digit runs occur by chance hundreds
+/// of times; probing them is pure noise. Real PIN literals sit in
+/// ordinary string data with calm surroundings.
+fn numeric_window_entropy(bytes: &[u8], start: usize, len: usize) -> f64 {
+    // +-512B window: a +-128B sample of uniform data only reaches ~7.2
+    // bits/byte by plug-in estimator bias, so the wider window separates
+    // encrypted regions (~7.7+) from string data (~4-6) reliably.
+    let lo = start.saturating_sub(512);
+    let hi = (start + len + 512).min(bytes.len());
+    if lo >= hi {
+        return 0.0;
+    }
+    shannon_entropy(&bytes[lo..hi])
+}
+
 /// Run both the standalone-PIN and sequential-table-merge probes over the
 /// full byte buffer. Independent of, and cheaper than, the general ASCII
 /// string extractor — a single linear pass with no allocation on the
@@ -575,7 +713,36 @@ fn emit_numeric_candidate(
     emitted: &mut usize,
     skipped: &mut usize,
 ) {
+    if numeric_window_entropy(bytes, start, len) >= 7.2 {
+        return;
+    }
     let boosted = has_secret_keyword_nearby(bytes, start, start + len);
+    // Unboosted runs must be standalone strings: bounded by non-printable
+    // bytes on both sides. Digit fragments inside GUIDs, hex blobs and
+    // binary counters have printable neighbours and are pure noise.
+    let left_ok = start == 0 || !(0x20..=0x7e).contains(&bytes[start - 1]);
+    let after = start + len;
+    let right_ok = after >= bytes.len() || !(0x20..=0x7e).contains(&bytes[after]);
+    if !boosted && !(left_ok && right_ok) {
+        return;
+    }
+    if !boosted {
+        // Dense digit-run neighborhoods are binary tables/indexes, not
+        // isolated literals; a real PIN string sits in calm company.
+        let lo = start.saturating_sub(512);
+        let hi = (start + len + 512).min(bytes.len());
+        let mut runs = 0usize;
+        let mut j = lo;
+        while j < hi {
+            if bytes[j].is_ascii_digit() && (j == 0 || !bytes[j - 1].is_ascii_digit()) {
+                runs += 1;
+                if runs > 8 {
+                    return;
+                }
+            }
+            j += 1;
+        }
+    }
     if !boosted && bytes.starts_with(b"\x7fELF") {
         return;
     }
@@ -626,6 +793,55 @@ fn emit_numeric_candidate(
     *emitted += 1;
 }
 
+/// True if the ascending digit run at `[start, start+len)` is a canonical
+/// compiler lookup table rather than a suspicious graft host:
+///
+/// - the run is a standalone printable string (`"0123456789"` alone), or
+/// - the containing printable span is exactly the canonical hex-digit
+///   table (`0123456789ABCDEF` / lowercase), or
+/// - the containing span is a full ascending-by-one ASCII table (the
+///   MSVC CRT character-class table `" !"#$...0123456789:;<=>?@ABC..."`).
+///
+/// A canonical table glued into surrounding text (no separator before
+/// unrelated words) stays reportable — that graft shape is the finding's
+/// actual signal.
+fn is_canonical_digit_table(bytes: &[u8], start: usize, len: usize) -> bool {
+    let printable = |b: u8| (0x20..=0x7e).contains(&b);
+    let mut lo = start;
+    while lo > 0 && printable(bytes[lo - 1]) {
+        lo -= 1;
+    }
+    let mut hi = start + len;
+    while hi < bytes.len() && printable(bytes[hi]) {
+        hi += 1;
+    }
+    let span = &bytes[lo..hi];
+    let run = &bytes[start..start + len];
+    if span == run {
+        return true;
+    }
+    // The MSVC CRT character-class table embeds the digit run inside the
+    // full printable range: "...-./0123456789:;<=>?@..." — the digits are
+    // flanked by the ascending neighbours '/' and ':'. (The whole span is
+    // not ascending-by-one: it breaks at the case transitions.)
+    if run == b"0123456789" {
+        let prev_ok = start > 0 && bytes[start - 1].wrapping_add(1) == run[0];
+        let next_ok = hi > start + len && bytes[start + len] == run[len - 1].wrapping_add(1);
+        // hi == start+len means the next byte is not printable; the flank
+        // check needs the actual next byte regardless of printability.
+        let next_byte_ok = bytes
+            .get(start + len)
+            .is_some_and(|&b| b == run[len - 1].wrapping_add(1));
+        if prev_ok && (next_ok || next_byte_ok) {
+            return true;
+        }
+    }
+    if span == b"0123456789ABCDEF" || span == b"0123456789abcdef" {
+        return true;
+    }
+    span.len() >= 16 && span.windows(2).all(|w| w[1] == w[0].wrapping_add(1))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_table_merge_candidate(
     bytes: &[u8],
@@ -638,6 +854,12 @@ fn emit_table_merge_candidate(
 ) {
     let run = &bytes[start..start + len];
     if !is_ascending_by_one(run) {
+        return;
+    }
+    if is_canonical_digit_table(bytes, start, len) {
+        return;
+    }
+    if numeric_window_entropy(bytes, start, len) >= 7.2 {
         return;
     }
     if *emitted >= MAX_NUMERIC_FINDINGS {
@@ -666,6 +888,17 @@ fn emit_table_merge_candidate(
         }
     }
 
+    // The merge mechanism differs by format: SHF_MERGE string sections are
+    // an ELF concept, PE linkers pool strings differently — don't cite ELF
+    // section flags for a Windows image.
+    let merge_note = if bytes.starts_with(b"MZ") {
+        "MSVC-style linker string pooling can graft"
+    } else if bytes.starts_with(b"\x7fELF") {
+        "linkers that merge identical string suffixes \
+         (SHF_MERGE|SHF_STRINGS sections) can graft"
+    } else {
+        "linker string-tail merging can graft"
+    };
     findings.push(
         Finding::new(
             "digit-sequence-table-merge-risk",
@@ -673,16 +906,17 @@ fn emit_table_merge_candidate(
             Severity::Low,
             Confidence::Low,
             "Sequential digit table (possible linker string-merge host)",
-            "A monotonically-ascending digit/hex table (the shape of a \
-             fmt/printf-style digit lookup constant) was found. Compilers and \
-             linkers that merge identical string suffixes \
-             (SHF_MERGE|SHF_STRINGS sections) can graft an unrelated short \
-             literal — e.g. a 4-digit password — into this table as a \
-             byte-identical substring with no storage of its own, making it \
-             invisible to a normal string scan. Review the listed substrings \
-             manually; cross-referencing disassembly for the code that \
-             actually loads a (pointer, length) pair into this range will \
-             confirm which one, if any, is load-bearing.",
+            format!(
+                "A monotonically-ascending digit/hex table (the shape of a \
+                 fmt/printf-style digit lookup constant) was found glued into \
+                 surrounding text. {merge_note} an unrelated short \
+                 literal — e.g. a 4-digit password — into this table as a \
+                 byte-identical substring with no storage of its own, making it \
+                 invisible to a normal string scan. Review the listed substrings \
+                 manually; cross-referencing disassembly for the code that \
+                 actually loads a (pointer, length) pair into this range will \
+                 confirm which one, if any, is load-bearing."
+            ),
             format!(
                 "table=\"{table}\" candidate substrings: {}",
                 substrings.join(", ")
@@ -724,10 +958,71 @@ fn extract_ascii_strings(bytes: &[u8], min: usize) -> Vec<(usize, String)> {
 
 /// Quick `http://` / `https://` / `ws://` / `wss://` / `ftp://` URL test.
 fn is_url(s: &str) -> bool {
+    extract_url(s).is_some()
+}
+
+/// Extract a URL starting exactly at its scheme. Printable-string runs
+/// glue ASN.1/DER neighbours onto URLs embedded in certificates (the
+/// length byte before, the 0x30 SEQUENCE tag '0' after); starting at the
+/// scheme drops the leading byte, and a trailing '0' after a certificate
+/// file extension is trimmed. Enigma taggant CRL URLs are protector
+/// metadata, not C2 indicators - the packer signature covers them.
+fn extract_url(s: &str) -> Option<String> {
     const SCHEMES: &[&str] = &[
         "http://", "https://", "ws://", "wss://", "ftp://", "ftps://",
     ];
-    SCHEMES.iter().any(|p| s.contains(p))
+    let start = SCHEMES.iter().filter_map(|p| s.find(p)).min()?;
+    let rest = &s[start..];
+    let end = rest
+        .find(|c: char| {
+            c.is_whitespace()
+                || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\\' | '^' | '`')
+        })
+        .unwrap_or(rest.len());
+    let mut url = &rest[..end];
+    if url.len() > 1 && url.ends_with('0') {
+        for ext in [".crl", ".crt", ".cer", ".pem", ".der", ".p12", ".key"] {
+            if url[..url.len() - 1].ends_with(ext) {
+                url = &url[..url.len() - 1];
+                break;
+            }
+        }
+    }
+    let host = url
+        .split("://")
+        .nth(1)
+        .map(|after| after.split('/').next().unwrap_or(""))
+        .unwrap_or("");
+    if host.is_empty() {
+        return None;
+    }
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower == "enigmaprotector.com" || host_lower.ends_with(".enigmaprotector.com") {
+        return None;
+    }
+    // XML namespace identifiers, not endpoints: the Windows manifest DPI
+    // declaration carries http://schemas.microsoft.com/SMI/2016/WindowsSettings
+    // in every MSVC binary, and schema/XSD hosts are documentation
+    // references in the Go networkrefs model as well.
+    let host_no_port = host_lower.split(':').next().unwrap_or("");
+    if matches!(
+        host_no_port,
+        "schemas.microsoft.com"
+            | "www.w3.org"
+            | "w3.org"
+            | "schemas.android.com"
+            | "developer.android.com"
+            | "source.android.com"
+    ) {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+fn is_version_quad_context(s: &str, start: usize) -> bool {
+    let prefix = s[..start].to_ascii_lowercase();
+    let tail = &prefix[prefix.len().saturating_sub(16)..];
+    tail.contains("version=") || tail.contains("version =")
 }
 
 /// `.onion` Tor hidden-service test.
@@ -748,6 +1043,7 @@ fn extract_ipv4(s: &str) -> Option<String> {
         }
         if let Some((octets, _end)) = parse_dotted_quad(bytes, i)
             && is_interesting_ipv4(&octets)
+            && !is_version_quad_context(s, i)
         {
             return Some(format!(
                 "{}.{}.{}.{}",
@@ -790,6 +1086,11 @@ fn parse_dotted_quad(bytes: &[u8], start: usize) -> Option<([u32; 4], usize)> {
 fn is_interesting_ipv4(o: &[u32; 4]) -> bool {
     // Reject obvious non-routable / placeholder values.
     if o[0] == 0 || o[0] >= 224 {
+        return false;
+    }
+    // X.0.0.0 is a version quad shape (assemblyIdentity version="6.0.0.0"),
+    // never a usable host literal.
+    if o[1] == 0 && o[2] == 0 && o[3] == 0 {
         return false;
     }
     // Loopback.
@@ -835,6 +1136,72 @@ mod tests {
         assert_eq!(extract_ipv4("server 192.168.1.1").as_deref(), None);
         assert_eq!(extract_ipv4("loopback 127.0.0.1").as_deref(), None);
         assert_eq!(extract_ipv4("nope 999.0.0.1").as_deref(), None);
+    }
+
+    #[test]
+    fn ipv4_skips_manifest_versions() {
+        // assemblyIdentity version quads are not endpoints.
+        assert_eq!(
+            extract_ipv4("<assemblyIdentity version=\"6.0.0.0\" publicKeyToken=\"6595b64144ccf1df\"/>").as_deref(),
+            None
+        );
+        assert_eq!(extract_ipv4("version = \"1.2.3.4\"").as_deref(), None);
+        assert_eq!(extract_ipv4("cache 8.0.0.0 flush").as_deref(), None);
+        assert_eq!(
+            extract_ipv4("connect 8.8.4.4 now").as_deref(),
+            Some("8.8.4.4")
+        );
+    }
+
+    #[test]
+    fn url_extraction_trims_der_neighbors_and_skips_taggant() {
+        // DER length byte glues a leading printable char; the SEQUENCE tag
+        // 0x30 ('0') glues after .crl.
+        assert_eq!(
+            extract_url(",https://enigmaprotector.com/taggant/user.crl0").as_deref(),
+            None
+        );
+        assert_eq!(
+            extract_url("+https://example.com/path/file.crl0").as_deref(),
+            Some("https://example.com/path/file.crl")
+        );
+        assert_eq!(
+            extract_url("prefix https://example.com/a?b=1 suffix").as_deref(),
+            Some("https://example.com/a?b=1")
+        );
+    }
+
+    #[test]
+    fn numeric_candidates_skip_encrypted_regions() {
+        // Deterministic splitmix64 fill: uniform bytes, entropy ~8.0, makes
+        // isolated digit runs pure chance - they must not be probed.
+        let mut blob: Vec<u8> = (0..4096u64)
+            .map(|i| {
+                let mut z = i.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                ((z ^ (z >> 31)) >> 56) as u8
+            })
+            .collect();
+        blob[2048..2052].copy_from_slice(b"1234");
+        blob[2047] = 0;
+        blob[2052] = 0;
+        let mut findings = Vec::new();
+        scan_numeric_candidates(&blob, &mut findings);
+        assert!(
+            !findings.iter().any(|f| f.id == "numeric-pin-candidate"),
+            "digit runs inside encrypted data must not be PIN candidates: {findings:?}"
+        );
+
+        // Control: the same run in calm string data still fires.
+        let mut calm = vec![0u8; 4096];
+        calm[2048..2052].copy_from_slice(b"1234");
+        let mut findings = Vec::new();
+        scan_numeric_candidates(&calm, &mut findings);
+        assert!(
+            findings.iter().any(|f| f.id == "numeric-pin-candidate"),
+            "calm isolated digit run must still be probed: {findings:?}"
+        );
     }
 
     #[test]
@@ -999,5 +1366,108 @@ mod tests {
             "evidence must list the embedded \"1234\" substring: {}",
             table.evidence
         );
+    }
+
+    #[test]
+    fn friday_weekday_table_is_not_frida() {
+        // Every statically linked MSVC binary carries the CRT weekday
+        // names; "Friday" must not trip the Frida marker.
+        let mut bytes = vec![0u8; 8];
+        bytes.extend_from_slice(b"Sunday\x00Monday\x00Tuesday\x00Wednesday\x00Thursday\x00Friday\x00Saturday\x00");
+        bytes.extend_from_slice(&[0u8; 8]);
+        let mut f = vec![];
+        scan(&fake_bin(), &bytes, &mut f);
+        assert!(
+            !f.iter().any(|x| x.id == "anti-tamper-string"),
+            "Friday must not be reported as Frida: {f:?}"
+        );
+        assert!(!marker_matches("Friday", "frida"));
+        assert!(!marker_matches("Friday", "Frida"));
+        assert!(!marker_matches("Exposed", "xposed"));
+    }
+
+    #[test]
+    fn real_frida_tokens_still_match() {
+        assert!(marker_matches("detectFrida", "Frida"));
+        assert!(marker_matches("frida-agent-16", "frida"));
+        assert!(marker_matches("/usr/lib/libfrida-gum.so", "libfrida"));
+        assert!(marker_matches("gum-js-loop", "gum-js-loop"));
+        assert!(marker_matches("isXposedDetected", "Xposed"));
+
+        let mut bytes = vec![0u8; 8];
+        bytes.extend_from_slice(b"frida-agent-main\x00");
+        bytes.extend_from_slice(&[0u8; 8]);
+        let mut f = vec![];
+        scan(&fake_bin(), &bytes, &mut f);
+        assert!(
+            f.iter().any(|x| x.id == "anti-tamper-string"),
+            "frida-agent must still be reported: {f:?}"
+        );
+    }
+
+    #[test]
+    fn canonical_crt_digit_tables_are_not_merge_risks() {
+        // Standalone decimal table and the full CRT character-class table
+        // (the whole printable range 32..=126 as raw bytes, as linked by
+        // MSVC) are in every MSVC binary and must not be flagged.
+        let mut full_range = vec![0u8, 0];
+        full_range.extend(32u8..=126);
+        full_range.extend_from_slice(&[0u8, 0]);
+        for data in [&b"\x00\x000123456789\x00\x00"[..], &full_range[..]] {
+            let mut f = vec![];
+            scan(&fake_bin(), data, &mut f);
+            assert!(
+                !f.iter().any(|x| x.id == "digit-sequence-table-merge-risk"),
+                "canonical CRT table must not be flagged: {f:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn microsoft_schema_namespace_url_is_not_embedded_url() {
+        assert!(!is_url("http://schemas.microsoft.com/SMI/2016/WindowsSettings"));
+        assert!(is_url("https://cdn.example.com/update"));
+    }
+
+    #[test]
+    fn high_entropy_region_inside_rsrc_is_info_only() {
+        // One full-alphabet 4 KiB blob placed at a section offset.
+        let blob: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
+        let mut bytes = vec![0u8; 0x1000];
+        bytes.extend_from_slice(&blob);
+        let mut bin = fake_bin();
+        bin.sections.push(omnisec_loader::Section {
+            name: ".rsrc".into(),
+            virtual_address: 0x5000,
+            virtual_size: 0x1000,
+            file_offset: 0x1000,
+            file_size: 0x1000,
+            flags: omnisec_loader::SectionFlags::READ | omnisec_loader::SectionFlags::INITIALIZED,
+        });
+        let mut f = vec![];
+        scan(&bin, &bytes, &mut f);
+        let hit = f
+            .iter()
+            .find(|x| x.id == "high-entropy-blob")
+            .expect("entropy region must still be inventoried");
+        assert_eq!(hit.severity, Severity::Info);
+
+        // The same blob outside any resource section keeps the Low verdict.
+        let mut bin2 = fake_bin();
+        bin2.sections.push(omnisec_loader::Section {
+            name: ".text".into(),
+            virtual_address: 0x5000,
+            virtual_size: 0x1000,
+            file_offset: 0x1000,
+            file_size: 0x1000,
+            flags: omnisec_loader::SectionFlags::READ | omnisec_loader::SectionFlags::EXECUTE,
+        });
+        let mut f2 = vec![];
+        scan(&bin2, &bytes, &mut f2);
+        let hit2 = f2
+            .iter()
+            .find(|x| x.id == "high-entropy-blob")
+            .expect("entropy region must be reported");
+        assert_eq!(hit2.severity, Severity::Low);
     }
 }

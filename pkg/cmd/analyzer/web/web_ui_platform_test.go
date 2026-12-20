@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -122,7 +123,7 @@ func TestVendorPrefixAvoidsDuplication(t *testing.T) {
 }
 
 func TestReadPropFileParsesAndSkipsNoise(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "build.prop")
+	path := filepath.Join(testutil.TempDir(t), "build.prop")
 	body := strings.Join([]string{
 		"# begin build properties",
 		"",
@@ -160,7 +161,7 @@ func TestReadPropFileParsesAndSkipsNoise(t *testing.T) {
 // A missing file is the normal case on every non-Android machine, so it has to
 // be an empty map rather than a nil one: callers index the result directly.
 func TestReadPropFileMissingFileIsEmptyNotNil(t *testing.T) {
-	got := readPropFile(filepath.Join(t.TempDir(), "absent"), "ro.product.model")
+	got := readPropFile(filepath.Join(testutil.TempDir(t), "absent"), "ro.product.model")
 	if got == nil {
 		t.Fatal("returned a nil map")
 	}
@@ -170,7 +171,7 @@ func TestReadPropFileMissingFileIsEmptyNotNil(t *testing.T) {
 }
 
 func TestOsReleasePrettyNameStripsQuotesAndFallsThrough(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	absent := filepath.Join(dir, "absent")
 
 	quoted := filepath.Join(dir, "quoted")

@@ -15,7 +15,7 @@ import (
 // ═══════════════════════════════════════════════════════════════════════════════
 //
 // Сборка с версией:
-//   go build -ldflags "-X main.Version=1.0.0-beta.1 -X main.BuildDate=$(date +%F) -X main.CommitHash=$(git rev-parse --short HEAD)"
+//   go build -ldflags "-X main.Version=1.0.0-beta.5 -X main.BuildDate=$(date +%F) -X main.CommitHash=$(git rev-parse --short HEAD)"
 //
 
 var (

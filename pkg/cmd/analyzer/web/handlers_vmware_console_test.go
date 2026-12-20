@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http/httptest"
 	"testing"
 
@@ -9,7 +10,7 @@ import (
 
 func TestVMwareConsoleRoutesRequireActiveJobAndOrigin(t *testing.T) {
 	s, _, _ := vmwareTestServer(t)
-	job := newScanJob("console-guard-test", "", t.TempDir())
+	job := newScanJob("console-guard-test", "", testutil.TempDir(t))
 	job.mode = "sandbox"
 	job.vmwareConsole = &vmware.Console{}
 	jobsMu.Lock()

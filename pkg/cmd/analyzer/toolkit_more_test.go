@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,7 +11,7 @@ import (
 )
 
 func TestApp_ToolkitMore(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	app := NewApp()
 	app.opts = &CLIOptions{}

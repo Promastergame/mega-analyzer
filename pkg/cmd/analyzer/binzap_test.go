@@ -2,13 +2,14 @@ package main
 
 import (
 	"bytes"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestHandleBinzapRunsInProcess(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	smali := filepath.Join(dir, "Example.smali")
 	if err := os.WriteFile(smali, []byte(".class public LExample;\n.method public test()V\n\tinvoke-virtual {p0}, Ljava/lang/Runtime;->exec(Ljava/lang/String;)V\n.end method\n"), 0o600); err != nil {
 		t.Fatal(err)

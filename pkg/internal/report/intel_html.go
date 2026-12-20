@@ -96,13 +96,29 @@ func (r *HTMLReporter) buildIntelligence(w htmlWriter, v StaticIntelligenceView)
 		}
 		w.WriteString(`</tbody></table></div>`)
 	}
-	if reach := v.Reachability; reach != nil {
+	if reach := v.Reachability; reach != nil && (reach.Methods > 0 || reach.Entries > 0) {
 		fmt.Fprintf(w, `<details class="intel-details"><summary>%s · %d / %d</summary><p>%s: %d · %s: %d</p><p>%s</p></details>`, lang.pick("Reachable methods", "Достижимые методы"), reach.Reachable, reach.Methods, lang.pick("Manifest entries", "Точки входа манифеста"), reach.Entries, lang.pick("Unresolved calls", "Неразрешённые вызовы"), reach.UnresolvedCalls, html.EscapeString(lang.pick(reach.Limitations, "Статический граф включает прямые вызовы, наследование и создаваемые callback-классы. Отсутствие пути не доказывает мёртвый код: рефлексия, JNI и динамическая регистрация могут добавлять связи.")))
 	}
 	if f := v.Fingerprint; f.SHA256 != "" {
 		fmt.Fprintf(w, `<details class="intel-details"><summary>%s</summary><p><code>%s</code></p><p>%s</p><ul>`, lang.pick("Builder / campaign fingerprint", "Фингерпринт билдера / кампании"), f.SHA256, lang.pick("Structural similarity only. Shared libraries, certificates or images do not prove a common operator.", "Структурное сходство. Общие библиотеки, сертификат или изображения не доказывают общего оператора."))
+		const maxVisibleAssetFeatures = 10
+		shownAssetFeatures, omittedAssetFeatures := 0, 0
 		for _, x := range f.Features {
+			if strings.HasPrefix(x, "asset:") {
+				if shownAssetFeatures >= maxVisibleAssetFeatures {
+					omittedAssetFeatures++
+					continue
+				}
+				shownAssetFeatures++
+			}
 			fmt.Fprintf(w, `<li><code>%s</code></li>`, html.EscapeString(x))
+		}
+		if omittedAssetFeatures > 0 {
+			message := lang.pick(
+				fmt.Sprintf("%d additional asset hashes omitted from this list; the full list is available in the JSON export.", omittedAssetFeatures),
+				fmt.Sprintf("Ещё %d хэшей ресурсов скрыто; полный список доступен в экспорте JSON.", omittedAssetFeatures),
+			)
+			fmt.Fprintf(w, `<li class="feature-summary"><small>%s</small></li>`, html.EscapeString(message))
 		}
 		w.WriteString(`</ul>`)
 		if f.ResourceBuilderSHA256 != "" {

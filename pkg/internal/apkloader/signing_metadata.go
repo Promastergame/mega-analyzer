@@ -2,6 +2,9 @@ package apkloader
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
@@ -60,13 +63,11 @@ func InspectAPKSigningBytes(data []byte) *types.APKSigningInfo {
 	}
 	present, presenceErr := apkSigningBlockPresence(bytes.NewReader(data), int64(len(data)))
 	info.SigningBlockUnverified, info.InspectionIncomplete = present, presenceErr != nil
-	if layout, err := parseAPKLayoutBytes(data); err == nil {
-		if present {
-			if verified, err := verifyV2V3Layout(layout); err == nil {
-				if cert, err := x509.ParseCertificate(verified.SignerCertDER); err == nil {
-					info.Certificates = append(info.Certificates, verifiedAPKCertificateMetadata(cert, verified))
-					info.SigningBlockUnverified = false
-				}
+	if present {
+		if verified, err := verifyV2V3Stream(bytes.NewReader(data), int64(len(data))); err == nil {
+			if cert, err := x509.ParseCertificate(verified.SignerCertDER); err == nil {
+				info.Certificates = append(info.Certificates, verifiedAPKCertificateMetadata(cert, verified))
+				info.SigningBlockUnverified = false
 			}
 		}
 	}
@@ -161,8 +162,10 @@ func inspectAPKSigningEntries(reader *apkzip.Reader) *types.APKSigningInfo {
 }
 
 func verifiedAPKBlockCertificate(apkPath string) (types.APKCertificate, bool) {
-	// The existing verifier reads the full APK into memory.
-	if stat, err := os.Stat(apkPath); err != nil || stat.Size() > 128<<20 {
+	// Streaming verifier: memory is bounded by chunk buffers, so archive
+	// size must not gate verification (a 154 MiB APK previously skipped
+	// v2/v3 verification entirely and reported its block unverified).
+	if _, err := os.Stat(apkPath); err != nil {
 		return types.APKCertificate{}, false
 	}
 	verified, err := VerifyV2V3Offline(apkPath)
@@ -210,10 +213,24 @@ func jarCertificateMetadata(raw []byte, seen map[string]bool) []types.APKCertifi
 func apkCertificateMetadata(cert *x509.Certificate, schemes []string, verified bool) types.APKCertificate {
 	legacy := sha1.Sum(cert.Raw) // Fingerprint for interoperability, never for verification.
 	digest := sha256.Sum256(cert.Raw)
+	keyBits := 0
+	switch pub := cert.PublicKey.(type) {
+	case *rsa.PublicKey:
+		keyBits = pub.N.BitLen()
+	case *ecdsa.PublicKey:
+		if pub.Curve != nil && pub.Curve.Params() != nil {
+			keyBits = pub.Curve.Params().BitSize
+		}
+	case ed25519.PublicKey:
+		keyBits = 256
+	}
 	return types.APKCertificate{
 		Subject: cert.Subject.String(), NotBefore: cert.NotBefore, NotAfter: cert.NotAfter,
 		SHA1: hex.EncodeToString(legacy[:]), SHA256: hex.EncodeToString(digest[:]),
 		Schemes: schemes, Verified: verified,
-		SelfSigned: bytes.Equal(cert.RawSubject, cert.RawIssuer) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil,
+		SelfSigned:         bytes.Equal(cert.RawSubject, cert.RawIssuer) && cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil,
+		SignatureAlgorithm: cert.SignatureAlgorithm.String(),
+		PublicKeyAlgorithm: cert.PublicKeyAlgorithm.String(),
+		KeySizeBits:        keyBits,
 	}
 }

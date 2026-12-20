@@ -28,7 +28,7 @@ func TestContextReviewConsistentAcrossReportSurfaces(t *testing.T) {
 		}
 	}
 	fullHTML := reporter.BuildHTML()
-	if strings.Count(fullHTML, `class="domain-score"`) != 2 || strings.Contains(output.String(),"Нужна ручная проверка") || strings.Contains(fullHTML, `id="comparative"`) || strings.Contains(fullHTML, `href="#comparative"`) {
+	if strings.Count(fullHTML, `class="domain-score"`) != 2 || strings.Contains(output.String(), "Нужна ручная проверка") || strings.Contains(fullHTML, `id="comparative"`) || strings.Contains(fullHTML, `href="#comparative"`) {
 		t.Fatal("HTML must show the overall score only in the overview")
 	}
 	for _, bad := range []string{"REVIEW RISK", "Likely Safe", "CLEAN", "No Significant Issues"} {

@@ -10,11 +10,17 @@ import (
 	"path/filepath"
 
 	"mega-analyzer/pkg/internal/apkid"
+	"mega-analyzer/pkg/internal/sastrules"
 )
 
 // mobSFCacheSchema bumps when the cached module reports' shape changes
 // (v11: complete default-SMS role audit and artifact-only target identity).
-const mobSFCacheSchema = "mobsf-results-v12"
+// v13: sastrules dex_dynamic_code_load patterns tightened (bare
+// PathClassLoader presence on a .super line no longer matches) and the
+// loader-subclass observation gate; v12 entries replayed the pre-fix HIGH
+// on RJ0 (classes3.dex) indefinitely because the cache key did not cover
+// sastrules semantics. The key now also includes sastrules.RulesVersion.
+const mobSFCacheSchema = "mobsf-results-v13"
 
 type mobSFCache struct {
 	dir string
@@ -44,9 +50,11 @@ func newMobSFCache(outputDir, originalAPKPath, target string) *mobSFCache {
 		return nil
 	}
 	// Rule changes must invalidate cached module reports: key on the rule
-	// database version alongside the input digest, or an apkid rule update
-	// keeps serving the previous binary's verdicts.
-	keyMaterial := append([]byte(mobSFCacheSchema+":"+apkid.RulesVersion+":"), digest[:]...)
+	// database versions alongside the input digest, or an apkid/sastrules
+	// update keeps serving the previous binary's verdicts. Both engines
+	// contribute: apkid compiler detection and sastrules patterns/gates
+	// have each changed finding semantics without a schema bump before.
+	keyMaterial := append([]byte(mobSFCacheSchema+":"+apkid.RulesVersion+":"+sastrules.RulesVersion+":"), digest[:]...)
 	key := sha256.Sum256(keyMaterial)
 	return &mobSFCache{dir: filepath.Join(outputDir, ".cache", "mobsf", hex.EncodeToString(key[:]))}
 }

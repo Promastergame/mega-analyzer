@@ -18,6 +18,7 @@ import (
 
 	"mega-analyzer/pkg/internal/codescan"
 	"mega-analyzer/pkg/internal/decisionai"
+	"mega-analyzer/pkg/internal/gameformats"
 	"mega-analyzer/pkg/internal/imageforensics"
 	"mega-analyzer/pkg/internal/imagesensitive"
 	"mega-analyzer/pkg/internal/nativeartifacts"
@@ -179,6 +180,10 @@ func buildItem(index int, c Candidate, budget *Budget, externalRoot string, opts
 	enrichSafely(item, func() {
 		switch c.Type {
 		case TypeImage:
+			if isICNS(c.Path, data) {
+				fillICNS(item, data)
+				break
+			}
 			fillImage(item, data, c)
 			if opts.ReviewImage != nil {
 				item.Image.Preview = opts.ReviewImage(c.Path, data)
@@ -212,6 +217,28 @@ func buildItem(index int, c Candidate, budget *Budget, externalRoot string, opts
 	// budget reflects what actually lands in the report. R13. The check and
 	// the reservation are atomic (ReserveForData) — parallel workers must
 	// not both fit past a nearly-exhausted budget.
+	// Ren'Py archives can be 100+ MB: never embed/copy the raw blob.
+	// The card shows the decoded index listing instead.
+	if c.Type == TypeArchive && isRPA(data) {
+		item.Warnings = append(item.Warnings,
+			"raw Ren'Py archive not embedded; header + index listing shown on the card")
+		return item
+	}
+	// .icns: embed only the largest browser-renderable preview image
+	// (PNG/JPEG/JP2 entry), not the whole container.
+	if isICNS(c.Path, data) {
+		if payload, pmime, _, ok := gameformats.ICNSPreview(data); ok {
+			pp := "data:" + pmime + ";base64,"
+			if budget.ReserveForData(len(payload), len(pp)) {
+				item.EmbeddedDataURI = pp + base64.StdEncoding.EncodeToString(payload)
+			} else {
+				item.Warnings = append(item.Warnings, "icns preview omitted: exceeds embed budget")
+			}
+		} else {
+			item.Warnings = append(item.Warnings, "icns has no browser-renderable preview entry (PNG/JPEG/JP2)")
+		}
+		return item
+	}
 	mime := item.Mime
 	if mime == "" {
 		mime = "application/octet-stream"
@@ -305,6 +332,37 @@ func sanitizeName(name string) string {
 
 // ─── enrichment helpers ────────────────────────────────────────────────────
 
+// isICNS reports whether the payload is an Apple icon container.
+func isICNS(path string, data []byte) bool {
+	if strings.HasSuffix(strings.ToLower(path), ".icns") {
+		return true
+	}
+	return len(data) >= 4 && string(data[:4]) == "icns"
+}
+
+// isRPA reports whether the payload carries a Ren'Py archive header.
+func isRPA(data []byte) bool {
+	_, ok := gameformats.ParseRPAHeader(data)
+	return ok
+}
+
+func fillICNS(item *report.ArtifactItem, data []byte) {
+	info, ok := gameformats.ParseICNS(data)
+	game := &report.GameArtifact{Format: "icns"}
+	if ok {
+		for _, e := range info.Entries {
+			game.ICNSEntries = append(game.ICNSEntries, report.ICNSEntry{Type: e.Type, Size: e.Size})
+		}
+	}
+	item.Game = game
+	item.Mime = "image/x-icns"
+	item.Forensic = report.ForensicReport{Verdict: imageforensics.VerdictOK}
+	if !ok {
+		item.Warnings = append(item.Warnings, "icns header/entry table could not be parsed")
+		item.Forensic.Verdict = imageforensics.VerdictSuspicious
+	}
+}
+
 func fillImage(item *report.ArtifactItem, data []byte, c Candidate) {
 	rep := imageforensics.Analyze(data, filepath.Ext(c.Path))
 	item.Entropy = rep.Entropy
@@ -318,6 +376,10 @@ func fillImage(item *report.ArtifactItem, data []byte, c Candidate) {
 		Reasons:          rep.Reasons,
 		Verdict:          imageforensics.SanitizeVerdict(rep.Verdict),
 	}
+	for _, f := range rep.Stego.Findings {
+		item.Forensic.HiddenText = append(item.Forensic.HiddenText, f.Excerpt)
+	}
+	item.Forensic.StegoSignals = rep.Stego.Signals
 
 	score, label := imagesensitive.ScoreBytes(data, c.Path)
 	img := &report.ImageArtifact{
@@ -473,6 +535,41 @@ func fillCode(item *report.ArtifactItem, data []byte, c Candidate) {
 }
 
 func fillArchive(item *report.ArtifactItem, data []byte, c Candidate) {
+	// Ren'Py (.rpa): list the index (names/sizes) without extracting
+	// any payload and without unpickling untrusted code — see
+	// gameformats' bounded data-only pickle reader.
+	if isRPA(data) {
+		archive := &report.ArchiveArtifact{}
+		game := &report.GameArtifact{Format: "renpy-rpa"}
+		if idx, ok := gameformats.ParseRPAIndex(data); ok {
+			game.Version = idx.Info.Version
+			game.IndexOffset = idx.Info.IndexOffset
+			game.Key = idx.Info.Key
+			game.Banner = idx.Info.Banner
+			game.TotalFiles = idx.TotalFiles
+			game.BadEntries = idx.BadEntries
+			game.ByExtension = idx.ByExt
+			for i, e := range idx.Entries {
+				if i == maxArchiveEntries {
+					item.Warnings = append(item.Warnings, fmt.Sprintf(
+						"archive listing truncated: %d of %d entries shown", maxArchiveEntries, len(idx.Entries)))
+					break
+				}
+				archive.Files = append(archive.Files, report.ArchiveFile{
+					Path:           e.Name,
+					Size:           clampToInt64(e.Size),
+					CompressedSize: clampToInt64(e.Size),
+				})
+			}
+		} else {
+			item.Warnings = append(item.Warnings, "Ren'Py archive header ok, but index could not be listed")
+		}
+		item.Archive = archive
+		item.Game = game
+		item.Mime = "application/x-renpy-archive"
+		item.Forensic = report.ForensicReport{Verdict: imageforensics.VerdictOK}
+		return
+	}
 	// Only the zip family is parseable here; other archive formats
 	// (tar/gz/bz2/7z/rar) get a card without an entry listing instead of a
 	// bogus "zip parse failed" warning. R4.

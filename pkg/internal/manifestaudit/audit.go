@@ -336,7 +336,22 @@ func perComponentIssues(ec ExportedComponent, c axml.Component, kind ComponentKi
 			})
 		}
 	case KindService:
-		if ec.Permission == "" {
+		if ec.Permission == "" && ec.Name == "com.google.android.play.core.assetpacks.AssetPackExtractionService" {
+			// Standard Play Core (Play Asset Delivery) extraction service
+			// shipped by the official SDK into every integrating app. It is
+			// exported by design to receive extraction requests from the
+			// Play Store installer; flagging it MEDIUM per-app is noise.
+			out = append(out, Issue{
+				ID:            "service_exported_sdk_service",
+				Title:         "Exported Play Core SDK service (informational)",
+				Description:   "Service " + ec.Name + " is the standard com.google.android.play.core asset-extraction service, exported without a permission by SDK design. Recorded as inventory only; verify the exact class is the untouched SDK component.",
+				Severity:      SevInfo,
+				Score:         0,
+				Component:     ec.Name,
+				ComponentKind: kind,
+				Reference:     "com.google.android.play.core Asset Packs",
+			})
+		} else if ec.Permission == "" {
 			out = append(out, Issue{
 				ID:            "service_exported_no_permission",
 				Title:         "Exported service without permission",

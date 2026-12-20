@@ -10,6 +10,7 @@ import (
 	"archive/zip"
 	"context"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ import (
 
 func writeTestIPA(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "sample.ipa")
+	path := filepath.Join(testutil.TempDir(t), "sample.ipa")
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)

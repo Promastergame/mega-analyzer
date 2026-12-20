@@ -115,6 +115,39 @@ func init() {
 	}
 }
 
+// isWebEngineLibraryPath recognizes the stock RPG Maker MV/MZ engine
+// files and the PixiJS renderer bundles that ship inside www/ trees.
+// Their generic identifiers (displayAddedStates, WebAudio._unlocked,
+// bitmap.decode, tilemap dirty flags) collide with ad/tamper/obfuscation
+// heuristics, so those categories are suppressed for these exact files;
+// custom plugins under js/plugins/ keep full coverage.
+func isWebEngineLibraryPath(filePath string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(filePath, "\\", "/"))
+	base := normalized
+	if idx := strings.LastIndex(normalized, "/"); idx >= 0 {
+		base = normalized[idx+1:]
+	}
+	switch base {
+	case "rpg_core.js", "rpg_managers.js", "rpg_objects.js", "rpg_scenes.js",
+		"rpg_sprites.js", "rpg_windows.js", "rpg_main.js":
+		return true
+	}
+	return strings.HasPrefix(base, "pixi") && strings.HasSuffix(base, ".js")
+}
+
+// engineLibraryNoiseCategories are the heuristic categories whose generic
+// name collisions make stock engine/renderer libraries pure noise.
+var engineLibraryNoiseCategories = map[types.Category]bool{
+	types.CategoryAdShow:           true,
+	types.CategoryAdLoad:           true,
+	types.CategoryAdCheck:          true,
+	types.CategoryTamperDetection:  true,
+	types.CategoryObfuscatedString: true,
+	types.CategoryPremiumCheck:     true,
+	types.CategoryPremiumUnlock:    true,
+	types.CategoryProFeature:       true,
+}
+
 func isSDKPath(filePath string) bool {
 	normalized := strings.ReplaceAll(filePath, "\\", "/")
 	// Убираем smali_classesN/ или smali/ prefix
@@ -783,7 +816,7 @@ func (m *Matcher) matchInternal(content, contentLower, filePath string, isAppCod
 	contentIsASCII := isASCII(content)
 	fileIsSDK := isSDKPath(filePath)
 
-	candidates := m.prefilterPatterns(contentLower, isAppCode, fileIsSDK)
+	candidates := m.prefilterPatternsFor(contentLower, isAppCode, fileIsSDK, isWebEngineLibraryPath(filePath))
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -821,11 +854,18 @@ func (m *Matcher) matchInternal(content, contentLower, filePath string, isAppCod
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func (m *Matcher) prefilterPatterns(contentLower string, isAppCode bool, fileIsSDK bool) []*CompiledPattern {
+	return m.prefilterPatternsFor(contentLower, isAppCode, fileIsSDK, false)
+}
+
+func (m *Matcher) prefilterPatternsFor(contentLower string, isAppCode bool, fileIsSDK bool, engineLib bool) []*CompiledPattern {
 	idx := m.pfIndex
 	candidates := make([]*CompiledPattern, 0, 32)
 
 	for _, pat := range idx.noKeywordPatterns {
 		if !pat.MustBeAppCode || isAppCode {
+			if engineLib && engineLibraryNoiseCategories[pat.Category] {
+				continue
+			}
 			if fileIsSDK && sdkNoiseCategories[pat.Category] {
 				m.sdkSkippedCount.Add(1)
 				continue
@@ -851,6 +891,9 @@ func (m *Matcher) prefilterPatterns(contentLower string, isAppCode bool, fileIsS
 				continue
 			}
 			if _, ok := seen[pat]; ok {
+				continue
+			}
+			if engineLib && engineLibraryNoiseCategories[pat.Category] {
 				continue
 			}
 			if fileIsSDK && sdkNoiseCategories[pat.Category] {

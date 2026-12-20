@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"mega-analyzer/pkg/internal/finding"
 	"mega-analyzer/pkg/internal/types"
 	"strings"
@@ -98,6 +99,40 @@ func TestCampaignFingerprintIgnoresArtifactSizeWithoutMatchingHash(t *testing.T)
 	c := buildCampaignFingerprint(r)
 	if c.SHA256 == a.SHA256 {
 		t.Fatal("size-only coincidence incorrectly matched")
+	}
+}
+
+func TestCampaignFingerprintHTMLCapsAssetHashesButKeepsJSONComplete(t *testing.T) {
+	features := make([]string, 15)
+	for i := range features {
+		features[i] = "asset:hash-" + strings.Repeat(string(rune('a'+i)), 8)
+	}
+	features = append(features, "sdk:firebase")
+	v := StaticIntelligenceView{
+		Stages: []StageView{{ID: "app"}},
+		Fingerprint: CampaignFingerprint{
+			SHA256:   "campaign-hash",
+			Features: features,
+		},
+	}
+
+	var html strings.Builder
+	NewHTMLReporter(types.NewAnalysisResult("")).buildIntelligence(&html, v)
+	page := html.String()
+	visible := strings.SplitN(page, `<script type="application/json" id="intel-export-data">`, 2)[0]
+	if got := strings.Count(visible, `<li><code>asset:`); got != 10 {
+		t.Fatalf("visible asset hash count = %d, want 10", got)
+	}
+	if !strings.Contains(visible, "5 additional asset hashes omitted") || !strings.Contains(visible, "sdk:firebase") {
+		t.Fatalf("omission summary or non-asset fingerprint feature missing: %s", visible)
+	}
+
+	var exported StaticIntelligenceView
+	if err := json.Unmarshal([]byte(intelligenceExports(v, time.Time{})["IOC.json"]), &exported); err != nil {
+		t.Fatal(err)
+	}
+	if len(exported.Fingerprint.Features) != 16 || exported.Fingerprint.Features[14] != features[14] {
+		t.Fatalf("JSON export was truncated: got %d features", len(exported.Fingerprint.Features))
 	}
 }
 

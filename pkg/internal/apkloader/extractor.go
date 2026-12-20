@@ -40,6 +40,10 @@ const (
 	maxZipRatio    = 10000.0
 	maxXMLBytes    = 64 << 20
 	maxARSCBytes   = 256 << 20
+	// incompressibleEntryMinBytes is the uncompressed size from which a
+	// Deflate entry that did not shrink is worth reporting; below it the
+	// format's own header and trailer explain the growth.
+	incompressibleEntryMinBytes = 64 << 10
 	// heuristicScanLimit caps bytes read per artifact during pattern scanning.
 	// Injected payloads and loaders front-load their code, so 4 MB
 	// covers the relevant region without reading entire large files.
@@ -163,6 +167,14 @@ func (e *Extractor) PrepareInputWithOptions(ctx context.Context, inputPath strin
 		e.analyzeArtifacts(inputPath)
 		result = inputPath
 
+	case InputTypeRenPyProject:
+		// Scan the game folder in place: pipeline classification now
+		// knows .rpa/.rpy/.rpyc/.icns artifacts inside it.
+		result = inputPath
+
+	case InputTypeRenPyArchive, InputTypeICNSFile:
+		result, err = e.stageGameArtifact(ctx, inputPath)
+
 	case InputTypeAPKFile:
 		result, err = e.extractZipBundle(ctx, inputPath, "extract_apk", opts.SkipInvalidAPKResources)
 
@@ -170,7 +182,10 @@ func (e *Extractor) PrepareInputWithOptions(ctx context.Context, inputPath strin
 		result, err = e.decompileDEX(ctx, inputPath)
 
 	case InputTypeArchiveFile:
-		result, err = e.extractArchive(ctx, inputPath)
+		// Analysis of a bundle (zip/jar/xapk-style container) gets the same
+		// partial-extraction tolerance as an APK: one corrupt entry must
+		// not abort the whole scan when readable code survives elsewhere.
+		result, err = e.extractArchive(ctx, inputPath, opts.SkipInvalidAPKResources)
 
 	case InputTypePatchFile:
 		result, err = e.analyzePatch(ctx, inputPath)
@@ -223,8 +238,8 @@ func (e *Extractor) applyPolicy(inputPath string) error {
 	return nil
 }
 
-func (e *Extractor) extractArchive(ctx context.Context, archivePath string) (string, error) {
-	return e.extractZipBundle(ctx, archivePath, "extract_archive", false)
+func (e *Extractor) extractArchive(ctx context.Context, archivePath string, skipInvalidAPKResources bool) (string, error) {
+	return e.extractZipBundle(ctx, archivePath, "extract_archive", skipInvalidAPKResources)
 }
 
 func (e *Extractor) extractZipBundle(ctx context.Context, archivePath, op string, skipInvalidAPKResources bool) (string, error) {
@@ -312,7 +327,10 @@ func (e *Extractor) extractZipBundle(ctx context.Context, archivePath, op string
 	}
 
 	os.RemoveAll(tempDir)
-	return "", &LoaderError{Op: op, err: errArchiveNoSupportedFiles}
+	if skipped := e.SkippedAPKEntries(); skipped > 0 {
+		return "", &LoaderError{Op: op, Path: archivePath, err: fmt.Errorf("%w (%d entries skipped: corrupt data or unsupported compression)", errArchiveNoSupportedFiles, skipped)}
+	}
+	return "", &LoaderError{Op: op, Path: archivePath, err: errArchiveNoSupportedFiles}
 }
 
 func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string) error {
@@ -422,6 +440,8 @@ func (e *Extractor) extractZip(ctx context.Context, zipPath, destDir string, ski
 		skippedCore            atomic.Int64
 		fakeEncryptedRecovered atomic.Int64
 		fakeEncryptedNames     []string
+		mislabelledRecovered   atomic.Int64
+		mislabelledNames       []string
 		manifestRecoveredNames []string
 	)
 	budget.Store(int64(maxExtractSize))
@@ -525,6 +545,25 @@ func (e *Extractor) extractZip(ctx context.Context, zipPath, destDir string, ski
 					if isRecoverableAPKEntryError(err) && recoverManifest() {
 						continue
 					}
+					// Declared compression does not match the bytes (plain
+					// data under a Deflate label is the observed repack
+					// case): CRC-verified raw recovery before skipping.
+					if skipInvalidAPKResources && isRecoverableAPKEntryError(err) {
+						if body, ok := recoverMislabelledEntry(f, job.raw); ok {
+							if err := writeRawEntry(ctx, root, job.path, body, &budget, copyBuf); err != nil {
+								fail(fmt.Errorf("recover %q: %w", f.Name, err))
+								return
+							}
+							mislabelledRecovered.Add(1)
+							eMu.Lock()
+							mislabelledNames = append(mislabelledNames, f.Name)
+							eMu.Unlock()
+							if e.isUnknownFile(f.Name) {
+								safeTrackUnknown(f.Name)
+							}
+							continue
+						}
+					}
 					if recoverable && errors.Is(err, zip.ErrChecksum) {
 						skippedChecksum.Add(1)
 						continue
@@ -572,6 +611,11 @@ func (e *Extractor) extractZip(ctx context.Context, zipPath, destDir string, ski
 		e.addFinding(filepath.Base(zipPath), types.SeverityHigh, fmt.Sprintf(
 			"[ARCHIVE_FAKE_ENCRYPTED_ENTRY_RECOVERED] %d ZIP entries marked encrypted in the header were stored unencrypted; CRC-verified contents were recovered and included in the analysis. Entries: %s.",
 			recoveredFake, archiveEntryEvidence(fakeEncryptedNames)))
+	}
+	if recoveredMislabelled := int(mislabelledRecovered.Load()); recoveredMislabelled > 0 {
+		e.addFinding(filepath.Base(zipPath), types.SeverityMedium, fmt.Sprintf(
+			"[ARCHIVE_ENTRY_RECOVERED] %d ZIP entries failed standard decompression (compression metadata does not match the stored bytes); CRC-verified contents were recovered and included in the analysis. Entries: %s.",
+			recoveredMislabelled, archiveEntryEvidence(mislabelledNames)))
 	}
 	if len(manifestRecoveredNames) > 0 {
 		e.addFinding("AndroidManifest.xml", types.SeverityHigh, fmt.Sprintf(
@@ -645,6 +689,10 @@ func isRecoverableAPKEntryError(err error) bool {
 	if err == nil || errors.Is(err, errZipBomb) {
 		return false
 	}
+	var corrupt flate.CorruptInputError
+	if errors.As(err, &corrupt) {
+		return true
+	}
 	return errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrChecksum) ||
 		errors.Is(err, zip.ErrFormat) || errors.Is(err, io.ErrUnexpectedEOF)
 }
@@ -652,17 +700,35 @@ func isRecoverableAPKEntryError(err error) bool {
 // readFakeEncryptedEntry recovers entries whose ZIP header claims encryption
 // but whose stored bytes are plain — a payload-hiding trick that hides the
 // entry from every password-gated parser while Android still installs it.
-// Both plausible layouts are tried (raw stored/deflated bytes, and a ZipCrypto
-// 12-byte header prefix) and the CRC32 decides which one is real.
 func readFakeEncryptedEntry(f *zip.File, raw io.ReaderAt) ([]byte, bool) {
 	if raw == nil || f.Flags&1 == 0 {
+		return nil, false
+	}
+	return recoverMislabelledEntry(f, raw)
+}
+
+// recoverMislabelledEntry recovers an entry whose declared compression does
+// not match its bytes: plain stored data under a Deflate header (observed
+// in repacked bundle zips, where standard readers die with flate corrupt
+// input), deflate data behind a false encryption flag, or a ZipCrypto
+// 12-byte header prefix over either. Every candidate must reproduce the
+// declared uncompressed size and CRC32 exactly, so a wrong guess can
+// never substitute content. Bounded to entries that fit comfortably in
+// memory; larger damaged entries fall through to the skip accounting.
+func recoverMislabelledEntry(f *zip.File, raw io.ReaderAt) ([]byte, bool) {
+	if raw == nil {
 		return nil, false
 	}
 	if isAPKManifestEntry(f.Name) && f.UncompressedSize64 > maxXMLBytes {
 		return nil, false
 	}
+	// In-memory recovery bound: the common damaged cases are nested APKs
+	// and resources, not multi-hundred-MB members.
+	if f.CompressedSize64 == 0 || f.CompressedSize64 > 64<<20 || f.UncompressedSize64 > 128<<20 {
+		return nil, false
+	}
 	off, err := f.DataOffset()
-	if err != nil || f.CompressedSize64 == 0 || f.CompressedSize64 > 64<<20 {
+	if err != nil {
 		return nil, false
 	}
 	comp := make([]byte, f.CompressedSize64)
@@ -672,20 +738,25 @@ func readFakeEncryptedEntry(f *zip.File, raw io.ReaderAt) ([]byte, bool) {
 	try := func(body []byte) bool {
 		return int64(len(body)) == int64(f.UncompressedSize64) && crc32CheckSum(body) == f.CRC32
 	}
-	if f.Method == zip.Store {
-		if try(comp) {
-			return comp, true
-		}
+	// Plain stored bytes (also covers a Store entry, and a nominally
+	// Deflate entry whose payload was never compressed).
+	if try(comp) {
+		return comp, true
 	}
-	if len(comp) > 12 {
-		candidates := [][]byte{comp, comp[12:]}
-		for _, cand := range candidates {
-			fr := flate.NewReader(bytes.NewReader(cand))
-			body, readErr := io.ReadAll(io.LimitReader(fr, int64(f.UncompressedSize64)+1))
-			fr.Close()
-			if readErr == nil && try(body) {
-				return body, true
-			}
+	encrypted := f.Flags&1 != 0
+	if encrypted && len(comp) > 12 && try(comp[12:]) {
+		return comp[12:], true
+	}
+	candidates := [][]byte{comp}
+	if encrypted && len(comp) > 12 {
+		candidates = append(candidates, comp[12:])
+	}
+	for _, cand := range candidates {
+		fr := flate.NewReader(bytes.NewReader(cand))
+		body, readErr := io.ReadAll(io.LimitReader(fr, int64(f.UncompressedSize64)+1))
+		fr.Close()
+		if readErr == nil && try(body) {
+			return body, true
 		}
 	}
 	return nil, false
@@ -949,6 +1020,16 @@ func (e *Extractor) planZipExtraction(files []*zip.File, destDir string, allowPa
 					if ratio > maxZipRatio {
 						return nil, fmt.Errorf("%w: %.0fx ratio in %q", errZipBomb, ratio, f.Name)
 					}
+					// Deflate never shrinks incompressible input, and a large
+					// entry it could not shrink is encrypted or already
+					// compressed: the central directory alone shows it, before
+					// any byte is read. Tiny entries are excluded because the
+					// Deflate header and trailer alone exceed their payload.
+					if f.Method == zip.Deflate && f.UncompressedSize64 >= incompressibleEntryMinBytes && f.CompressedSize64 >= f.UncompressedSize64 {
+						e.addFinding(f.Name, types.SeverityLow, fmt.Sprintf(
+							"[ARCHIVE_INCOMPRESSIBLE_ENTRY] Deflate stored %q larger than its input (%d compressed vs %d uncompressed bytes). Code, text and resources compress; an incompressible entry of this size is encrypted or already-compressed content and, combined with high entropy, indicates an embedded payload.",
+							f.Name, f.CompressedSize64, f.UncompressedSize64))
+					}
 				}
 			}
 		}
@@ -1188,14 +1269,22 @@ func extractZipFile(ctx context.Context, root *os.Root, f *zip.File, outPath str
 	}
 	defer rc.Close()
 
-	tmpPath := filepath.Join(filepath.Dir(outPath), ".apkloader-"+rand.Text())
-	out, err := root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	// Try direct write first (common case: fresh extraction).
+	out, err := root.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	useTempPath := false
+	var tmpPath string
 	if err != nil {
-		return 0, err
+		// Destination exists or parent missing; fall back to temp + rename.
+		useTempPath = true
+		tmpPath = filepath.Join(filepath.Dir(outPath), ".apkloader-"+rand.Text())
+		out, err = root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if err != nil {
+			return 0, err
+		}
 	}
 	keepTemp := false
 	defer func() {
-		if !keepTemp {
+		if useTempPath && !keepTemp {
 			_ = root.Remove(tmpPath)
 		}
 	}()
@@ -1211,37 +1300,51 @@ func extractZipFile(ctx context.Context, root *os.Root, f *zip.File, outPath str
 
 	if copyErr != nil {
 		budget.Add(written)
+		if !useTempPath {
+			_ = root.Remove(outPath)
+		}
 		return 0, copyErr
 	}
 	if closeErr != nil {
 		budget.Add(written)
+		if !useTempPath {
+			_ = root.Remove(outPath)
+		}
 		return 0, closeErr
 	}
 	if written > limit {
 		budget.Add(written)
+		if !useTempPath {
+			_ = root.Remove(outPath)
+		}
 		return 0, errZipBomb
 	}
 	if uint64(written) != f.UncompressedSize64 {
 		budget.Add(written)
+		if !useTempPath {
+			_ = root.Remove(outPath)
+		}
 		return 0, zip.ErrFormat
 	}
 
-	if err := root.Rename(tmpPath, outPath); err != nil {
-		// Windows does not replace an existing destination with Rename.
-		if _, statErr := root.Lstat(outPath); statErr != nil {
-			budget.Add(written)
-			return 0, err
-		}
-		if removeErr := root.Remove(outPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			budget.Add(written)
-			return 0, removeErr
-		}
+	if useTempPath {
 		if err := root.Rename(tmpPath, outPath); err != nil {
-			budget.Add(written)
-			return 0, err
+			// Windows does not replace an existing destination with Rename.
+			if _, statErr := root.Lstat(outPath); statErr != nil {
+				budget.Add(written)
+				return 0, err
+			}
+			if removeErr := root.Remove(outPath); removeErr != nil && !os.IsNotExist(removeErr) {
+				budget.Add(written)
+				return 0, removeErr
+			}
+			if err := root.Rename(tmpPath, outPath); err != nil {
+				budget.Add(written)
+				return 0, err
+			}
 		}
+		keepTemp = true
 	}
-	keepTemp = true
 
 	return uint64(written), nil
 }
@@ -1604,6 +1707,32 @@ func readNativeFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+// isEngineLibraryAntiDebugString reports anti-debug native string hits in
+// stock Unity engine libraries, where crash-handler /proc and ptrace
+// strings are routine runtime inventory.
+func isEngineLibraryAntiDebugString(f NativeFinding, path string) bool {
+	if f.Category != "anti-debug" {
+		return false
+	}
+	base := strings.ToLower(path[strings.LastIndexAny(path, "/\\")+1:])
+	return base == "libunity.so" || base == "libil2cpp.so"
+}
+
+// isAPKNativeLibraryPath reports lib/<abi>/*.so shaped paths inside an APK
+// (the walk path may be absolute or extraction-root-relative).
+func isAPKNativeLibraryPath(p string) bool {
+	parts := strings.Split(strings.ReplaceAll(p, "\\", "/"), "/")
+	if !strings.HasSuffix(strings.ToLower(parts[len(parts)-1]), ".so") {
+		return false
+	}
+	for i, part := range parts {
+		if part == "lib" && len(parts)-i >= 3 {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Extractor) analyzeNativeSo(path string) {
 	data, err := readNativeFile(path)
 	if err != nil {
@@ -1661,6 +1790,7 @@ func (e *Extractor) analyzeNativeSo(path string) {
 		}
 	}
 	refineNativePostMerge(report, data)
+	refineNativeCrashHandlerImports(report, path)
 	refineLibcxxRuntimeInventory(report, path, data)
 
 	// Add hardening findings
@@ -1694,6 +1824,24 @@ func (e *Extractor) analyzeNativeSo(path string) {
 			severity = types.SeverityHigh
 		}
 
+		assessment, category := f.Assessment, f.Category
+		if isEngineLibraryAntiDebugString(f, path) {
+			// Unity's crash handler reads /proc/self/status and ptrace
+			// constants inside libunity.so/libil2cpp.so. In the engine
+			// library itself those strings are runtime inventory, not an
+			// app anti-debug gate.
+			severity = types.SeverityInfo
+			assessment = "inventory"
+		}
+		if f.ID == "elf-parse" && isAPKNativeLibraryPath(path) {
+			// A structurally malformed ELF shipped as lib/<abi>/*.so is not
+			// a truncated download - the loader rejects it outright. A
+			// deliberately corrupted header (anti-parse mod-menu loaders do
+			// exactly this) is the remaining explanation, so this one is
+			// assessed behavior, not neutral format inventory.
+			severity = types.SeverityMedium
+			assessment, category = "behavior", "anti-analysis"
+		}
 		reason := fmt.Sprintf("[%s] %s: %s (Evidence: %s)", f.Category, f.Title, f.Description, f.Evidence)
 		artifact := types.ArtifactFinding{
 			Path:        path,
@@ -1701,7 +1849,7 @@ func (e *Extractor) analyzeNativeSo(path string) {
 			Title:       f.Title,
 			Description: f.Description,
 			Reason:      reason,
-			Stages:      append(append([]string(nil), f.Stages...), "native-id: "+f.ID, "native-category: "+f.Category, "native-assessment: "+f.Assessment),
+			Stages:      append(append([]string(nil), f.Stages...), "native-id: "+f.ID, "native-category: "+category, "native-assessment: "+assessment),
 		}
 		if len(f.ContextReferences) > 0 {
 			artifact.Reason = f.Title + ": " + f.Description
@@ -1994,6 +2142,12 @@ func hasSupportedAnalysisFiles(dir string) bool {
 			return nil
 		}
 		lname := strings.ToLower(d.Name())
+		// The extractor's own metadata is written before this check and
+		// must not count as input content (an archive whose every entry
+		// was skipped would otherwise look analyzable).
+		if lname == "omnisec-meta.json" {
+			return nil
+		}
 		if _, ok := supportedAnalysisBasenames[lname]; ok {
 			found = true
 			return filepath.SkipAll

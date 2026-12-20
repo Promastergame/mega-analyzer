@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 
 func vmwareTestServer(t *testing.T) (*Server, vmEntry, *[]string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "Lab.vmx")
+	path := filepath.Join(testutil.TempDir(t), "Lab.vmx")
 	if err := os.WriteFile(path, []byte("config.version = \"8\"\nvirtualHW.version = \"20\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func vmwareTestServer(t *testing.T) (*Server, vmEntry, *[]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.vmwareControl = vmware.New(runner, t.TempDir())
+	s.vmwareControl = vmware.New(runner, testutil.TempDir(t))
 	s.vmwareDiscover = func() []vmEntry { return []vmEntry{vm} }
 	return s, vm, &calls
 }
@@ -155,7 +156,7 @@ func TestVMwareInvalidReceiptAndCommandFailureAPI(t *testing.T) {
 			t.Fatalf("code=%d %s", w.Code, w.Body)
 		}
 	}
-	s.vmwareControl = vmware.New(nil, t.TempDir())
+	s.vmwareControl = vmware.New(nil, testutil.TempDir(t))
 	w := vmwareRequest(s, "POST", `{"id":"`+vm.ID+`","action":"inspect"}`, nil)
 	if w.Code != 422 || !bytes.Contains(w.Body.Bytes(), []byte("vmrun")) {
 		t.Fatalf("missing tool=%d %s", w.Code, w.Body)

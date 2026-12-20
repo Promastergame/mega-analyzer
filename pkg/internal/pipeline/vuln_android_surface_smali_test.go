@@ -101,17 +101,59 @@ func TestProviderOpenFileRequiresGuard(t *testing.T) {
 	}
 }
 
-func TestProviderCanonicalGuardSuppressesFinding(t *testing.T) {
+func TestUnresolvedAndroidXFileProviderPathStrategyRequiresValidation(t *testing.T) {
+	matches := runAndroidSurface(t, `.class public LVE;
+.super Landroid/content/ContentProvider;
+.method public openFile(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;
+    iget-object v0, p0, LVE;->mStrategy:Landroidx/core/content/FileProvider$PathStrategy;
+    invoke-interface {v0, p1}, Landroidx/core/content/FileProvider$PathStrategy;->getFileForUri(Landroid/net/Uri;)Ljava/io/File;
+    move-result-object v1
+    const/4 v2, 0x1
+    invoke-static {v1, v2}, Landroid/os/ParcelFileDescriptor;->open(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;
+    move-result-object v2
+    return-object v2
+.end method`)
+	if len(matches) != 1 {
+		t.Fatalf("expected one unresolved provider match, got %d: %+v", len(matches), matches)
+	}
+	m := matches[0]
+	if m.Severity != types.SeverityHigh || m.EvidenceType != "smali_provider_entrypoint" {
+		t.Fatalf("unresolved PathStrategy name must not establish validation, got severity=%v metadata=%v pattern=%q", m.Severity, m.Metadata, m.Pattern)
+	}
+}
+
+func TestNamedFileProviderStrategyDoesNotHideUnrelatedFileAccess(t *testing.T) {
+	content := strings.ReplaceAll(r8FileProviderFixture, "LVE$a;->a(", "Landroidx/core/content/FileProvider$PathStrategy;->getFileForUri(")
+	for _, tc := range []struct{ name, content string }{
+		{"ignored helper result", strings.Replace(content, "    invoke-static {v1, v2}", "    iget-object v3, p0, LVE;->unsafe:Ljava/io/File;\n    invoke-static {v3, v2}", 1)},
+		{"helper bypassed by branch", strings.Replace(content, "    iget-object v0", "    iget-object v1, p0, LVE;->unsafe:Ljava/io/File;\n    if-eqz p1, :open\n    iget-object v0", 1)},
+		{"second open after file overwrite", strings.Replace(content, "    return-object v0", "    iget-object v1, p0, LVE;->unsafe:Ljava/io/File;\n    invoke-static {v1, v2}, Landroid/os/ParcelFileDescriptor;->open(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;\n    move-result-object v0\n    return-object v0", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "helper bypassed by branch" {
+				tc.content = strings.Replace(tc.content, "    const/4 v2", "    :open\n    const/4 v2", 1)
+			}
+			matches := runAndroidSurface(t, tc.content)
+			if len(matches) != 1 || matches[0].Severity != types.SeverityHigh {
+				t.Fatalf("unvalidated file access was downgraded by an unrelated PathStrategy call: %+v", matches)
+			}
+		})
+	}
+}
+
+func TestProviderCanonicalAPIPresenceDoesNotSuppressFinding(t *testing.T) {
 	matches := runAndroidSurface(t, `.class public Lcom/app/Provider;
 .super Landroid/content/ContentProvider;
 .method public openFile(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;
     invoke-virtual {v0}, Ljava/io/File;->getCanonicalPath()Ljava/lang/String;
+	    move-result-object v2
+	    const/4 v3, 0x1
+	    invoke-static {v0, v3}, Landroid/os/ParcelFileDescriptor;->open(Ljava/io/File;I)Landroid/os/ParcelFileDescriptor;
+	    move-result-object v1
     return-object v1
 .end method`)
-	if len(matches) != 0 {
-		m := matches[0]
-		t.Fatalf("guarded provider flagged: count=%d category=%v severity=%v pattern=%q method=%q class=%q line=%d",
-			len(matches), m.Category, m.Severity, m.Pattern, m.MethodName, m.ClassName, m.Line)
+	if len(matches) != 1 || matches[0].Severity != types.SeverityHigh {
+		t.Fatalf("ignored canonicalization result must not establish a path guard: %+v", matches)
 	}
 }
 
@@ -138,7 +180,7 @@ func TestJSBridgeInventoryUsesExactMethodRange(t *testing.T) {
 	}
 }
 
-func TestProviderSegmentValidationSuppressesFinding(t *testing.T) {
+func TestProviderIgnoredSegmentPredicateDoesNotSuppressFinding(t *testing.T) {
 	matches := runAndroidSurface(t, `.class public Lcom/app/Provider;
 .super Landroid/content/ContentProvider;
 .method public openFile(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;
@@ -147,8 +189,8 @@ func TestProviderSegmentValidationSuppressesFinding(t *testing.T) {
     invoke-virtual {v0, v1}, Ljava/lang/String;->contains(Ljava/lang/CharSequence;)Z
     return-object v2
 .end method`)
-	if len(matches) != 0 {
-		t.Fatalf("segment-validated provider flagged: %+v", matches)
+	if len(matches) != 1 || matches[0].Severity != types.SeverityHigh {
+		t.Fatalf("ignored segment-predicate result must not establish a guard: %+v", matches)
 	}
 }
 

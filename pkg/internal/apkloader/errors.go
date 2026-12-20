@@ -11,7 +11,7 @@ var (
 	errBadSLEB128    = errors.New("dex: malformed SLEB128 sequence")
 	errDexNotFound   = errors.New("dex: no DEX files found in APK")
 	errNoSmali       = errors.New("loader: directory contains no smali files")
-	errUnknownFormat = errors.New("loader: unrecognized input format")
+	errUnknownFormat = errors.New("loader: unrecognized input format (supported: APK/XAPK/APKS/APKM/AAB, DEX/ODEX/VDEX/ART/OAT, ZIP/JAR/WAR/EAR/AAR/OBB/IPA, patch/diff, RPA, ICNS, smali directory)")
 
 	// Archive / extraction errors.
 	errZipBomb                 = errors.New("zip: extraction limit exceeded (possible zip bomb)")
@@ -26,6 +26,11 @@ var (
 	// FFI / Rust bridge errors.
 	ErrRustNotLinked = errors.New("rust library not linked or explicitly skipped")
 )
+
+// ErrUnknownFormat matches an input whose magic bytes and extension are not
+// any format the loader can prepare. Callers outside this package use it to
+// turn that sentinel into an actionable message instead of a raw loader error.
+var ErrUnknownFormat = errUnknownFormat
 
 // LoaderError wraps an operation with optional path context.
 // Error format: "op path: message" or "op: message" when path is empty.

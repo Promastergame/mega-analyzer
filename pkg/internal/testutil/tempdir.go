@@ -2,12 +2,11 @@
 package testutil
 
 import (
-	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -49,18 +48,48 @@ func TempDir(t testing.TB) string {
 }
 
 func removeTemporaryTree(path string) error {
-	deadline := time.Now().Add(2 * time.Second)
+	if runtime.GOOS != "windows" {
+		return os.RemoveAll(path)
+	}
+	// Windows cleanup races that testing.T.TempDir does not survive:
+	// antivirus/indexer transiently holding new files (access denied,
+	// sharing violation), analyzer worker goroutines finishing writes
+	// shortly after the test body returns, and read-only attributes
+	// blocking unlink (ERROR_DIR_NOT_EMPTY is the visible symptom once
+	// the locked members remain). Retry the whole removal for a bounded
+	// window, clearing read-only attributes between attempts; each pass
+	// removes everything not currently locked, so progress is monotonic.
+	deadline := time.Now().Add(10 * time.Second)
+	delay := 25 * time.Millisecond
 	for {
+		makeRemovable(path)
 		err := os.RemoveAll(path)
 		if err == nil {
 			return nil
 		}
-		// Win32: access denied, sharing violation, directory not empty.
-		retry := runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(5)) ||
-			errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(145)))
-		if !retry || !time.Now().Before(deadline) {
+		if !time.Now().Before(deadline) {
 			return err
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(delay)
+		if delay < 250*time.Millisecond {
+			delay *= 2
+		}
 	}
+}
+
+// makeRemovable clears read-only attributes anywhere under path on a
+// best-effort basis. Errors are ignored: the following RemoveAll retry
+// decides the outcome.
+func makeRemovable(path string) {
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
 }

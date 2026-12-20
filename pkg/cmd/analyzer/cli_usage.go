@@ -100,6 +100,7 @@ OUTPUT:
   -no-profile             Do not load settings from analyzer.flags.*.txt files
   -json                   Output as JSON to stdout
   -no-html                Skip HTML report generation
+  -no-md                  Skip Markdown report generation
   -json-export <mode>     Write analysis.json: compact (no decompiled classes), app
                           (bodies of application classes only) or full. Off by default
   -json-compact           Shorthand for -json-export=compact

@@ -2,6 +2,7 @@ package apkloader
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -37,6 +38,13 @@ type PseudocodeGenerator struct {
 	IncludeComments        bool
 	IncludeOriginalNames   bool
 	IncludeTypeAnnotations bool
+
+	// Only the DEX-backed Java view has these. MIR-only callers keep the
+	// indexed fallbacks when a reference cannot be resolved.
+	dex         *DEXParser
+	invokeArgs  map[uint32][]uint16
+	conversions map[uint32]javaCast // conversion offset -> Java types
+	thisReg     int16               // register holding `this`, -1 for static
 }
 
 // MethodSignature represents a method's signature.
@@ -77,6 +85,7 @@ func NewPseudocodeGenerator(
 		RecoveredNames:         make(map[int16]string),
 		RecoveredMethodNames:   make(map[string]string),
 		MethodSignature:        methodSig,
+		thisReg:                -1,
 		Indent:                 0,
 		IndentString:           "    ",
 		UncertaintyThreshold:   50,
@@ -206,6 +215,18 @@ func (pg *PseudocodeGenerator) generateControlFlow() {
 
 	visited := make(map[*BasicBlock]bool)
 	pg.generateBlockSequence(pg.CFG.Entry, visited)
+	// Handlers are reached through exception edges only, so emit the ones
+	// the normal walk never reached instead of losing the catch bodies.
+	for _, handler := range pg.CFG.HandlerBlocks {
+		if visited[handler] {
+			continue
+		}
+		pg.addLine("/* " + javaCatchHeader(handler.ExceptionTypes) + " */ {")
+		pg.Indent++
+		pg.generateBlockSequence(handler, visited)
+		pg.Indent--
+		pg.addLine("}")
+	}
 }
 
 // generateBlockSequence generates a sequence of blocks.
@@ -246,18 +267,58 @@ func (pg *PseudocodeGenerator) generateBlockSequenceUntil(block, stop *BasicBloc
 
 // generateBlockInstructions generates instructions in a block.
 func (pg *PseudocodeGenerator) generateBlockInstructions(block *BasicBlock) {
+	uses, hints := pg.javaUseCounts(block)
+	fused := pg.javaFusedAllocations(block)
+	inputs := make(map[uint16]string)
+	pending := make(map[uint16]bool) // registers named by folded expressions
+	allocations := make(map[int16]*MIRInsn)
 	for i := 0; i < len(block.Insns); i++ {
 		insn := &block.Insns[i]
-		// Fuse invoke + move-result so the call assignment is not lost.
-		// Dalvik returns values in a separate pseudo-register; Java needs
-		// "vDst = call(args);".
-		if insn.Kind == MIR_INVOKE && i+1 < len(block.Insns) && block.Insns[i+1].Kind == MIR_MOVE_RESULT {
-			pg.generateInvokeWithResultInstruction(insn, &block.Insns[i+1])
-			i++
+		if fused[i] {
+			// The matching invoke-direct renders the allocation and arguments.
+			allocations[insn.Dst] = insn
 			continue
 		}
-		if insn.Kind == MIR_MOVE_RESULT {
-			pg.generateMoveResultInstruction(insn)
+		if insn.Dst >= 0 && insn.Kind != MIR_CHECK_CAST {
+			delete(allocations, insn.Dst)
+		}
+		if insn.Kind == MIR_CONST {
+			var hint uint8
+			if hints != nil {
+				hint = hints[i]
+			}
+			if uses.single(i) && pg.nextCallUses(block.Insns, i, uses, pending) {
+				inputs[uint16(insn.Dst)] = pg.javaLiteral(insn, hint)
+			} else {
+				pg.addLinef("%s = %s;", pg.getVariableName(insn.Dst), pg.javaLiteral(insn, hint))
+			}
+			continue
+		}
+		if insn.Kind == MIR_INVOKE || (insn.Kind == MIR_NEW_ARRAY && insn.Dst < 0) {
+			var allocation *MIRInsn
+			if reg, ok := pg.constructorReceiver(insn); ok {
+				allocation = allocations[reg]
+				delete(allocations, reg)
+			}
+			call := pg.formatInvokeCall(insn, inputs, allocation)
+			clear(inputs)
+			clear(pending)
+			for _, reg := range pg.javaArgs(insn) {
+				pending[reg] = true
+			}
+			if i+1 < len(block.Insns) && block.Insns[i+1].Kind == MIR_MOVE_RESULT {
+				i++
+				dst := block.Insns[i].Dst
+				if uses.single(i) && len(call) < 100 && pg.nextCallUses(block.Insns, i, uses, pending) {
+					inputs[uint16(dst)] = call
+					continue
+				}
+				if dst >= 0 {
+					call = pg.getVariableName(dst) + " = " + call
+				}
+			}
+			pg.addLine(call + ";")
+			clear(pending)
 			continue
 		}
 		pg.generateInstruction(insn, i, block)
@@ -267,8 +328,6 @@ func (pg *PseudocodeGenerator) generateBlockInstructions(block *BasicBlock) {
 // generateInstruction generates a single instruction.
 func (pg *PseudocodeGenerator) generateInstruction(insn *MIRInsn, _ int, _ *BasicBlock) {
 	switch insn.Kind {
-	case MIR_CONST:
-		pg.generateConstInstruction(insn)
 	case MIR_MOVE:
 		pg.generateMoveInstruction(insn)
 	case MIR_MOVE_RESULT:
@@ -285,8 +344,8 @@ func (pg *PseudocodeGenerator) generateInstruction(insn *MIRInsn, _ int, _ *Basi
 		pg.generateArrayGetInstruction(insn)
 	case MIR_ARRAY_PUT:
 		pg.generateArrayPutInstruction(insn)
-	case MIR_INVOKE:
-		pg.generateInvokeInstruction(insn)
+	case MIR_ARRAY_LENGTH:
+		pg.addLinef("%s = %s.length;", pg.getVariableName(insn.Dst), pg.getVariableName(insn.Src1))
 	case MIR_NEW_INSTANCE:
 		pg.generateNewInstanceInstruction(insn)
 	case MIR_NEW_ARRAY:
@@ -303,14 +362,34 @@ func (pg *PseudocodeGenerator) generateInstruction(insn *MIRInsn, _ int, _ *Basi
 		pg.generateMonitorEnterInstruction(insn)
 	case MIR_MONITOR_EXIT:
 		pg.generateMonitorExitInstruction(insn)
+	case MIR_NEG:
+		pg.addLinef("%s = -%s;", pg.getVariableName(insn.Dst), pg.getVariableName(insn.Src1))
+	case MIR_NOT:
+		pg.addLinef("%s = ~%s;", pg.getVariableName(insn.Dst), pg.getVariableName(insn.Src1))
+	case MIR_CONVERT:
+		target := pg.conversions[insn.Offset].To
+		if target == "" {
+			target = "/* missing */ "
+		}
+		pg.addLinef("%s = (%s) %s;", pg.getVariableName(insn.Dst), target, pg.getVariableName(insn.Src1))
+	case MIR_CMP, MIR_CMPL, MIR_CMPG:
+		owner, note := "Long", ""
+		switch insn.DataType {
+		case TypeFloat:
+			owner = "Float"
+		case TypeDouble:
+			owner = "Double"
+		}
+		if insn.Kind == MIR_CMPL && owner != "Long" {
+			// cmpl-float/double answer -1 on NaN, unlike Float/Double.compare.
+			note = "/* NaN is -1 */ "
+		}
+		pg.addLinef("%s = %s%s.compare(%s, %s);", pg.getVariableName(insn.Dst), note, owner, pg.getVariableName(insn.Src1), pg.getVariableName(insn.Src2))
+	case MIR_MOVE_EXCEPTION:
+		pg.addLinef("%s = e;", pg.getVariableName(insn.Dst))
+	case MIR_UNKNOWN:
+		pg.addLinef("/* missing: opcode 0x%x */", insn.Imm)
 	}
-}
-
-func (pg *PseudocodeGenerator) generateConstInstruction(insn *MIRInsn) {
-	if insn.Dst < 0 {
-		return
-	}
-	pg.addLinef("%s = %s;", pg.getVariableName(insn.Dst), pg.formatConstantValue(insn.Imm, insn.DataType))
 }
 
 func (pg *PseudocodeGenerator) generateMoveInstruction(insn *MIRInsn) {
@@ -396,7 +475,7 @@ func (pg *PseudocodeGenerator) generateFieldGetInstruction(insn *MIRInsn) {
 		return
 	}
 	dstName := pg.getVariableName(insn.Dst)
-	fieldName := pg.formatFieldName(insn.RefIdx)
+	fieldName := pg.formatFieldName(insn.RefIdx, insn.FieldKind)
 
 	if insn.FieldKind == FieldStatic {
 		pg.addLinef("%s = %s;", dstName, fieldName)
@@ -409,7 +488,7 @@ func (pg *PseudocodeGenerator) generateFieldPutInstruction(insn *MIRInsn) {
 	if insn.Src1 < 0 {
 		return
 	}
-	fieldName := pg.formatFieldName(insn.RefIdx)
+	fieldName := pg.formatFieldName(insn.RefIdx, insn.FieldKind)
 	valueName := pg.getVariableName(insn.Src1)
 
 	if insn.FieldKind == FieldStatic {
@@ -439,48 +518,6 @@ func (pg *PseudocodeGenerator) generateArrayPutInstruction(insn *MIRInsn) {
 	}
 }
 
-func (pg *PseudocodeGenerator) formatInvokeCall(insn *MIRInsn) string {
-	name := pg.formatMethodName(insn.RefIdx)
-	args := insn.Args()
-	if len(args) == 0 && insn.ArgsLen > 0 {
-		// Defensive: Args() should already cover this, but keep the call
-		// arguments visible even if the slice view is empty.
-		n := int(insn.ArgsLen)
-		if n > len(insn.ArgsData) {
-			n = len(insn.ArgsData)
-		}
-		args = insn.ArgsData[:n]
-	}
-	if len(args) == 0 {
-		return name + "()"
-	}
-	parts := make([]string, 0, len(args))
-	for _, r := range args {
-		parts = append(parts, pg.getVariableName(int16(r)))
-	}
-	out := name + "("
-	for i, p := range parts {
-		if i > 0 {
-			out += ", "
-		}
-		out += p
-	}
-	return out + ")"
-}
-
-func (pg *PseudocodeGenerator) generateInvokeInstruction(insn *MIRInsn) {
-	pg.addLinef("%s;", pg.formatInvokeCall(insn))
-}
-
-func (pg *PseudocodeGenerator) generateInvokeWithResultInstruction(invoke, moveResult *MIRInsn) {
-	call := pg.formatInvokeCall(invoke)
-	if moveResult != nil && moveResult.Dst >= 0 {
-		pg.addLinef("%s = %s;", pg.getVariableName(moveResult.Dst), call)
-		return
-	}
-	pg.addLinef("%s;", call)
-}
-
 func (pg *PseudocodeGenerator) generateMoveResultInstruction(insn *MIRInsn) {
 	if insn.Dst < 0 {
 		return
@@ -502,7 +539,9 @@ func (pg *PseudocodeGenerator) generateNewArrayInstruction(insn *MIRInsn) {
 	if insn.Dst < 0 || insn.Src1 < 0 {
 		return
 	}
-	pg.addLinef("%s = new %s[%s];", pg.getVariableName(insn.Dst), pg.formatType(TypeInfo{BaseType: "Object"}), pg.getVariableName(insn.Src1))
+	name := pg.formatClassName(insn.RefIdx)
+	base, dims, _ := strings.Cut(name, "[]")
+	pg.addLinef("%s = new %s[%s]%s;", pg.getVariableName(insn.Dst), base, pg.getVariableName(insn.Src1), dims)
 }
 
 func (pg *PseudocodeGenerator) generateCheckCastInstruction(insn *MIRInsn) {
@@ -611,25 +650,9 @@ func (pg *PseudocodeGenerator) tryGenerateLoop(header, stop *BasicBlock, visited
 	if !bodyLoops && !exitLoops {
 		return false
 	}
-	// Emit header prefix (everything except the terminal IF) so setup code
-	// before the loop condition is not lost.
-	for i := 0; i < len(header.Insns)-1; i++ {
-		insn := &header.Insns[i]
-		if insn.Kind == MIR_INVOKE && i+1 < len(header.Insns)-1 && header.Insns[i+1].Kind == MIR_MOVE_RESULT {
-			pg.generateInvokeWithResultInstruction(insn, &header.Insns[i+1])
-			i++
-			continue
-		}
-		if insn.Kind == MIR_MOVE_RESULT {
-			pg.generateMoveResultInstruction(insn)
-			continue
-		}
-		// Skip the terminal IF itself (structural).
-		if insn.Kind == MIR_IF {
-			continue
-		}
-		pg.generateInstruction(insn, i, header)
-	}
+	// Structural instructions (including the terminal IF) are skipped by
+	// generateInstruction; use the same call folding as straight-line blocks.
+	pg.generateBlockInstructions(header)
 	// Normalize so body is the looping successor.
 	cond := pg.formatCondition(last)
 	if !bodyLoops {
@@ -845,15 +868,58 @@ func (pg *PseudocodeGenerator) formatCondition(insn *MIRInsn) string {
 	return fmt.Sprintf("%s %s 0", src1Name, op)
 }
 
-func (pg *PseudocodeGenerator) formatFieldName(refIdx uint32) string {
+// javaLiteral prints a constant. Word-sized Dalvik constants carry no type,
+// so hint (the kinds the register is read as) selects float, boolean or null.
+func (pg *PseudocodeGenerator) javaLiteral(insn *MIRInsn, hint uint8) string {
+	switch insn.ConstKind {
+	case ConstString:
+		// A valid entry can itself be the empty string.
+		if pg.dex != nil && insn.RefIdx < uint32(len(pg.dex.strings)) {
+			return quoteSmaliString(pg.dex.GetStringByIndex(insn.RefIdx))
+		}
+		return fmt.Sprintf("/* missing string@%d */", insn.RefIdx)
+	case ConstClass:
+		return pg.formatClassName(insn.RefIdx) + ".class"
+	}
+	typed := hint & (javaAsFloat | javaAsDouble | javaAsRef | javaAsBool | javaAsInt)
+	switch {
+	case insn.DataType == TypeFloat:
+		return javaFloatLiteral(math.Float32frombits(uint32(insn.Imm)))
+	case insn.DataType == TypeDouble:
+		return javaDoubleLiteral(math.Float64frombits(uint64(insn.Imm)))
+	case insn.DataType == TypeLong && typed == javaAsDouble:
+		return javaDoubleLiteral(math.Float64frombits(uint64(insn.Imm)))
+	case typed == javaAsFloat:
+		return javaFloatLiteral(math.Float32frombits(uint32(insn.Imm)))
+	case typed == javaAsBool && (insn.Imm == 0 || insn.Imm == 1):
+		if insn.Imm != 0 {
+			return "true"
+		}
+		return "false"
+	case typed == javaAsRef && insn.Imm == 0:
+		return "null"
+	}
+	return pg.formatConstantValue(insn.Imm, insn.DataType)
+}
+
+func (pg *PseudocodeGenerator) formatFieldName(refIdx uint32, kind MIRFieldKind) string {
+	if pg.dex != nil {
+		if field := pg.dex.GetFieldByID(refIdx); field != nil && field.FieldName != "" {
+			if kind == FieldStatic && field.ClassName != "" {
+				return javaType(field.ClassName) + "." + field.FieldName
+			}
+			return field.FieldName
+		}
+	}
 	return fmt.Sprintf("field_%d", refIdx)
 }
 
-func (pg *PseudocodeGenerator) formatMethodName(refIdx uint32) string {
-	return fmt.Sprintf("method_%d", refIdx)
-}
-
 func (pg *PseudocodeGenerator) formatClassName(refIdx uint32) string {
+	if pg.dex != nil {
+		if desc := pg.dex.GetTypeByIndex(refIdx); desc != "" {
+			return javaType(desc)
+		}
+	}
 	return fmt.Sprintf("Class_%d", refIdx)
 }
 

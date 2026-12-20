@@ -76,12 +76,15 @@ type APKSigningInfo struct {
 }
 
 type APKCertificate struct {
-	Subject    string    `json:"subject"`
-	NotBefore  time.Time `json:"not_before"`
-	NotAfter   time.Time `json:"not_after"`
-	SHA1       string    `json:"sha1"`
-	SHA256     string    `json:"sha256"`
-	Schemes    []string  `json:"schemes"`
-	Verified   bool      `json:"verified"`
-	SelfSigned bool      `json:"self_signed,omitempty"`
+	Subject            string    `json:"subject"`
+	NotBefore          time.Time `json:"not_before"`
+	NotAfter           time.Time `json:"not_after"`
+	SHA1               string    `json:"sha1"`
+	SHA256             string    `json:"sha256"`
+	Schemes            []string  `json:"schemes"`
+	Verified           bool      `json:"verified"`
+	SelfSigned         bool      `json:"self_signed,omitempty"`
+	SignatureAlgorithm string    `json:"signature_algorithm,omitempty"`
+	PublicKeyAlgorithm string    `json:"public_key_algorithm,omitempty"`
+	KeySizeBits        int       `json:"key_size_bits,omitempty"`
 }

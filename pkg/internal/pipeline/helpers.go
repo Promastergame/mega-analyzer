@@ -144,11 +144,21 @@ var extToFileType = map[string]types.FileType{
 	".bmp":  types.FileTypeMedia,
 	".svg":  types.FileTypeResource,
 	".ico":  types.FileTypeResource,
+	".icns": types.FileTypeResource, // Apple icon container (macOS .app / Ren'Py mac builds)
 	".mp4":  types.FileTypeMedia,
 	".mp3":  types.FileTypeMedia,
 	".wav":  types.FileTypeMedia,
 	".ogg":  types.FileTypeMedia,
 	".pdf":  types.FileTypeMedia,
+
+	// ── Ren'Py game artifacts ─────────────────────────────────────────────
+	// .rpa is a Ren'Py archive (not a ZIP); .rpy/.rpym are Ren'Py script
+	// sources (text), .rpyc/.rpymc are their compiled forms (archive-like).
+	".rpa":   types.FileTypeArchive,
+	".rpyc":  types.FileTypeArchive,
+	".rpymc": types.FileTypeArchive,
+	".rpy":   types.FileTypeText,
+	".rpym":  types.FileTypeText,
 
 	// ── Нативные библиотеки и DEX ────────────────────────────────────────
 	".so":   types.FileTypeNative,

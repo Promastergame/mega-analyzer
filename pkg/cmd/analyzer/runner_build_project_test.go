@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,7 @@ import (
 )
 
 func TestBuildProjectZIPWithoutExternalTools(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	t.Setenv("PATH", dir)
 	t.Setenv("JAVA_HOME", filepath.Join(dir, "no-java"))
 	t.Setenv("ANDROID_HOME", filepath.Join(dir, "no-android"))

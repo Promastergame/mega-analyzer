@@ -109,6 +109,7 @@ func (f *Finder) FindCrackPointsInSymbols(symbols []SymbolRef, container string,
 
 	// De-dup by category+name so a gate referenced many times yields one point.
 	seen := make(map[string]bool)
+	crashHandlerModule := platform == PlatformNative && isKnownCrashHandlerModule(symbols, container)
 
 	for _, sym := range symbols {
 		name := strings.ToLower(strings.TrimSpace(sym.Name))
@@ -124,6 +125,14 @@ func (f *Finder) FindCrackPointsInSymbols(symbols []SymbolRef, container string,
 		// AppsFlyer LVL exception inside isNoisyInvoke is preserved: that
 		// module IS license verification, not attribution noise).
 		if sym.Raw != "" && isNoisyInvoke(sym.Raw) {
+			continue
+		}
+		// Crashpad/Crashlytics and xCrash/APM Insight use ptrace-related
+		// primitives to let their crash handler attach. In a positively
+		// identified crash-handler module, that import/string alone is not an
+		// anti-debug gate. Keep other evidence (including app-owned ptrace and
+		// distinct root/debug checks in the same module) eligible.
+		if crashHandlerModule && isCrashHandlerPtracePrimitive(hay) {
 			continue
 		}
 
@@ -154,7 +163,10 @@ func (f *Finder) FindCrackPointsInSymbols(symbols []SymbolRef, container string,
 			if gp.namePattern == "ispro" && name != "ispro" && name != "isprouser" && name != "isproversion" && name != "isproactive" {
 				continue
 			}
-			if strings.Contains(hay, gp.namePattern) {
+			if gp.namePattern == "kernelsu" && !matchesKernelSUMarker(sym, hay) {
+				continue
+			}
+			if gatePatternMatches(sym, hay, gp.namePattern) {
 				f.addSymbolCrackPoint(result, seen, sym, container,
 					CrackPointGateMethod, gp.category, gp.weight,
 					"Gate pattern: "+gp.namePattern)
@@ -173,6 +185,151 @@ func (f *Finder) FindCrackPointsInSymbols(symbols []SymbolRef, container string,
 		result.Categories[cp.Category]++
 	}
 	return result
+}
+
+// gatePatternMatches applies plain substring matching for most needles,
+// but the short ambiguous ones found inside ordinary identifiers require
+// a token boundary: "Friday" contains frida, "Exposed" contains xposed,
+// and PTRACE_EVENT_FORK contains ptrace - none of them is an
+// instrumentation/debugger reference. CamelCase tokens in the original
+// (non-lowercased) symbol still count: detectFrida / isXposedDetected
+// are real detection probes.
+func gatePatternMatches(sym SymbolRef, hay, pattern string) bool {
+	switch pattern {
+	case "frida", "xposed":
+		return boundedGateToken(hay, pattern) ||
+			camelTokenEquals(sym.Raw, pattern) || camelTokenEquals(sym.Name, pattern)
+	case "ptrace":
+		return boundedGateToken(hay, pattern)
+	}
+	return strings.Contains(hay, pattern)
+}
+
+func boundedGateToken(hay, needle string) bool {
+	for from := 0; from < len(hay); {
+		rel := strings.Index(hay[from:], needle)
+		if rel < 0 {
+			return false
+		}
+		start := from + rel
+		end := start + len(needle)
+		leftOK := start == 0 || !isIdentifierByte(hay[start-1])
+		rightOK := end == len(hay) || !isIdentifierByte(hay[end])
+		if leftOK && rightOK {
+			return true
+		}
+		from = end
+	}
+	return false
+}
+
+// camelTokenEquals tokenizes an identifier on separators and case
+// transitions (detectFrida -> detect|Frida, VFXExposed -> VFX|Exposed)
+// and reports whether any token equals the needle case-insensitively.
+func camelTokenEquals(raw, needle string) bool {
+	var tok []byte
+	flush := func() bool {
+		if len(tok) == 0 {
+			return false
+		}
+		ok := strings.EqualFold(string(tok), needle)
+		tok = tok[:0]
+		return ok
+	}
+	prevClass := 0 // 0 separator, 1 lower/digit, 2 upper
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		class := 0
+		switch {
+		case c >= 'a' && c <= 'z' || c >= '0' && c <= '9':
+			class = 1
+		case c >= 'A' && c <= 'Z':
+			class = 2
+		}
+		boundary := false
+		switch {
+		case class == 0:
+			boundary = true
+		case class == 2 && prevClass == 1:
+			boundary = true // lower/digit -> Upper: detect|Frida
+		case class == 2 && prevClass == 2 && i+1 < len(raw) && raw[i+1] >= 'a' && raw[i+1] <= 'z':
+			boundary = true // acronym end: VFX|Exposed
+		}
+		if boundary && flush() {
+			return true
+		}
+		if class != 0 {
+			tok = append(tok, c)
+		}
+		prevClass = class
+	}
+	return flush()
+}
+
+// `kernelsu` is also formed accidentally across the common MNN identifier
+// `mWeightKernelSum`. Treat the root-framework marker as a token unless the
+// original symbol explicitly spells the `KernelSU` acronym with a capital S/U.
+func matchesKernelSUMarker(sym SymbolRef, hay string) bool {
+	if strings.Contains(sym.Name, "KernelSU") || strings.Contains(sym.Raw, "KernelSU") {
+		return true
+	}
+	const marker = "kernelsu"
+	for from := 0; from < len(hay); {
+		rel := strings.Index(hay[from:], marker)
+		if rel < 0 {
+			return false
+		}
+		start := from + rel
+		end := start + len(marker)
+		leftOK := start == 0 || !isIdentifierByte(hay[start-1])
+		rightOK := end == len(hay) || !isIdentifierByte(hay[end])
+		if leftOK && rightOK {
+			return true
+		}
+		from = end
+	}
+	return false
+}
+
+func isIdentifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
+}
+
+func isCrashHandlerPtracePrimitive(hay string) bool {
+	return strings.Contains(hay, "ptrace") || strings.Contains(hay, "pr_set_ptracer")
+}
+
+func isKnownCrashHandlerModule(symbols []SymbolRef, container string) bool {
+	if isCrashHandlerModuleName(container) {
+		return true
+	}
+	for _, sym := range symbols {
+		// Class commonly carries the current native library name. String and
+		// dylib records can also identify a bundled crash SDK when the caller
+		// supplied a generic container label.
+		if isCrashHandlerModuleName(sym.Class) ||
+			((sym.Kind == SymbolString || sym.Kind == SymbolDylib) && isCrashHandlerModuleName(sym.Raw+" "+sym.Name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCrashHandlerModuleName(value string) bool {
+	value = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(value), "\\", "/"))
+	// The basename check is intentionally exact: a similarly named app or
+	// arbitrary library path must not inherit the SDK exception.
+	if slash := strings.LastIndexByte(value, '/'); slash >= 0 {
+		value = value[slash+1:]
+	}
+	switch value {
+	case "libcrashlytics-common.so", "libcrashlytics-ndk.so", "libcrashlytics.so",
+		"libcrashlytics-handler.so", "libcrashpad.so", "libcrashpad_handler.so",
+		"libapminsighta.so", "libapminsightb.so", "libxcrash.so", "xcrash":
+		return true
+	default:
+		return false
+	}
 }
 
 func (f *Finder) addSymbolCrackPoint(result *AnalysisResult, seen map[string]bool, sym SymbolRef, container string, typ CrackPointType, category string, confidence float64, signal string) {

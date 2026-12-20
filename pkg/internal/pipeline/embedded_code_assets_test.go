@@ -146,7 +146,7 @@ func TestAssetInventoryLimitIsVisibleWithoutLoaderMarkers(t *testing.T) {
 	if err := os.MkdirAll(assetDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 65; i++ {
+	for i := 0; i <= embeddedAssetMaxFiles; i++ {
 		if err := os.WriteFile(filepath.Join(assetDir, fmt.Sprintf("resource-%02d.txt", i)), []byte("ordinary resource"), 0600); err != nil {
 			t.Fatal(err)
 		}

@@ -334,6 +334,33 @@ func inferCompiler(info *DEXInfo) string {
 	annotSetRefIdx := -1
 	codeItemIdx := -1
 	debugItemIdx := -1
+	// dexlib2 (smali/apktool writer) layout on a 035 header: debug_info
+	// is written BEFORE code_item and no annotation_set_ref_list
+	// section exists. Empirically distinct from both dx (debug right
+	// after code) and d8/r8 (annotation_set_ref_list before code).
+	if info.Version == "035" {
+		debugBeforeCode, hasCode := false, false
+		for _, t := range info.MapOrder {
+			switch t {
+			case TypeDebugInfoItem:
+				if !hasCode {
+					debugBeforeCode = true
+				}
+			case TypeCodeItem:
+				hasCode = true
+			}
+		}
+		hasAnnotRef := false
+		for _, t := range info.MapOrder {
+			if t == TypeAnnotationSetRefList {
+				hasAnnotRef = true
+			}
+		}
+		if debugBeforeCode && hasCode && !hasAnnotRef {
+			info.CompilerEvidence = "dexlib2 map order on 035 header: debug_info_item before code_item, no annotation_set_ref_list"
+			return "dexlib2"
+		}
+	}
 	for i, t := range info.MapOrder {
 		switch t {
 		case TypeAnnotationSetRefList:

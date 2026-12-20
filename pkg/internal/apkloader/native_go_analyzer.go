@@ -87,7 +87,7 @@ func analyzeELFGo(data []byte) *NativeScanReport {
 	if err != nil {
 		rep.Verdict = "parse-error"
 		rep.Findings = append(rep.Findings, mkFinding("elf-parse", "format",
-			"low", "ELF parse failed", err.Error()))
+			"medium", "ELF parse failed", err.Error()))
 		return rep
 	}
 	defer f.Close()
@@ -580,9 +580,13 @@ var nativeImportRules = []struct {
 func scanNativeImports(rep *NativeScanReport, imports []string) {
 	seen := map[string]bool{}
 	importNames := make(map[string]bool, len(imports))
+	// Build the full import set first: corroboration checks (e.g. a lone
+	// IsDebuggerPresent) must see APIs that appear later in the table.
+	for _, imp := range imports {
+		importNames[nativeImportName(imp)] = true
+	}
 	for _, imp := range imports {
 		name := nativeImportName(imp)
-		importNames[name] = true
 		for _, r := range nativeImportRules {
 			if name == r.sym && !seen[r.sym] {
 				seen[r.sym] = true
@@ -596,6 +600,26 @@ func scanNativeImports(rep *NativeScanReport, imports []string) {
 					finding.Category, finding.Assessment, finding.Severity = "inventory", "inventory", "info"
 					finding.Description = r.sym + " is imported; call sites and purpose are not established by import presence"
 					finding.Evidence = finding.Description
+				case "IsDebuggerPresent":
+					// The MSVC CRT imports IsDebuggerPresent itself for
+					// crash handling (__scrt_fastfail), so a lone import
+					// on a routine PE is not an anti-debug gate. Only
+					// corroborating anti-debug APIs raise it back.
+					corroborated := false
+					for imp := range importNames {
+						switch strings.ToLower(imp) {
+						case "checkremotedebuggerpresent", "ntqueryinformationprocess",
+							"ntsetinformationthread", "outputdebugstringa", "outputdebugstringw",
+							"debugactiveprocess", "debugbreak":
+							corroborated = true
+						}
+					}
+					if !corroborated {
+						finding.Category, finding.Assessment, finding.Severity = "inventory", "inventory", "info"
+						finding.Title = "Debugger check import (routine runtime import)"
+						finding.Description = "IsDebuggerPresent is imported, but no corroborating anti-debug APIs are present; runtime libraries (the MSVC CRT on PE) import it routinely for crash handling, so import presence alone does not establish an anti-debug gate"
+						finding.Evidence = finding.Description
+					}
 				}
 				rep.Findings = append(rep.Findings, finding)
 			}
@@ -803,6 +827,7 @@ func nativeCleartextURL(s string) bool {
 	// Documentation/source references compiled into vendor libraries.
 	switch strings.ToLower(host) {
 	case "developer.android.com", "source.android.com", "www.w3.org", "schemas.android.com",
+		"schemas.microsoft.com",
 		"docs.oracle.com", "stackoverflow.com", "github.com", "www.google.com", "example.com", "example.org":
 		return false
 	}
@@ -869,7 +894,14 @@ func nativeStringRuleIndex(lower, needle string) int {
 		idx += start
 		end := idx + len(needle)
 		alphaNumeric := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' }
-		if (idx == 0 || !alphaNumeric(lower[idx-1])) && (end == len(lower) || !alphaNumeric(lower[end])) {
+		// PTRACE_EVENT_* / PTRACE_TRACEME are constant names (e.g. Unity's
+		// crash-handler strings), not ptrace API references: for ptrace an
+		// underscore is identifier continuation, not a boundary.
+		blocker := alphaNumeric
+		if needle == "ptrace" {
+			blocker = func(b byte) bool { return alphaNumeric(b) || b == '_' }
+		}
+		if (idx == 0 || !blocker(lower[idx-1])) && (end == len(lower) || !blocker(lower[end])) {
 			return idx
 		}
 		start = idx + 1
@@ -930,6 +962,7 @@ var packerSignatures = []struct{ id, magic, title, desc string }{
 	{"mpress", "MPRESS1", "MPRESS packer", "MPRESS signature present"},
 	{"aspack", ".aspack", "ASPack packer", "ASPack section signature present"},
 	{"themida", ".themida", "Themida protector", "Themida/WinLicense section present"},
+	{"enigma", "enigmaprotector.com/taggant", "Enigma Protector", "Enigma Protector taggant signer URL (enigmaprotector.com/taggant) present — commercial protector metadata; binary is Enigma-packed"},
 	{"jiagu", "libjiagu", "Android packer (Jiagu)", "Qihoo Jiagu packer reference"},
 	{"bangcle", "libsecexe", "Android packer (Bangcle)", "Bangcle/SecShell packer reference"},
 	{"tencent", "libshella", "Android packer (Tencent Legu)", "Tencent Legu packer reference"},

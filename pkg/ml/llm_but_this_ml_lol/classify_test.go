@@ -1,6 +1,10 @@
 package llmkeys
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -166,6 +170,7 @@ func TestNonSecretShapes(t *testing.T) {
 		"clientTokenValue",
 		"meteor.github.authorization",
 		"owner;name;branch;accessToken",
+		"a/bd/jniutils/TokenUtils",
 	}
 	for _, v := range negatives {
 		if got := Classify(v); got.IsSecret {
@@ -182,6 +187,45 @@ func TestNonSecretShapes(t *testing.T) {
 	}
 	if got := Classify("AC1234567890abcdef1234567890ABCDEF"); !got.IsSecret || got.Family != "twilio" {
 		t.Errorf("hex Twilio SID must stay secret: %+v", got)
+	}
+}
+
+func TestPublicKeysAreNotPrivateKeySecrets(t *testing.T) {
+	const rsaSPKIPrefix = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A"
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(der)
+	if !strings.HasPrefix(encoded, rsaSPKIPrefix) {
+		t.Fatalf("generated RSA-2048 SPKI has unexpected prefix %q", encoded[:min(32, len(encoded))])
+	}
+	if got := Classify(encoded); got.IsSecret {
+		t.Errorf("RSA SubjectPublicKeyInfo classified as a private key: %+v", got)
+	}
+	publicPEM := "-----BEGIN PUBLIC KEY-----\n" + encoded + "\n-----END PUBLIC KEY-----"
+	if got := Classify(publicPEM); got.IsSecret {
+		t.Errorf("PEM public key classified as a private key: %+v", got)
+	}
+	privateDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{
+		base64.StdEncoding.EncodeToString(privateDER),
+		base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PrivateKey(key)),
+	} {
+		if got := Classify(private); !got.IsSecret || got.Family != "private_key" {
+			t.Errorf("real RSA private key lost after public-key exclusion: %+v", got)
+		}
+	}
+	truncated := rsaSPKIPrefix + strings.Repeat("A", 100)
+	if got := Classify(truncated); got.IsSecret {
+		t.Errorf("truncated RSA SubjectPublicKeyInfo header classified as a private key: %+v", got)
 	}
 }
 

@@ -77,6 +77,7 @@ func DefaultScoringConfig() ScoringConfig {
 		},
 		CombinationBoosts: map[CombinationKey]float64{
 			ComboWatermarkCrack:   1.30,
+			ComboCrackSource:      1.35,
 			ComboCrackToolBehav:   1.25,
 			ComboSourceWatermark:  1.20,
 			ComboMalwareAny:       1.50,

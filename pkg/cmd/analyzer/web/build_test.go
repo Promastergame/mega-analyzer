@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,7 @@ func TestBuildAndDecodeUseNativeManagedPaths(t *testing.T) {
 	if !validModes["build"] || !toolSlugs["/build"] || filelessModes["build"] {
 		t.Fatal("APK build is not a file-backed web tool")
 	}
-	target, out := filepath.Join(t.TempDir(), "project.zip"), t.TempDir()
+	target, out := filepath.Join(testutil.TempDir(t), "project.zip"), testutil.TempDir(t)
 	args := buildModeArgs("build", []string{target}, out, "", "", "", []string{"-compression-mode", "best"})
 	want := []string{"-build", "-t", target, "-o", filepath.Join(out, "app.apk"), "-no-tui", "-no-color", "-compression-mode", "best", "-standalone", "-use-aapt2=false"}
 	if !reflect.DeepEqual(args, want) {
@@ -113,6 +114,12 @@ func projectUpload(t *testing.T, filename, flags string) *http.Request {
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return projectUploadBytes(t, filename, flags, archive.Bytes())
+}
+
+func projectUploadBytes(t *testing.T, filename, flags string, payload []byte) *http.Request {
+	t.Helper()
+	archive := bytes.NewBuffer(payload)
 	var body bytes.Buffer
 	m := multipart.NewWriter(&body)
 	for key, value := range map[string]string{"mode": "build", "flags": flags} {
@@ -120,7 +127,7 @@ func projectUpload(t *testing.T, filename, flags string) *http.Request {
 			t.Fatal(err)
 		}
 	}
-	f, err = m.CreateFormFile("file", filename)
+	f, err := m.CreateFormFile("file", filename)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +145,24 @@ func projectUpload(t *testing.T, filename, flags string) *http.Request {
 func TestBuildUploadValidationReleasesBudget(t *testing.T) {
 	s, _ := workspaceServer(t)
 	before := uploadInflightBytes.Load()
-	for _, input := range []struct{ name, flags string }{
-		{"app.apk", "[]"}, {"source.java", "[]"},
-		{"project.zip", `["-o","escape.apk"]`},
-		{"project.zip", `["-standalone=false"]`},
+	// Rejection keys on content, not the file name: plain text named
+	// .zip fails the ZIP magic gate, while ZIP bytes under any name pass
+	// it (covered by TestHasZipMagicIgnoresExtension) and reach flag
+	// validation below.
+	for _, input := range []struct {
+		name, flags string
+		payload     []byte
+	}{
+		{"project.zip", "[]", []byte("not a zip")},
+		{"project.zip", `["-o","escape.apk"]`, nil},
+		{"project.zip", `["-standalone=false"]`, nil},
 	} {
 		rr := httptest.NewRecorder()
-		s.handleScan(rr, projectUpload(t, input.name, input.flags))
+		req := projectUpload(t, input.name, input.flags)
+		if input.payload != nil {
+			req = projectUploadBytes(t, input.name, input.flags, input.payload)
+		}
+		s.handleScan(rr, req)
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("%+v accepted: %d %s", input, rr.Code, rr.Body.String())
 		}

@@ -205,6 +205,13 @@ pub struct PeFile {
     pub exports: Vec<PeExport>,
     /// Validated SecurityCookie VA from the load config, when available.
     pub security_cookie: Option<u64>,
+    /// Load-config GuardFlags, when the directory covers the field.
+    pub guard_flags: Option<u32>,
+    /// Load-config CFG instrumentation validated (GuardFlags instrumented
+    /// bit set, valid check/dispatch storage, function table sane when
+    /// present) — mirrors Go peinspect `CFValid`. Arming additionally
+    /// requires IMAGE_DLLCHARACTERISTICS_GUARD_CF; see hardening scan.
+    pub cfg_valid: bool,
     /// Unique DLL names in import order.
     pub libraries: Vec<String>,
 }
@@ -394,17 +401,47 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeFile, String> {
         Some(value.to_string())
     };
     let mut security_cookie = None;
+    let mut guard_flags: Option<u32> = None;
+    let mut cfg_valid = false;
     let config = dirs.entries[10];
-    if config.virtual_address != 0 || config.size != 0 {
-        let off = rva_range(config.virtual_address, config.size as usize)
-            .ok_or("invalid load config directory")?;
-        if config.size < 4 {
-            return Err("truncated load config".into());
-        }
-        let size = r32(bytes, off).ok_or("truncated load config")?;
-        if size < 4 || size > config.size {
-            return Err("invalid load config structure size".into());
-        }
+    // A malformed load-config directory (packed stubs point it at garbage)
+    // must not fail the whole parse: the security cookie is auxiliary
+    // metadata and GS/CFG posture degrades to unknown instead.
+    let load_config = if config.virtual_address != 0 || config.size != 0 {
+        rva_range(config.virtual_address, config.size as usize).and_then(|off| {
+            if config.size < 4 {
+                return None;
+            }
+            let size = r32(bytes, off)?;
+            if size < 4 || size > config.size {
+                return None;
+            }
+            Some((off, size))
+        })
+    } else {
+        None
+    };
+    if let Some((off, size)) = load_config {
+        // VA is valid when it lands inside a section's mapped range with
+        // room for `n` bytes — the same test the cookie filter used.
+        let valid_ptr = |va: u64, n: usize| -> bool {
+            va != 0
+                && va.checked_sub(image_base).is_some_and(|rva| {
+                    rva < 1u64 << 32
+                        && sections.iter().any(|sec| {
+                            rva.checked_sub(u64::from(sec.virtual_address))
+                                .is_some_and(|delta| {
+                                    delta
+                                        .checked_add(n as u64)
+                                        .is_some_and(|end| {
+                                            end <= u64::from(
+                                                sec.virtual_size.max(sec.size_of_raw_data),
+                                            )
+                                        })
+                                })
+                        })
+                })
+        };
         let (cookie_at, ptr_size) = if is_64 { (88, 8) } else { (60, 4) };
         if size as usize >= cookie_at + ptr_size {
             let cookie = if is_64 {
@@ -412,23 +449,83 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeFile, String> {
             } else {
                 r32(bytes, off + cookie_at).map(u64::from)
             };
-            security_cookie = cookie.filter(|&va| {
-                va != 0
-                    && va.checked_sub(image_base).is_some_and(|rva| {
-                        rva < 1u64 << 32
-                            && sections.iter().any(|sec| {
-                                rva.checked_sub(u64::from(sec.virtual_address)).is_some_and(
-                                    |delta| {
-                                        delta.checked_add(ptr_size as u64).is_some_and(|end| {
-                                            end <= u64::from(
-                                                sec.virtual_size.max(sec.size_of_raw_data),
-                                            )
-                                        })
-                                    },
-                                )
-                            })
-                    })
-            });
+            security_cookie = cookie.filter(|&va| valid_ptr(va, ptr_size));
+        }
+        // CFG instrumentation from the load config (mirrors Go peinspect):
+        // GuardFlags instrumented bit, valid check/dispatch storage, and
+        // a sane sorted function table when the present bit is set.
+        let (check_at, dispatch_at, table_at, count_at, flags_at) = if is_64 {
+            (112usize, 120usize, 128usize, 136usize, 144usize)
+        } else {
+            (72usize, 76usize, 80usize, 84usize, 88usize)
+        };
+        let read_ptr = |at: usize| -> Option<u64> {
+            if (size as usize) < at + ptr_size {
+                return None;
+            }
+            if is_64 {
+                r64(bytes, off + at)
+            } else {
+                r32(bytes, off + at).map(u64::from)
+            }
+        };
+        if (size as usize) >= flags_at + 4 {
+            if let Some(guard) = r32(bytes, off + flags_at) {
+                guard_flags = Some(guard);
+                let instrumented = guard & 0x100 != 0;
+                let pointers_valid = read_ptr(check_at).is_some_and(|va| valid_ptr(va, ptr_size))
+                    || read_ptr(dispatch_at).is_some_and(|va| valid_ptr(va, ptr_size));
+                let table_ok = if guard & 0x400 == 0 {
+                    true
+                } else {
+                    let stride: u64 = 4 + u64::from(guard >> 28);
+                    let table = read_ptr(table_at).filter(|&va| valid_ptr(va, ptr_size));
+                    let count = read_ptr(count_at);
+                    match (table, count) {
+                        (Some(table_va), Some(count))
+                            if count > 0 && count <= 1_000_000 =>
+                        {
+                            let range = table_va
+                                .checked_sub(image_base)
+                                .and_then(|rva| u32::try_from(rva).ok())
+                                .and_then(|rva| {
+                                    usize::try_from(count * stride).ok().and_then(|n| {
+                                        rva_range(rva, n)
+                                    })
+                                });
+                            match range {
+                                Some(table_off) => {
+                                    let mut previous: u32 = 0;
+                                    let mut ok = true;
+                                    for i in 0..count {
+                                        let entry_off = table_off
+                                            + usize::try_from(i * stride).unwrap_or(usize::MAX);
+                                        match r32(bytes, entry_off) {
+                                            Some(rva)
+                                                if rva >= previous
+                                                    && valid_ptr(
+                                                        image_base + u64::from(rva),
+                                                        1,
+                                                    ) =>
+                                            {
+                                                previous = rva;
+                                            }
+                                            _ => {
+                                                ok = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    ok
+                                }
+                                None => false,
+                            }
+                        }
+                        _ => false,
+                    }
+                };
+                cfg_valid = instrumented && pointers_valid && table_ok;
+            }
         }
     }
 
@@ -507,9 +604,14 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeFile, String> {
 
     // Walk all EAT slots, attaching names separately so NONAME exports and
     // multiple aliases of the same ordinal are both retained.
-    let mut exports = Vec::new();
-    let export_dir = dirs.export_table();
-    if export_dir.virtual_address != 0 || export_dir.size != 0 {
+    // Export directory is auxiliary metadata: packed/anti-analysis PEs
+    // routinely carry a corrupt export table (invalid name RVAs etc.),
+    // which must degrade to "no exports" instead of failing the whole
+    // parse - the scanner's other passes still run on the raw bytes.
+    let exports: Vec<PeExport> = (|| -> Result<Vec<PeExport>, String> {
+        let mut exports = Vec::new();
+        let export_dir = dirs.export_table();
+        if export_dir.virtual_address != 0 || export_dir.size != 0 {
         if export_dir.size < 40 {
             return Err("truncated export directory".into());
         }
@@ -588,7 +690,10 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeFile, String> {
                 }
             }
         }
-    }
+        }
+        Ok(exports)
+    })()
+    .unwrap_or_default();
 
     Ok(PeFile {
         header: PeHeader {
@@ -613,5 +718,7 @@ pub fn parse_pe(bytes: &[u8]) -> Result<PeFile, String> {
         exports,
         libraries,
         security_cookie,
+        guard_flags,
+        cfg_valid,
     })
 }

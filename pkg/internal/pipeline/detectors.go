@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -673,6 +675,35 @@ func NewAnalyticsDetector() *AnalyticsDetector {
 
 func (d *AnalyticsDetector) Name() string { return "analytics" }
 
+// isTarArchiveEntrySource reports whether the file is a tar-archive entry
+// implementation (jtar's TarEntry, Commons Compress's TarArchiveEntry, ...).
+// Those classes define setUserId(int)/setGroupId(int) to write the POSIX
+// owner UID/GID into the 512-byte tar header — the method name is a
+// coincidence with analytics SDKs' setUserId(String), not user tracking.
+func isTarArchiveEntrySource(path string, contentLower []byte) bool {
+	p := strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
+	if strings.Contains(p, "org/kamranzafar/jtar/") ||
+		strings.Contains(p, "org/apache/commons/compress/archivers/tar/") {
+		return true
+	}
+	base := p
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		base = p[i+1:]
+	}
+	switch base {
+	case "tarentry.smali", "tararchiveentry.smali", "tarentry.java", "tararchiveentry.java":
+		return true
+	}
+	if len(contentLower) == 0 {
+		return false
+	}
+	isTarEntryClass := bytes.Contains(contentLower, []byte("tarentry;")) ||
+		bytes.Contains(contentLower, []byte("tararchiveentry"))
+	return isTarEntryClass &&
+		bytes.Contains(contentLower, []byte("userid")) &&
+		bytes.Contains(contentLower, []byte("groupid"))
+}
+
 func (d *AnalyticsDetector) Detect(ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	if ctx.FileType == types.FileTypeXML || ctx.FileType == types.FileTypeNative {
 		return
@@ -682,7 +713,21 @@ func (d *AnalyticsDetector) Detect(ctx *FileDetectContext, analysis *types.FileA
 	}
 
 	d.acProviders.findMatches(ctx.ContentLower, ctx, analysis)
+	beforeMethods := len(analysis.Matches)
 	d.acMethods.findMatches(ctx.ContentLower, ctx, analysis)
+	if isTarArchiveEntrySource(ctx.Path, ctx.ContentLower) {
+		// Drop only the ->setuserid( method matches this file just added:
+		// on a tar entry class that setter is the POSIX header UID, while
+		// any other analytics signal in the file stays reportable.
+		kept := analysis.Matches[:beforeMethods]
+		for _, m := range analysis.Matches[beforeMethods:] {
+			if strings.Contains(strings.ToLower(m.Pattern), "setuserid") {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		analysis.Matches = kept
+	}
 
 	// Keywords — one match is enough
 	if d.acKeywords.containsAny(ctx.ContentLower) {
@@ -1251,7 +1296,18 @@ func (d *PiracyDetectorAdapter) Name() string { return "piracy" }
 func (d *PiracyDetectorAdapter) Detect(ctx *FileDetectContext, analysis *types.FileAnalysis) {
 	// A runtime-looking path alone must never suppress findings.
 	result, err := d.detector.Analyze(ctx.Ctx, ctx.Path, ctx.Content, ctx.FileType)
-	if err != nil || result == nil || len(result.Findings) == 0 {
+	if err != nil || result == nil {
+		return
+	}
+	findings := result.Findings
+	if indicator, ok := signatureKillerPiracyIndicator(ctx); ok {
+		// Detector results may be cached; append to a private slice.
+		findings = append(append([]piracy.Finding(nil), findings...), indicator)
+	}
+	if indicator, ok := signatureKillerToolIndicator(ctx); ok {
+		findings = append(append([]piracy.Finding(nil), findings...), indicator)
+	}
+	if len(findings) == 0 {
 		return
 	}
 
@@ -1260,11 +1316,17 @@ func (d *PiracyDetectorAdapter) Detect(ctx *FileDetectContext, analysis *types.F
 	// common R8-obfuscation prefix and `no_ads` is an ordinary config flag. They
 	// are only escalated when a second, independent piracy signal is present in
 	// the same file. See plan §1.4 / §1.5.
-	hasStrongLuckyPatcher := fileHasStrongLuckyPatcher(result.Findings)
-	hasOtherPiracySignal := fileHasIndependentPiracySignal(result.Findings)
+	hasStrongLuckyPatcher := fileHasStrongLuckyPatcher(findings)
+	hasOtherPiracySignal := fileHasIndependentPiracySignal(findings)
 
-	for _, f := range result.Findings {
+	for _, f := range findings {
 		if shouldSkipPiracyFinding(ctx.Path, f) {
+			continue
+		}
+		// A Magisk mention inside root-detection code (Superuser.apk /
+		// xbin su probes in the same file) is the root check itself,
+		// not piracy distribution evidence.
+		if strings.EqualFold(strings.TrimSpace(f.SiteName), "magisk") && fileHasRootCheckContext(ctx.ContentLower) {
 			continue
 		}
 
@@ -1292,6 +1354,91 @@ func (d *PiracyDetectorAdapter) Detect(ctx *FileDetectContext, analysis *types.F
 	}
 }
 
+// Signature replacement hooks indicate repack/tampering. Their conjunction is
+// narrower than a single HiddenApiBypass or Proxy API reference and carries no
+// malware claim by itself.
+func signatureKillerPiracyIndicator(ctx *FileDetectContext) (piracy.Finding, bool) {
+	if ctx.FileType != types.FileTypeSmali {
+		return piracy.Finding{}, false
+	}
+	lower := ctx.ContentLower
+	for _, marker := range [][]byte{[]byte("killpm("), []byte("killopen("), []byte("packageinfo")} {
+		if !bytes.Contains(lower, marker) {
+			return piracy.Finding{}, false
+		}
+	}
+	proxyReplacement := bytes.Contains(lower, []byte("ljava/lang/reflect/proxy;->newproxyinstance(")) &&
+		bytes.Contains(lower, []byte("createfromparcel("))
+	// ApkSignatureKillerEx replaces PackageInfo.CREATOR directly. Its
+	// createFromParcel implementation lives in an inner class, so requiring a
+	// Proxy call in this class misses the actual signature replacement.
+	creatorReplacement := bytes.Contains(lower, []byte("landroid/content/pm/packageinfo;->creator:landroid/os/parcelable$creator;")) &&
+		bytes.Contains(lower, []byte("landroid/content/pm/signature;-><init>(")) &&
+		bytes.Contains(lower, []byte("ljava/lang/reflect/field;->set(")) &&
+		(bytes.Contains(lower, []byte("spackageinfocache")) || bytes.Contains(lower, []byte("mcreators")) || bytes.Contains(lower, []byte("spairedcreators")))
+	if !proxyReplacement && !creatorReplacement {
+		return piracy.Finding{}, false
+	}
+	return piracy.Finding{
+		Type: "crack", Source: "signature_killer_hooks", Pattern: "killPM / killOpen signature replacement hooks",
+		Location: ctx.Path, Line: lineAt(ctx.LineOffsets, bytes.Index(lower, []byte("killpm("))),
+		Confidence: 0.95, Weight: 1, Strength: piracy.StrengthStrong,
+		Description: "PackageManager/native-open signature killer hooks; repack/tampering evidence",
+		RiskTags:    []string{"repack", "signature_tampering"},
+	}, true
+}
+
+var signatureKillerURLRe = regexp.MustCompile(`(?i)https?://[^\s"'<>)\]]+`)
+
+// signatureKillerToolIndicator catches mods that left a credit/reference
+// to a known open-source signature-killer tool (ApkSignatureKillerEx by
+// L-JINBIN and clones). The full URL is preserved as the pattern when
+// present — collapsing it to a bare github.com host loses the signal.
+func signatureKillerToolIndicator(ctx *FileDetectContext) (piracy.Finding, bool) {
+	if ctx.FileType != types.FileTypeSmali {
+		return piracy.Finding{}, false
+	}
+	markers := []struct{ needle, tool string }{
+		{"apksignaturekillerex", "ApkSignatureKillerEx"},
+		{"github.com/l-jinbin", "ApkSignatureKillerEx (L-JINBIN)"},
+		{"l-jinbin", "L-JINBIN signature killer"},
+		{"killsign", "KillSign"},
+		{"mt_hook", "MT_Hook"},
+	}
+	lower := ctx.ContentLower
+	tool, at := "", -1
+	for _, m := range markers {
+		if idx := bytes.Index(lower, []byte(m.needle)); idx >= 0 && (at < 0 || idx < at) {
+			tool, at = m.tool, idx
+		}
+	}
+	if at < 0 {
+		return piracy.Finding{}, false
+	}
+	pattern := tool
+	for _, loc := range signatureKillerURLRe.FindAllIndex(ctx.Content, 32) {
+		url := strings.TrimRight(string(ctx.Content[loc[0]:loc[1]]), ".,;")
+		low := strings.ToLower(url)
+		if strings.Contains(low, "apksignaturekillerex") || strings.Contains(low, "l-jinbin") {
+			pattern = url
+			at = loc[0]
+			break
+		}
+	}
+	desc := "Known open-source signature-killer tool reference: " + tool
+	if pattern != tool {
+		desc += " (" + pattern + ")"
+	}
+	desc += "; repack/tampering evidence"
+	return piracy.Finding{
+		Type: "crack", Source: "signature_killer_tool", Pattern: pattern,
+		Location: ctx.Path, Line: lineAt(ctx.LineOffsets, at),
+		Confidence: 0.9, Weight: 1, Strength: piracy.StrengthStrong,
+		Description: desc,
+		RiskTags:    []string{"repack", "signature_tampering"},
+	}, true
+}
+
 const (
 	piracyMetaType       = "piracy_type"
 	piracyMetaSource     = "piracy_source"
@@ -1299,6 +1446,7 @@ const (
 	piracyMetaSiteDomain = "piracy_site_domain"
 	piracyMetaRiskTags   = "piracy_risk_tags"
 	piracyMetaStrength   = "piracy_strength"
+	piracyMetaWeight     = "piracy_weight"
 )
 
 // piracyFindingCategory keeps the detector's semantic finding type visible to
@@ -1334,6 +1482,7 @@ func newPiracyMatch(category types.Category, file string, f piracy.Finding, crit
 		piracyMetaSiteDomain: f.SiteDomain,
 		piracyMetaRiskTags:   strings.Join(f.RiskTags, ","),
 		piracyMetaStrength:   string(f.Strength),
+		piracyMetaWeight:     strconv.FormatFloat(f.Weight, 'g', -1, 64),
 	}
 	return types.Match{
 		SourceLocation: types.SourceLocation{File: file, Line: f.Line},
@@ -1491,7 +1640,32 @@ func isLikelyTextContent(content []byte) bool {
 	return float64(printable)/float64(len(sample)) >= 0.65
 }
 
+// fileHasRootCheckContext reports whether the file probes for root
+// artifacts (Superuser.apk, su binaries) — the classic root-check
+// utility shape in which a "magisk" string is detection logic, not
+// distribution evidence.
+func fileHasRootCheckContext(contentLower []byte) bool {
+	for _, marker := range [][]byte{
+		[]byte("superuser.apk"), []byte("/system/xbin/su"), []byte("xbin/su"),
+		[]byte("/system/sbin/su"), []byte("/system/bin/su"),
+	} {
+		if bytes.Contains(contentLower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldSkipPiracyFinding(path string, f piracy.Finding) bool {
+	// A translated UI word is not a root-tool or repack witness. Concrete
+	// package names, domains and explicit mod banners in the same resource
+	// remain visible instead of suppressing the entire resource file.
+	if isLocalizationAsset(path) {
+		switch strings.ToLower(strings.TrimSpace(f.Pattern)) {
+		case "magisk", "бесконечные":
+			return true
+		}
+	}
 	switch strings.ToLower(f.Type) {
 	case "path", "path_mod", "watermark", "warning":
 		return true

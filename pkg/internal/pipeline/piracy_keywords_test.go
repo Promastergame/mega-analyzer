@@ -98,3 +98,111 @@ const-string/jumbo v1, "com.tencent.mm"`
 		}
 	}
 }
+
+func TestPiracyLocalizedWordsAreExcludedAndMrLeeMarkersRemain(t *testing.T) {
+	detector := NewPiracyDetectorAdapter(loadPiracyDetector())
+	for _, tc := range []struct{ path, text string }{
+		{"res/values-da/strings.xml", `<resources><string name="eraser">Magisk viskelæder</string></resources>`},
+		{"res/values-sv/strings.xml", `<resources><string name="eraser">Magisk suddgummi</string></resources>`},
+		{"res/values-ru/strings.xml", `<resources><string name="effects">Бесконечные эффекты</string></resources>`},
+	} {
+		analysis := makeAnalysis(tc.path)
+		ctx := makeKwCtx(tc.path, tc.text, types.FileTypeText)
+		ctx.Ctx = t.Context()
+		detector.Detect(ctx, analysis)
+		if len(analysis.Matches) != 0 {
+			t.Fatalf("translated UI word became piracy evidence: %s: %+v", tc.path, analysis.Matches)
+		}
+	}
+	for _, tc := range []struct{ path, text string }{
+		{"smali/com/mrlee/lifeok.smali", `.class public Lcom/mrlee/lifeok;
+.super Landroid/app/Application;
+.method public static killPM()V
+return-void
+.end method`},
+		{"smali/com/android/google/lifeok/activity.smali", `const-string v0, "LEEAPK.COM"
+const-string v1, "MOD APKS FOR FREE"
+const-string v2, "https://t.me/leeapk_official"`},
+		{"res/values-sv/strings.xml", `<resources><string name="mod">MOD APKS FOR FREE https://leeapk.com</string></resources>`},
+	} {
+		analysis := makeAnalysis(tc.path)
+		ctx := makeKwCtx(tc.path, tc.text, types.FileTypeText)
+		ctx.Ctx = t.Context()
+		detector.Detect(ctx, analysis)
+		if len(analysis.Matches) == 0 {
+			t.Fatalf("explicit MrLee repack evidence was missed: %s", tc.path)
+		}
+		for _, match := range analysis.Matches {
+			if types.GetCategoryInfo(match.Category).Group != types.GroupPiracy {
+				t.Fatalf("repack evidence escaped the piracy/tampering category: %+v", match)
+			}
+		}
+	}
+}
+
+func TestSignatureKillerHooksBecomePiracyEvidenceWithAllWitnesses(t *testing.T) {
+	const path = "smali/com/mrlee/lifeok.smali"
+	const code = `.class public Lcom/mrlee/lifeok;
+.method public static killPM()V
+invoke-static {v0}, Ljava/lang/reflect/Proxy;->newProxyInstance([Ljava/lang/Class;)Ljava/lang/Object;
+invoke-virtual {v0}, Landroid/content/pm/PackageInfo$1;->createFromParcel(Landroid/os/Parcel;)Landroid/content/pm/PackageInfo;
+return-void
+.end method
+.method public static killOpen()V
+return-void
+.end method`
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{code, true},
+		{strings.Replace(code, "killOpen(", "openFile(", 1), false},
+		{strings.Replace(code, "newProxyInstance(", "newInstance(", 1), false},
+	} {
+		analysis := makeAnalysis(path)
+		ctx := makeKwCtx(path, tc.text, types.FileTypeSmali)
+		ctx.Ctx = t.Context()
+		NewPiracyDetectorAdapter(loadPiracyDetector()).Detect(ctx, analysis)
+		found := false
+		for _, match := range analysis.Matches {
+			if match.Metadata[piracyMetaSource] == "signature_killer_hooks" {
+				found = true
+				if types.GetCategoryInfo(match.Category).Group != types.GroupPiracy {
+					t.Fatalf("signature killer was treated as malware: %+v", match)
+				}
+			}
+		}
+		if found != tc.want {
+			t.Fatalf("signature killer evidence=%v, want %v: %+v", found, tc.want, analysis.Matches)
+		}
+	}
+}
+
+func TestSignatureKillerCreatorReplacementBecomesPiracyEvidence(t *testing.T) {
+	const path = "smali/com/mrlee/lifeok.smali"
+	const code = `.class public Lcom/mrlee/lifeok;
+.method private static killPM(Ljava/lang/String;Ljava/lang/String;)V
+invoke-direct {v1, v4}, Landroid/content/pm/Signature;-><init>([B)V
+sget-object v4, Landroid/content/pm/PackageInfo;->CREATOR:Landroid/os/Parcelable$Creator;
+invoke-virtual {v3, v4, v2}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
+const-string v1, "sPackageInfoCache"
+return-void
+.end method
+.method private static killOpen(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+return-void
+.end method`
+	for _, removed := range []string{"", "killPM", "killOpen", "PackageInfo;->CREATOR", "Signature;-><init>", "Field;->set", "sPackageInfoCache"} {
+		text := code
+		if removed != "" {
+			text = strings.ReplaceAll(text, removed, "unrelated")
+		}
+		ctx := makeKwCtx(path, text, types.FileTypeSmali)
+		indicator, found := signatureKillerPiracyIndicator(ctx)
+		if found != (removed == "") {
+			t.Fatalf("removed %q: creator replacement found=%v, indicator=%+v", removed, found, indicator)
+		}
+		if found && (indicator.Source != "signature_killer_hooks" || indicator.Type != "crack") {
+			t.Fatalf("creator replacement must remain explicit tampering evidence: %+v", indicator)
+		}
+	}
+}

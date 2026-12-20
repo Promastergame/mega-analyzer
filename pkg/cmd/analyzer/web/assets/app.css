@@ -82,8 +82,12 @@ button svg,.workspace-icon,.summary-icon svg,.disclosure-chevron,.sc-hdr svg,.dz
 .skip-link{position:fixed;top:12px;left:12px;z-index:10001;transform:translateY(-180%);padding:12px 20px;border-radius:8px;background:var(--panel);color:var(--accent);border:1px solid var(--accent);text-decoration:none}
 .skip-link:focus{transform:none}
 .layout{display:flex;min-height:100vh}
-.side{position:sticky;top:0;width:252px;flex:0 0 252px;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--sidebar);border-right:1px solid var(--line);z-index:40}
-.main{flex:1;min-width:0}
+/* Fixed (not sticky): a sticky sidebar is rasterized at fractional paint
+   offsets while the page scrolls, so its SVG icons visibly jump ~1px
+   against the hinted text. A fixed sidebar never moves with the scroll,
+   so every icon — logo included — stays on whole pixels. */
+.side{position:fixed;left:0;top:0;width:252px;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--sidebar);border-right:1px solid var(--line);z-index:40}
+.main{flex:1;min-width:0;margin-left:252px}
 .wrap{display:flex;flex-direction:column;gap:16px;width:100%;max-width:1088px;margin:0 auto;padding:36px 40px 32px}
 .wrap>*{min-width:0}
 .workspace-bar{height:65px;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line);padding:0 32px;background:var(--bg)}
@@ -124,7 +128,9 @@ button svg,.workspace-icon,.summary-icon svg,.disclosure-chevron,.sc-hdr svg,.dz
 .tool{position:relative;display:flex;align-items:center;gap:11px;width:100%;min-height:44px;padding:10px 12px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--mut);text-align:left;transition:color .15s,background .15s}
 /* SVG auto shape snapping can move rect outlines against paths at fractional
    scroll offsets (notably the CPU and dynamic-analysis icons). Keep all
-   primitives on the same geometric rendering path, with a stable flex box. */
+   primitives on the same geometric rendering path, with a stable flex box.
+   Nav icons therefore avoid <rect> entirely — rounded boxes are drawn as
+   <path> in TOOL_ICO so outlines and strokes rasterize identically. */
 .tool>svg{display:block;width:18px;height:18px;flex:0 0 18px;overflow:visible;shape-rendering:geometricPrecision}
 .tool>svg *{shape-rendering:geometricPrecision}
 .tool-n{font-size:14px;font-weight:500;line-height:1.4}
@@ -215,7 +221,19 @@ details.advanced-settings:not([open])> :not(summary){display:none}
 .summary-sub{display:block;font-size:14px;font-weight:400;color:var(--mut);margin-top:2px}
 .summary-value{margin-left:auto;padding-left:8px;text-align:right;font-size:14px;color:var(--dim);max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
 .disclosure-chevron{width:16px;height:16px;flex-shrink:0;color:var(--dim);transition:transform .18s var(--ease)}
-.advanced-settings[open]>.settings-summary{border-bottom:1px solid var(--line);border-radius:10px 10px 0 0}
+.advanced-settings[open]>.settings-summary{box-shadow:inset 0 -1px var(--line);border-radius:10px 10px 0 0}
+.module-group>.sc-hdr{cursor:pointer;list-style:none;min-height:60px;border:0}
+.module-group>.sc-hdr::-webkit-details-marker{display:none}
+.module-group>.sc-hdr:hover{background:var(--hover)}
+.module-group>.sc-hdr:focus-visible{outline-offset:-3px}
+.module-group .sc-hdr-t{min-width:0;overflow-wrap:anywhere}
+.module-group .module-count{margin-left:auto;white-space:nowrap;font:13px var(--mono);color:var(--mut)}
+.module-group.has-selection .module-count,.module-group.has-selection .sc-hdr>svg:first-child{color:var(--accent)}
+.module-group .sc-body{border-top:1px solid var(--line)}
+.module-group .tr:has(input:enabled:checked){background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.module-group select{max-width:100%}
+.module-note{margin:8px 18px;color:var(--mut);font-size:14px;line-height:1.5}
+.module-group[open]>.sc-hdr .disclosure-chevron,
 .advanced-settings[open]>.settings-summary .disclosure-chevron{transform:rotate(90deg)}
 .sg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;padding:20px}
 .sc{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
@@ -254,6 +272,21 @@ details.advanced-settings:not([open])> :not(summary){display:none}
 .pg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:0 4px 4px}
 .pi2{min-width:0;padding:16px;border-right:1px solid var(--line)}
 .pi2:last-child{border-right:0}
+.report-files{min-width:0;margin:0 20px 16px;padding:0;border:0}
+.report-files legend{padding:0;color:var(--lbl);font-size:14px;font-weight:500}
+.report-file-options{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.report-file-options label{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--line2);border-radius:6px;cursor:pointer;color:var(--lbl)}
+.report-file-options input{margin:0;accent-color:var(--action)}
+.report-file-options label:has(:checked){background:var(--panel2)}
+.memory-limit{width:100%;min-height:36px;padding:4px 8px;border:1px solid var(--input-line);border-radius:6px;background:var(--panel2);color:var(--txt);font:inherit}
+@media(min-width:865px) and (max-width:1099px){
+  .report-performance{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .report-performance .pi2:nth-child(even){border-right:0}
+}
+@media(min-width:1100px){
+  .report-performance:has(#fpWrap:not([hidden])){grid-template-columns:repeat(4,minmax(0,1fr))}
+  .report-performance .pi2:has(+[hidden]){border-right:0}
+}
 .rr{display:flex;align-items:center;gap:16px;min-width:0}
 .rng{--range-progress:0%;min-width:0;width:100%;flex:1;height:44px;margin:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
 .rng::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--accent) var(--range-progress),var(--track) var(--range-progress))}
@@ -848,6 +881,7 @@ body.menu-open{overflow:hidden}
 @media(max-width:880px){
   .side{position:fixed;left:0;top:0;z-index:100;width:280px;max-width:calc(100vw - 40px);transform:translateX(-100%);transition:transform .2s var(--ease)}
   .side.open{transform:translateX(0);box-shadow:var(--shadow)}
+  .main{margin-left:0}
   .drawer-close,.menu-btn{display:grid}.drawer-close{margin-left:auto}
   .brand{gap:8px;padding:16px 12px}.brand-t b{font-size:14px}.brand-t span{font-size:14px}
   .workspace-icon{display:none}.workspace-bar{height:64px;padding:0 20px;gap:8px}
@@ -910,7 +944,7 @@ body.menu-open{overflow:hidden}
   .tsw input:checked+.ttrack{background:Highlight;border-color:Highlight}.tsw input:checked+.ttrack::before{background:HighlightText}
 }
 @media print{
-  .side,.workspace-bar,.run-bar,.overlay{display:none!important}.wrap{max-width:none;padding:0}.main{width:100%}
+  .side,.workspace-bar,.run-bar,.overlay{display:none!important}.wrap{max-width:none;padding:0}.main{width:100%;margin-left:0}
   .res{display:block}.log{height:auto;overflow:visible}.ftbl{min-width:0}.ftbl,.dtbl{break-inside:auto}
 }
 
@@ -1171,7 +1205,7 @@ body.sandbox-mode #sbxAlertText{white-space:nowrap;overflow:hidden;text-overflow
 @media(min-width:881px){
   body.sandbox-mode{height:100dvh;overflow:hidden}
   body.sandbox-mode .layout{height:100dvh;min-height:0}
-  body.sandbox-mode .main{height:100dvh;overflow:hidden}
+  body.sandbox-mode .main{height:100dvh;overflow:hidden;margin-left:68px}
   body.sandbox-mode .side{width:68px;flex-basis:68px;align-items:stretch}
   body.sandbox-mode .side .brand{justify-content:center;padding:12px 8px;min-height:64px}
   body.sandbox-mode .side .brand-t,body.sandbox-mode .side .new-btn-label,body.sandbox-mode .side .tool-n,body.sandbox-mode .side .nav-lbl{display:none}

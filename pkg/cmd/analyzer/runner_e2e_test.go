@@ -1,13 +1,14 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestAppRun_E2E_Success(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	// Create mock files to trigger different analyzers
 
@@ -61,7 +62,7 @@ func TestAppRun_E2E_Success(t *testing.T) {
 	}
 
 	// Create output dir
-	outDir := t.TempDir()
+	outDir := testutil.TempDir(t)
 
 	app := NewApp()
 	// Run basic analysis
@@ -81,7 +82,7 @@ func TestAppRun_E2E_Success(t *testing.T) {
 }
 
 func TestAppRun_E2E_Deep(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	smaliDir := filepath.Join(tempDir, "smali")
 	_ = os.MkdirAll(smaliDir, 0755)

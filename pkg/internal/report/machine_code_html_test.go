@@ -23,7 +23,7 @@ func TestBuildMachineCodeSection_RevealCheckbox(t *testing.T) {
 			},
 		},
 	}
-	r := &HTMLReporter{mdOpts:russianOptions()}
+	r := &HTMLReporter{mdOpts: russianOptions()}
 	var sb strings.Builder
 	r.buildMachineCodeSection(&sb, view)
 	out := sb.String()

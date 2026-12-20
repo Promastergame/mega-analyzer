@@ -21,12 +21,15 @@ type dataFlowCacheAdapter struct {
 	cache *contentcache.PipelineCache
 }
 
+// Cached summaries include label bits and modeled API propagation.
+const dataFlowSummaryVersion = "clipboard-flow-v1:"
+
 func (a dataFlowCacheAdapter) Get(signature string, body []string) ([]byte, bool) {
-	return a.cache.GetMethodTaintData(signature, body)
+	return a.cache.GetMethodTaintData(dataFlowSummaryVersion+signature, body)
 }
 
 func (a dataFlowCacheAdapter) Put(signature string, body []string, data []byte) {
-	a.cache.PutMethodTaintData(signature, body, data)
+	a.cache.PutMethodTaintData(dataFlowSummaryVersion+signature, body, data)
 }
 
 func (p *Pipeline) runDataFlow(ctx context.Context) {

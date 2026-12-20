@@ -37,7 +37,18 @@ func literalNetworkReferences(file *types.FileAnalysis) []literalNetworkReferenc
 		return nil
 	}
 	var refs []literalNetworkReference
+	metadataAddresses := map[int]string{}
+	if file.SmaliClass != nil {
+		metadataAddresses = networkrefs.SmaliMetadataAddressLines(file.SmaliClass)
+	}
 	add := func(value string, line int, recovered, policyDomain bool) {
+		// Bare quads in library (SDK) code with no socket/URL usage in
+		// the class are version literals (e.g. Amazon IAP's signed
+		// payload "2.0.76.4"), not IOC endpoints — mirror the pipeline
+		// hardcoded-IP guard so the literal path cannot resurrect them.
+		if file.IsLibrary && !recovered && net.ParseIP(strings.TrimSpace(value)) != nil && !classHasSocketInvoke(file.SmaliClass) {
+			return
+		}
 		for _, candidate := range networkrefs.LiteralURLs(value) {
 			refs = append(refs, literalNetworkReference{candidate, line, recovered})
 		}
@@ -49,6 +60,13 @@ func literalNetworkReferences(file *types.FileAnalysis) []literalNetworkReferenc
 		}
 	}
 	for _, ref := range file.NetworkReferences {
+		// Per-file detector references are collected before the report is
+		// assembled. When a literal was structurally proven to occupy an SDK
+		// version/status slot, keep it out of the IOC inventory here too; the
+		// parsed smali string pass below is not the only source of references.
+		if ref.Line > 0 && (metadataAddresses[ref.Line] == strings.TrimSpace(ref.URL) || smaliMetadataReference(file, ref.Line, ref.URL)) {
+			continue
+		}
 		add(ref.URL, ref.Line, ref.Recovered, strings.HasPrefix(ref.Source, "network-security-config/"))
 	}
 	for _, value := range file.RecoveredStrings {
@@ -57,14 +75,50 @@ func literalNetworkReferences(file *types.FileAnalysis) []literalNetworkReferenc
 	if file.SmaliClass != nil {
 		for _, method := range file.SmaliClass.Methods {
 			for _, literal := range method.StringConsts {
+				if metadataAddresses[literal.Line] == literal.Value || literal.Flags.IsMetadataAddress() {
+					continue
+				}
 				add(literal.Value, literal.Line, false, false)
 			}
 		}
 		for _, field := range file.SmaliClass.Fields {
+			if networkrefs.IsSmaliVersionField(file.SmaliClass, field) {
+				continue
+			}
 			add(strings.Trim(field.Value, `"`), field.Line, false, false)
 		}
 	}
 	return refs
+}
+
+func classHasSocketInvoke(class *types.SmaliClass) bool {
+	if class == nil {
+		return false
+	}
+	for _, method := range class.Methods {
+		for _, call := range method.Invokes {
+			target := strings.ToLower(call.Class + "->" + call.Method)
+			if strings.Contains(target, "socket") || strings.Contains(target, "inetaddress") ||
+				strings.Contains(target, "openconnection") || strings.Contains(target, "httpurlconnection") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func smaliMetadataReference(file *types.FileAnalysis, line int, value string) bool {
+	if file == nil || file.SmaliClass == nil {
+		return false
+	}
+	for _, method := range file.SmaliClass.Methods {
+		for _, literal := range method.StringConsts {
+			if literal.Line == line && literal.Flags.IsMetadataAddress() && (literal.Value == value || strings.TrimPrefix(literal.Value, "GOOGLE:") == value) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // An exact host:port literal is endpoint context even without a URL scheme.

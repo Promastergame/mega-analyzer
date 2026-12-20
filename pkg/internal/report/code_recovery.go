@@ -152,6 +152,12 @@ func recoveredDEXCoverage(lang Language, analysis *types.RecoveredDEXAnalysis) s
 		analysis.AnalyzedClasses, analysis.TotalClasses, analysis.AnalyzedMethods)
 }
 
+func knownAssetArchiveDescription(lang Language, archive types.KnownAssetArchive) string {
+	en := fmt.Sprintf("Ren'Py asset archive (%s, %d entries listed, %d bytes)", archive.Format, archive.Entries, archive.Size)
+	ru := fmt.Sprintf("Архив ассетов Ren'Py (%s, перечислено записей: %d, %d байт)", archive.Format, archive.Entries, archive.Size)
+	return lang.pick(en, ru)
+}
+
 const unresolvedComponentsTitleEN = "Manifest components with no class found"
 const unresolvedComponentsTitleRU = "Компоненты манифеста без найденного класса"
 
@@ -233,6 +239,13 @@ func (r *MarkdownRenderer) renderCodeRecovery(summary *types.CodeRecoverySummary
 	for _, issue := range summary.Issues {
 		fmt.Fprintf(r.sb, "- %s: %s\n", codeRecoveryMD(codeRecoverySource(issue.Source)), codeRecoveryReason(issue.Reason))
 	}
+	if len(summary.KnownAssetArchives) > 0 {
+		lang := r.opts.Language
+		fmt.Fprintf(r.sb, "\n%s\n\n", lang.pick("Known asset archives (classified by container magic, not media; not counted as unresolved recovery):", "Известные архивы ассетов (классифицированы по magic контейнера, а не по расширению; не считаются неразрешённым восстановлением):"))
+		for _, archive := range summary.KnownAssetArchives {
+			fmt.Fprintf(r.sb, "- `%s`: %s\n", codeRecoveryMD(codeRecoverySource(archive.Path)), codeRecoveryMD(knownAssetArchiveDescription(lang, archive)))
+		}
+	}
 	if len(summary.UnresolvedComponents) > 0 {
 		lang := r.opts.Language
 		fmt.Fprintf(r.sb, "\n### %s\n\n%s\n\n", lang.pick(unresolvedComponentsTitleEN, unresolvedComponentsTitleRU), unresolvedComponentsScope(lang))
@@ -306,6 +319,14 @@ func (r *HTMLReporter) buildCodeRecovery(sb htmlWriter, summary *types.CodeRecov
 		sb.WriteString(`<ul>`)
 		for _, issue := range summary.Issues {
 			fmt.Fprintf(sb, `<li>%s: %s</li>`, html.EscapeString(codeRecoverySource(issue.Source)), r.mdOpts.Language.reportLabel(codeRecoveryReason(issue.Reason)))
+		}
+		sb.WriteString(`</ul>`)
+	}
+	if len(summary.KnownAssetArchives) > 0 {
+		lang := r.mdOpts.Language
+		sb.WriteString(`<p class="brief-limit">` + html.EscapeString(lang.pick("Known asset archives (classified by container magic, not media; not counted as unresolved recovery):", "Известные архивы ассетов (классифицированы по magic контейнера, а не по расширению; не считаются неразрешённым восстановлением):")) + `</p><ul>`)
+		for _, archive := range summary.KnownAssetArchives {
+			fmt.Fprintf(sb, `<li><code>%s</code>: %s</li>`, html.EscapeString(codeRecoverySource(archive.Path)), html.EscapeString(knownAssetArchiveDescription(lang, archive)))
 		}
 		sb.WriteString(`</ul>`)
 	}

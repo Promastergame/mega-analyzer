@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,7 @@ func TestAppRunReleasesLoggerAndKeepsCallerLogger(t *testing.T) {
 	})
 
 	app := NewApp()
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, name := range []string{"first", "second"} {
 		outputDir := filepath.Join(root, name)
 		// The target validation error happens after initialization, exercising
@@ -61,7 +62,7 @@ func TestCloseRunLoggerDoesNotReplaceNewerGlobal(t *testing.T) {
 	previous := logger.Get()
 	defer func() { logger.SetGlobal(previous); caller.Close() }()
 	app := NewApp()
-	app.opts = &CLIOptions{Output: t.TempDir(), Quiet: true}
+	app.opts = &CLIOptions{Output: testutil.TempDir(t), Quiet: true}
 	if err := app.setupLogger(); err != nil {
 		t.Fatal(err)
 	}

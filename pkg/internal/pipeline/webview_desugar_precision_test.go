@@ -18,9 +18,9 @@ func TestWebViewBoundaryAndDesugaredLibraryMatchesDoNotBecomeAppFindings(t *test
 		library           bool
 	}{
 		{"smali_classes3/org/chromium/support_lib_boundary/WebViewClientBoundaryInterface.smali", "Lorg/chromium/support_lib_boundary/WebViewClientBoundaryInterface;", "const-string v0, \"FeatureFlag\"\ninvoke-virtual {p0}, Lfixture/FeatureFlag;->showInterstitial()V\ninvoke-virtual {p0}, Lfixture/WebView;->shouldOverrideUrlLoading()Z", true},
-		{"recovered_code/payload.dex#code/j$/util/Base64$Decoder.smali", "Lj$/util/Base64$Decoder;", "invoke-virtual {p0,v0}, Lj$/util/Base64$Decoder;->decode(Ljava/lang/String;)[B", true},
+		{"recovered_code/payload.dex#code/j$/util/Base64$Decoder.smali", "Lj$/util/Base64$Decoder;", "const-string v0, \"FeatureFlag\"\ninvoke-virtual {p0,v0}, Lj$/util/Base64$Decoder;->decode(Ljava/lang/String;)[B", true},
 		{"smali/app/FeatureFlag.smali", "Lapp/FeatureFlag;", "const-string v0, \"FeatureFlag\"\ninvoke-virtual {p0}, Lfixture/FeatureFlag;->showInterstitial()V", false},
-		{"smali/app/Decoder.smali", "Lapp/Decoder;", "invoke-virtual {p0,v0}, Lj$/util/Base64$Decoder;->decode(Ljava/lang/String;)[B", false},
+		{"smali/app/Decoder.smali", "Lapp/Decoder;", "const-string v0, \"FeatureFlag\"\ninvoke-virtual {p0,v0}, Lj$/util/Base64$Decoder;->decode(Ljava/lang/String;)[B", false},
 	} {
 		data := []byte(".class public " + tc.class + "\n.super Ljava/lang/Object;\n.method public run()V\n.locals 1\n" + tc.body + "\nreturn-void\n.end method")
 		file := p.processContent(context.Background(), FileJob{Path: tc.path, RelPath: tc.path, Type: types.FileTypeSmali, Size: int64(len(data))}, data)

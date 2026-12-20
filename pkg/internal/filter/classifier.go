@@ -587,6 +587,12 @@ func defaultSafeLibraryPatterns() []SafeLibraryPattern {
 			Dampening:     &d30,
 		},
 		{
+			LibraryPrefix: "com/amazon/device/iap/",
+			SafeKeywords:  []string{"verify", "check", "validate", "receipt", "purchase"},
+			Description:   "Amazon In-App Purchasing SDK (its bare quads are SDK version literals)",
+			Dampening:     &d30,
+		},
+		{
 			LibraryPrefix: "okhttp",
 			SafeKeywords:  []string{"verify", "check", "certificate", "pin", "validate"},
 			Description:   "OkHttp SSL verification and certificate pinning",

@@ -252,20 +252,30 @@
       }
     });
 
-    // Ctrl+A selection override for code pane to copy only the code
-    dlg.addEventListener('keydown', function(e){
-      if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a'){
-        var activeTab = dlg.querySelector('.art-code-tab.is-active');
-        if(activeTab && activeTab.getAttribute('data-pane') === 'src' && srcPane) {
-          e.preventDefault();
-          var range = document.createRange();
-          range.selectNodeContents(srcPane);
-          var sel = window.getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-      }
-    });
+    // Ctrl+A selects only the visible code pane, never the whole page
+    // behind the dialog. Capture-phase on document because focus may sit
+    // on the dialog element itself; removed when the dialog closes.
+    var selectAllHandler = function(e){
+      if(!(e.ctrlKey || e.metaKey) || (e.key || '').toLowerCase() !== 'a') return;
+      if(e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      var pane = null;
+      dlg.querySelectorAll('[data-pane-body]').forEach(function(p){
+        if(!p.hidden && !pane) pane = p;
+      });
+      if(!pane) pane = srcPane;
+      if(!pane) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var range = document.createRange();
+      range.selectNodeContents(pane);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    document.addEventListener('keydown', selectAllHandler, true);
+    dlg.addEventListener('close', function(){
+      document.removeEventListener('keydown', selectAllHandler, true);
+    }, {once:true});
   }
 
   function switchPane(dlg, name){

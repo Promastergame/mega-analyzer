@@ -162,7 +162,6 @@ func detectProviderOpenFile(class *types.SmaliClass, content string, analysis *t
 	if !isContentProviderClass(class) {
 		return
 	}
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	for i := range class.Methods {
 		method := &class.Methods[i]
 		if method.Name != "openFile" && method.Name != "openAssetFile" && method.Name != "openTypedAssetFile" {
@@ -171,22 +170,9 @@ func detectProviderOpenFile(class *types.SmaliClass, content string, analysis *t
 		if method.Access.IsNative() || method.Access.IsAbstract() || !strings.HasPrefix(method.Params, "Landroid/net/Uri;") {
 			continue
 		}
-		methodLines := extractMethodLines(method, lines)
-		if providerPathGuarded(methodLines) {
-			continue
-		}
-		if delegatesProviderPath(class, method) {
-			match := newMatch(types.CategoryExportedComponent, analysis.Path, method.LineStart,
-				"AndroidX FileProvider delegates URI-to-file resolution to its PathStrategy.",
-				"FileProvider.PathStrategy.getFileForUri", false)
-			match.Severity, match.Score, match.EvidenceType = types.SeverityInfo, 0, "smali_method_delegation"
-			match.ClassName, match.MethodName = class.Name, method.Name
-			match.Metadata = map[string]string{"rule_id": "android.provider.delegated_path_resolution", "finding_kind": "inventory"}
-			match.Explanation = &finding.Explanation{Status: "observation", Summary: match.Context,
-				NextChecks: []string{"Check the concrete PathStrategy implementation and granted URI scope."}}
-			analysis.Matches = append(analysis.Matches, match)
-			continue
-		}
+		// An interface name does not establish its implementation's guard.
+		// Resolve delegated validation after all classes have been indexed,
+		// using the same evidence for stock and obfuscated FileProviders.
 		match := newMatch(types.CategoryExportedComponent, analysis.Path, method.LineStart,
 			"ContentProvider "+method.Name+" consumes a caller-controlled Uri without a recognized canonical-path or segment validation guard (CWE-22).",
 			"provider openFile path traversal: missing canonical-path validation", false)
@@ -197,19 +183,6 @@ func detectProviderOpenFile(class *types.SmaliClass, content string, analysis *t
 		match.EvidenceType = "smali_provider_entrypoint"
 		analysis.Matches = append(analysis.Matches, match)
 	}
-}
-
-func delegatesProviderPath(class *types.SmaliClass, method *types.SmaliMethod) bool {
-	if class.Name != "Landroidx/core/content/FileProvider;" {
-		return false
-	}
-	for _, call := range method.Invokes {
-		if call.Class == "Landroidx/core/content/FileProvider$PathStrategy;" && call.Method == "getFileForUri" &&
-			call.Params == "Landroid/net/Uri;" && call.ReturnType == "Ljava/io/File;" {
-			return true
-		}
-	}
-	return false
 }
 
 func explicitlyPrivateProviders(result *types.AnalysisResult) map[string]bool {
@@ -263,58 +236,12 @@ func isContentProviderClass(class *types.SmaliClass) bool {
 	return value == "android.content.contentprovider"
 }
 
-func providerPathGuarded(methodLines []string) bool {
-	segmentRegisters := make(map[string]struct{})
-	awaitingSegmentResult := false
-
-	for _, line := range methodLines {
-		trimmed := strings.TrimSpace(line)
-		lower := strings.ToLower(trimmed)
-		if strings.Contains(lower, "ljava/io/file;->getcanonicalpath") ||
-			strings.Contains(lower, "ljava/io/file;->getcanonicalfile") {
-			return true
-		}
-		if strings.Contains(lower, "landroid/net/uri;->getpathsegments") ||
-			strings.Contains(lower, "landroid/net/uri;->getlastpathsegment") {
-			awaitingSegmentResult = true
-			continue
-		}
-		if awaitingSegmentResult {
-			if reg, ok := moveResultObjectRegister(trimmed); ok {
-				segmentRegisters[reg] = struct{}{}
-				awaitingSegmentResult = false
-				continue
-			}
-			if trimmed != "" && !strings.HasPrefix(trimmed, ".") && !strings.HasPrefix(trimmed, ":") {
-				awaitingSegmentResult = false
-			}
-		}
-		if !isSegmentValidationCall(lower) {
-			continue
-		}
-		call, ok := parseCryptoInvoke(trimmed)
-		if !ok || len(call.registers) == 0 {
-			continue
-		}
-		if _, ok := segmentRegisters[call.registers[0]]; ok {
-			return true
-		}
-	}
-	return false
-}
-
 func moveResultObjectRegister(line string) (string, bool) {
 	fields := strings.Fields(line)
 	if len(fields) != 2 || fields[0] != "move-result-object" {
 		return "", false
 	}
 	return strings.TrimSuffix(fields[1], ","), true
-}
-
-func isSegmentValidationCall(lower string) bool {
-	return strings.Contains(lower, "ljava/lang/string;->startswith") ||
-		strings.Contains(lower, "ljava/lang/string;->contains") ||
-		strings.Contains(lower, "ljava/util/list;->contains")
 }
 
 func containsAny(values []string, wanted ...string) bool {

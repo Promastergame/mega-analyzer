@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestGNNDiagnosticsRetainsNegativeClassAndOpaqueBodyCoverage(t *testing.T) {
-	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("USERPROFILE", testutil.TempDir(t))
 	weights, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "gnn", "integration-weights.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +37,7 @@ func TestGNNDiagnosticsRetainsNegativeClassAndOpaqueBodyCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "negative.json")
+	path := filepath.Join(testutil.TempDir(t), "negative.json")
 	if err := os.WriteFile(path, weights, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestGNNDiagnosticsRetainsNegativeClassAndOpaqueBodyCoverage(t *testing.T) {
 }
 
 func TestGNNModelValidationFailureDoesNotRetainOldFindings(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "broken.json")
+	path := filepath.Join(testutil.TempDir(t), "broken.json")
 	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}

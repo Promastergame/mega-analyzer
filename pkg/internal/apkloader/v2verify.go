@@ -17,6 +17,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash"
+	"io"
+	"os"
 )
 
 // sigAlgRSA512 is RSASSA-PKCS1-v1_5 with SHA-512. Real-world APKs use it for
@@ -39,13 +41,25 @@ type contentDigests struct {
 	sha512 [64]byte
 }
 
-// VerifyV2V3Offline verifies the v2/v3 signing block of apkPath.
+// VerifyV2V3Offline verifies the v2/v3 signing block of apkPath. It
+// streams the protected sections through the chunked digest instead of
+// loading the whole archive into memory, so APK size alone never decides
+// whether verification is attempted (the previous whole-file path was
+// gated at 128 MiB by the signing inspector).
 func VerifyV2V3Offline(apkPath string) (*V2VerifyOutcome, error) {
-	l, err := parseAPKLayout(apkPath)
+	f, err := os.Open(apkPath)
 	if err != nil {
 		return nil, err
 	}
-	return verifyV2V3Layout(l)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("apksig: not a regular file")
+	}
+	return verifyV2V3Stream(f, st.Size())
 }
 
 func verifyV2V3Layout(l *zipLayout) (*V2VerifyOutcome, error) {
@@ -363,4 +377,198 @@ func verifySignerBlock(val []byte, isV3 bool, want contentDigests) (fp string, m
 	}
 	sum := sha256.Sum256(signerDER)
 	return hex.EncodeToString(sum[:]), minSdk, signerDER, nil
+}
+
+// ── Streaming verification (bounded memory for arbitrarily large APKs) ──────
+
+type zipLayoutStream struct {
+	src     io.ReaderAt
+	size    int64
+	cdOff   int64
+	cdSize  int64
+	eocdOff int64
+}
+
+func parseAPKLayoutStream(src io.ReaderAt, size int64) (*zipLayoutStream, error) {
+	if size < 22 {
+		return nil, fmt.Errorf("apksig: not a zip archive")
+	}
+	tailLen := min(size, 65557+22)
+	tail := make([]byte, tailLen)
+	if _, err := src.ReadAt(tail, size-tailLen); err != nil {
+		return nil, err
+	}
+	eocd := -1
+	for i := len(tail) - 22; i >= 0; i-- {
+		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 {
+			eocd = i
+			break
+		}
+	}
+	if eocd < 0 {
+		return nil, fmt.Errorf("apksig: end-of-central-directory not found")
+	}
+	diskEntries := binary.LittleEndian.Uint16(tail[eocd+8:])
+	totalEntries := binary.LittleEndian.Uint16(tail[eocd+10:])
+	cdSize := binary.LittleEndian.Uint32(tail[eocd+12:])
+	cdOff := binary.LittleEndian.Uint32(tail[eocd+16:])
+	commentLen := binary.LittleEndian.Uint16(tail[eocd+20:])
+	if diskEntries == 0xFFFF || totalEntries == 0xFFFF || cdSize == 0xFFFFFFFF || cdOff == 0xFFFFFFFF {
+		return nil, fmt.Errorf("apksig: zip64 archives need apksigner")
+	}
+	eocdOff := size - tailLen + int64(eocd)
+	if eocdOff+22+int64(commentLen) != size {
+		return nil, fmt.Errorf("apksig: trailing data after end-of-central-directory")
+	}
+	if int64(cdOff)+int64(cdSize) > eocdOff {
+		return nil, fmt.Errorf("apksig: central directory overruns its container")
+	}
+	return &zipLayoutStream{src: src, size: size, cdOff: int64(cdOff), cdSize: int64(cdSize), eocdOff: eocdOff}, nil
+}
+
+func (l *zipLayoutStream) signingBlockRange() (int64, int64, bool) {
+	if l.cdOff < 32 || l.cdOff > l.size {
+		return 0, 0, false
+	}
+	var footer [24]byte
+	if _, err := l.src.ReadAt(footer[:], l.cdOff-24); err != nil {
+		return 0, 0, false
+	}
+	if string(footer[8:]) != apkSigMagic {
+		return 0, 0, false
+	}
+	size := binary.LittleEndian.Uint64(footer[:8])
+	if size < 24 || size > uint64(l.cdOff)-8 {
+		return 0, 0, false
+	}
+	blockStart := int64(uint64(l.cdOff) - 8 - size)
+	var hdr [8]byte
+	if _, err := l.src.ReadAt(hdr[:], blockStart); err != nil || binary.LittleEndian.Uint64(hdr[:]) != size {
+		return 0, 0, false
+	}
+	return blockStart, int64(8 + size), true
+}
+
+type digestSection struct {
+	src    io.ReaderAt
+	off    int64
+	length int64
+}
+
+func chunkedDigestsStream(sections []digestSection, eocdForDigest []byte) contentDigests {
+	all := append(append([]digestSection(nil), sections...),
+		digestSection{src: bytes.NewReader(eocdForDigest), length: int64(len(eocdForDigest))})
+	var chunks uint32
+	for _, s := range all {
+		if s.length > 0 {
+			chunks += uint32((s.length + v2ChunkSize - 1) / v2ChunkSize)
+		}
+	}
+	top256 := sha256.New()
+	top512 := sha512.New()
+	for _, top := range []hash.Hash{top256, top512} {
+		top.Write([]byte{0x5A})
+		var cnt [4]byte
+		binary.LittleEndian.PutUint32(cnt[:], chunks)
+		top.Write(cnt[:])
+	}
+	buf := make([]byte, v2ChunkSize)
+	for _, s := range all {
+		sr := io.NewSectionReader(s.src, s.off, s.length)
+		for {
+			n, err := io.ReadFull(sr, buf)
+			if n > 0 {
+				var lb [4]byte
+				binary.LittleEndian.PutUint32(lb[:], uint32(n))
+				part256 := sha256.New()
+				part256.Write([]byte{0xA5})
+				part256.Write(lb[:])
+				part256.Write(buf[:n])
+				top256.Write(part256.Sum(nil))
+				part512 := sha512.New()
+				part512.Write([]byte{0xA5})
+				part512.Write(lb[:])
+				part512.Write(buf[:n])
+				top512.Write(part512.Sum(nil))
+			}
+			if err != nil {
+				break
+			}
+		}
+	}
+	var out contentDigests
+	copy(out.sha256[:], top256.Sum(nil))
+	copy(out.sha512[:], top512.Sum(nil))
+	return out
+}
+
+const maxSigningBlockBytes = 32 << 20
+
+func verifyV2V3Stream(src io.ReaderAt, size int64) (*V2VerifyOutcome, error) {
+	l, err := parseAPKLayoutStream(src, size)
+	if err != nil {
+		return nil, err
+	}
+	bs, blen, ok := l.signingBlockRange()
+	if !ok {
+		return nil, fmt.Errorf("apksig: no APK Signing Block")
+	}
+	if blen > maxSigningBlockBytes {
+		return nil, fmt.Errorf("apksig: signing block exceeds sanity bound")
+	}
+	eocd := make([]byte, size-l.eocdOff)
+	if _, err := src.ReadAt(eocd, l.eocdOff); err != nil {
+		return nil, err
+	}
+	eocdDigest := append([]byte(nil), eocd...)
+	binary.LittleEndian.PutUint32(eocdDigest[16:], uint32(bs))
+	want := chunkedDigestsStream([]digestSection{
+		{src: src, off: 0, length: bs},
+		{src: src, off: l.cdOff, length: l.cdSize},
+	}, eocdDigest)
+	block := make([]byte, blen)
+	if _, err := src.ReadAt(block, bs); err != nil {
+		return nil, err
+	}
+	out := &V2VerifyOutcome{}
+	pos := int64(8)
+	endPairs := blen - 24
+	for pos < endPairs {
+		if endPairs-pos < 12 {
+			return nil, fmt.Errorf("apksig: truncated signing-block pair")
+		}
+		pairSize := binary.LittleEndian.Uint64(block[pos : pos+8])
+		id := binary.LittleEndian.Uint32(block[pos+8 : pos+12])
+		if pairSize < 4 || pairSize > uint64(endPairs-pos-8) {
+			return nil, fmt.Errorf("apksig: corrupt signing-block pair")
+		}
+		val := block[pos+12 : pos+8+int64(pairSize)]
+		switch id {
+		case apkSigV2ID, apkSigV3ID:
+			if id == apkSigV2ID && out.V2 || id == apkSigV3ID && out.V3 {
+				return nil, fmt.Errorf("apksig: duplicate %s signer block", schemeName(id))
+			}
+			fp, minSdk, signerDER, err := verifySignerBlock(val, id == apkSigV3ID, want)
+			if err != nil {
+				return nil, fmt.Errorf("apksig: scheme %s invalid: %w", schemeName(id), err)
+			}
+			if out.SignerSHA256 == "" {
+				out.SignerSHA256 = fp
+				out.SignerCertDER = signerDER
+			} else if out.SignerSHA256 != fp {
+				return nil, fmt.Errorf("apksig: v2/v3 signers differ")
+			}
+			if id == apkSigV2ID {
+				out.V2 = true
+			} else {
+				out.V3 = true
+				out.MinSDK = minSdk
+			}
+		}
+		pos += 8 + int64(pairSize)
+	}
+	if !out.V2 && !out.V3 {
+		return nil, fmt.Errorf("apksig: no v2/v3 signer block present")
+	}
+	return out, nil
 }

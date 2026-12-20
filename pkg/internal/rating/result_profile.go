@@ -128,6 +128,10 @@ func ComputeResultProfile(result *types.AnalysisResult) RiskProfile {
 			return domain.OverallScore
 		}
 		profile.Scores = &DomainScores{Vulnerabilities: domainScore(vulnerabilities), Malware: domainScore(malware)}
+		// Critical malware evidence cannot corroborate a separate vulnerability.
+		if profile.Inconclusive {
+			profile.Scores.Vulnerabilities = min(profile.Scores.Vulnerabilities, inconclusiveScoreCap)
+		}
 		// No scored defect is not a safety verdict while a source-backed
 		// behavioral candidate still needs its origin or data use checked.
 		if profile.OverallScore == 0 && !profile.Inconclusive && contextualInventory(result) {
@@ -244,7 +248,7 @@ func applyEvidenceLimits(result *types.AnalysisResult, profile *RiskProfile) {
 	}
 	profile.Inconclusive = true
 	profile.InconclusiveReason = strings.Join(reasons, "; ")
-	if unresolvedCode && profile.OverallScore == 0 {
+	if profile.OverallScore == 0 {
 		profile.OverallLevel = "UNKNOWN"
 	}
 	capScore := evidenceCap(result)
@@ -253,10 +257,15 @@ func applyEvidenceLimits(result *types.AnalysisResult, profile *RiskProfile) {
 		profile.OverallLevel = LevelForScore(profile.OverallScore)
 	}
 	for key, cat := range profile.Categories {
-		if score := cat.ScoreOutOf100(); score > capScore {
-			cat.Score100 = capScore
-			cat.Score = (capScore + 5) / 10
-			cat.Level = LevelForScore(capScore)
+		// Malware mapped to SECURITY is reassigned to MALWARE above.
+		categoryCap := capScore
+		if key == CatSecurity {
+			categoryCap = inconclusiveScoreCap
+		}
+		if score := cat.ScoreOutOf100(); score > categoryCap {
+			cat.Score100 = categoryCap
+			cat.Score = (categoryCap + 5) / 10
+			cat.Level = LevelForScore(categoryCap)
 			profile.Categories[key] = cat
 		}
 	}

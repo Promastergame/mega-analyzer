@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,8 +34,8 @@ func TestRegression_StableJSONOutput(t *testing.T) {
 		},
 	}
 
-	dir1 := filepath.Join(t.TempDir(), "run1")
-	dir2 := filepath.Join(t.TempDir(), "run2")
+	dir1 := filepath.Join(testutil.TempDir(t), "run1")
+	dir2 := filepath.Join(testutil.TempDir(t), "run2")
 
 	if err := NewJSONReporter(res).Generate(dir1); err != nil {
 		t.Fatalf("run1 Generate failed: %v", err)

@@ -347,3 +347,45 @@ func TestScanHotUpdaterChunk(t *testing.T) {
 		t.Errorf("expected HotUpdater OTA chunk finding, got %#v", findings)
 	}
 }
+
+// The same \x00IAP\x02 magic next to libpairipcore.so is Google Pairip
+// protected bytecode, not a HotUpdater OTA channel.
+func TestHotUpdaterChunkReclassifiedAsPairIP(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "pairip_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+	if err := os.MkdirAll(filepath.Join(tempDir, "assets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tempDir, "lib", "arm64-v8a"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tempDir, "lib", "arm64-v8a", "libpairipcore.so"), []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	chunk := append(append([]byte{}, hotUpdaterMagic...), []byte("pairip-bytecode")...)
+	if err := os.WriteFile(filepath.Join(tempDir, "assets", "2KTmPZGZPuZZgT01"), chunk, 0644); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := ScanHermes(tempDir)
+	if err != nil {
+		t.Fatalf("ScanHermes: %v", err)
+	}
+	found := false
+	for _, f := range findings {
+		if strings.Contains(f.Reason, "HotUpdater OTA chunk") {
+			t.Fatalf("Pairip chunk still classified as HotUpdater: %+v", f)
+		}
+		if strings.Contains(f.Reason, "Pairip protection chunk") {
+			found = true
+			if f.Severity != types.SeverityInfo {
+				t.Fatalf("Pairip chunk must be INFO inventory, got %s", f.Severity)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected Pairip protection chunk finding, got %#v", findings)
+	}
+}

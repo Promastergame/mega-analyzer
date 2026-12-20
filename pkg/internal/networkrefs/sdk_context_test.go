@@ -7,14 +7,16 @@ func TestSDKDocumentationContextDoesNotSuppressArbitraryEndpoints(t *testing.T) 
 		"https://developer.android.com/training/articles/direct-boot",
 		"https://issuetracker.google.com/issues/new?component=413107&template=1096568",
 		"https://youtrack.jetbrains.com/issue/KT-55980",
-		"https://bit.ly/2XFpdma",
 	} {
-		if omit, _ := ReferenceContext(value, true); !omit {
-			t.Errorf("SDK documentation not omitted: %s", value)
+		if omit, role := ReferenceContext(value, true); omit || role == "" {
+			t.Errorf("SDK documentation should remain as context reference: %s omit=%v role=%q", value, omit, role)
 		}
 		if omit, _ := ReferenceContext(value, false); omit {
 			t.Errorf("app-owned endpoint suppressed: %s", value)
 		}
+	}
+	if omit, role := ReferenceContext("https://bit.ly/2XFpdma", true); !omit || role != "SDK documentation reference" {
+		t.Errorf("fixed SDK documentation redirect lost its existing omission: omit=%v role=%q", omit, role)
 	}
 	for _, value := range []string{
 		"https://bit.ly/payload", "https://bit.ly/2XFpdma?data=otp",

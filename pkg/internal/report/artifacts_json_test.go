@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,7 @@ func TestJSONArtifactsBumpsSchema(t *testing.T) {
 			Forensic: ForensicReport{Verdict: "ok"},
 		}},
 	}
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := NewJSONReporter(r).WithArtifacts(view).Generate(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestJSONArtifactsBumpsSchema(t *testing.T) {
 
 func TestJSONNoArtifactsByDefault(t *testing.T) {
 	r := makeResultWithData()
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := NewJSONReporter(r).Generate(dir); err != nil {
 		t.Fatal(err)
 	}

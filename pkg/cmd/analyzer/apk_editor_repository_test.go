@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,7 +25,7 @@ func TestFindAPKEditorBinarySeparateRepository(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PATH", "")
-			root := t.TempDir()
+			root := testutil.TempDir(t)
 			want := filepath.Join(root, tc.editor, name)
 			if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
 				t.Fatal(err)
@@ -42,7 +43,7 @@ func TestFindAPKEditorBinarySeparateRepository(t *testing.T) {
 
 func TestFindAPKEditorBinaryOverride(t *testing.T) {
 	t.Setenv("PATH", "")
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	want := filepath.Join(root, "custom editor.exe")
 	if err := os.WriteFile(want, []byte("fixture"), 0o755); err != nil {
 		t.Fatal(err)
@@ -60,7 +61,7 @@ func TestFindAPKEditorBinaryOverride(t *testing.T) {
 
 func TestFindAPKEditorBinarySkipsDirectory(t *testing.T) {
 	t.Setenv("PATH", "")
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	name := "apk-editor"
 	if runtime.GOOS == "windows" {
 		name += ".exe"

@@ -1694,10 +1694,36 @@
       "risk_tags": ["premium_bypass", "streaming_piracy"],
       "description": "Modified Netflix",
       "evidence_strength": "strong"
+    },
+    {
+      "name": "MrLee repack markers",
+      "type": "modding",
+      "region": "GLOBAL",
+      "domains": ["leeapk.com"],
+      "patterns": [
+        {"value": "leeapk.com", "weight": 1.0},
+        {"value": "leeapk_official", "weight": 0.95},
+        {"value": "MOD APKS FOR FREE", "weight": 0.95},
+        {"value": "com.mrlee.lifeok", "weight": 0.95},
+        {"value": "com/mrlee/lifeok", "weight": 0.95},
+        {"value": "com.android.google.lifeok.activity", "weight": 0.95},
+        {"value": "com/android/google/lifeok/activity", "weight": 0.95},
+        {"value": "com.xtreme.modding.codes", "weight": 0.9}
+      ],
+      "patterns_regex": ["Lcom/mrlee/lifeok;[\\s\\S]*killPM"],
+      "confidence": 0.92,
+      "risk_tags": ["mod", "repack", "signature_tampering"],
+      "description": "MrLee repack attribution and signature-tampering markers",
+      "evidence_strength": "medium"
     }
   ],
 
   "mod_patterns": [
+    {"value": "com/mrlee/lifeok", "weight": 0.95},
+    {"value": "com.mrlee.lifeok", "weight": 0.95},
+    {"value": "com/android/google/lifeok/activity", "weight": 0.95},
+    {"value": "com.android.google.lifeok.activity", "weight": 0.95},
+    {"value": "MOD APKS FOR FREE", "weight": 0.95},
     {"value": "modded", "weight": 1.0, "mode": "word"},
     {"value": "cracked", "weight": 1.0, "mode": "word"},
     {"value": "patched", "weight": 0.9, "mode": "word"},
@@ -1781,7 +1807,6 @@
     {"value": "мод_меню", "weight": 1.0},
     {"value": "взлом", "weight": 0.95},
     {"value": "взломанная", "weight": 0.95},
-    {"value": "бесконечные", "weight": 0.9},
     {"value": "много_денег", "weight": 0.95}
   ],
 

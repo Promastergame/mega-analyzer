@@ -438,4 +438,19 @@ mod tests {
         assert_eq!(bin.exports[0].address, 0x0000_0001_4000_1000);
         assert!(!bin.exports[0].is_forwarder);
     }
+
+    #[test]
+    fn corrupt_export_name_degrades_not_fails() {
+        // Packed/anti-analysis PEs carry invalid export-name RVAs; the
+        // export walk must degrade to "no exports" while imports and the
+        // rest of the parse survive (observed on a packed game .exe whose
+        // export directory pointed at garbage).
+        let mut pe = build_imp_exp_pe64();
+        pe[0x854..0x858].copy_from_slice(&0x7fff_0000u32.to_le_bytes()); // name[0] RVA
+        let bin = PeLoader::new()
+            .load(&pe)
+            .expect("corrupt export name must not fail the whole PE parse");
+        assert_eq!(bin.imports.len(), 2);
+        assert!(bin.exports.is_empty());
+    }
 }

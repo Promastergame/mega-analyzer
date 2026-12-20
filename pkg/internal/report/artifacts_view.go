@@ -50,6 +50,7 @@ type ArtifactItem struct {
 	ThreeDee *ThreeDeeArtifact `json:"three_d,omitempty"`
 	Code     *CodeArtifact     `json:"code,omitempty"`
 	Archive  *ArchiveArtifact  `json:"archive,omitempty"`
+	Game     *GameArtifact     `json:"game,omitempty"`
 	Forensic ForensicReport    `json:"forensic"`
 
 	Warnings []string `json:"warnings,omitempty"`
@@ -75,13 +76,35 @@ type ArchiveFile struct {
 	Modified       string `json:"modified,omitempty"`
 }
 
+// GameArtifact holds Ren'Py (.rpa) and Apple (.icns) container facts
+// shown on the artifact card. Raw file contents are never extracted:
+// .rpa entries come from the archive's own index, .icns entries from
+// its table of contents.
+type GameArtifact struct {
+	Format      string         `json:"format"` // renpy-rpa | icns
+	Version     string         `json:"version,omitempty"`
+	IndexOffset uint64         `json:"index_offset,omitempty"`
+	Key         uint32         `json:"key,omitempty"`
+	Banner      string         `json:"banner,omitempty"`
+	TotalFiles  int            `json:"total_files,omitempty"`
+	BadEntries  int            `json:"bad_entries,omitempty"`
+	ByExtension map[string]int `json:"by_extension,omitempty"`
+	ICNSEntries []ICNSEntry    `json:"icns_entries,omitempty"`
+}
+
+// ICNSEntry is one image inside an .icns container.
+type ICNSEntry struct {
+	Type string `json:"type"`
+	Size uint32 `json:"size"`
+}
+
 // ImageArtifact is the image-specific payload.
 type ImageArtifact struct {
-	Width          int               `json:"width"`
-	Height         int               `json:"height"`
-	EXIF           map[string]string `json:"exif,omitempty"`
-	SensitiveScore float64           `json:"sensitive_score"`
-	SensitiveLabel string            `json:"sensitive_label,omitempty"`
+	Width          int                      `json:"width"`
+	Height         int                      `json:"height"`
+	EXIF           map[string]string        `json:"exif,omitempty"`
+	SensitiveScore float64                  `json:"sensitive_score"`
+	SensitiveLabel string                   `json:"sensitive_label,omitempty"`
 	Preview        *decisionai.ImagePreview `json:"preview,omitempty"`
 }
 
@@ -187,6 +210,10 @@ type ForensicReport struct {
 	PolyglotSignals  []string `json:"polyglot_signals,omitempty"`
 	SuspiciousChunks []string `json:"suspicious_chunks,omitempty"`
 	BadCRC           []string `json:"bad_crc,omitempty"`
-	Reasons          []string `json:"reasons,omitempty"`
-	Verdict          string   `json:"verdict"`
+	// HiddenText holds readable text recovered from LSB planes or
+	// metadata segments (outguess-style steganography hunt).
+	HiddenText   []string `json:"hidden_text,omitempty"`
+	StegoSignals []string `json:"stego_signals,omitempty"`
+	Reasons      []string `json:"reasons,omitempty"`
+	Verdict      string   `json:"verdict"`
 }

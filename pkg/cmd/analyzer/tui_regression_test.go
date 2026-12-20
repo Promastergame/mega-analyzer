@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -56,7 +57,7 @@ func TestTUIPathInputPreservesAllCharacters(t *testing.T) {
 }
 
 func TestTUIQuotedSpacePathStartsFromHomeAndPalette(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "Button VPN(1).apk")
+	path := filepath.Join(testutil.TempDir(t), "Button VPN(1).apk")
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +215,7 @@ func TestTUIStartupFlagsPreserveOptions(t *testing.T) {
 }
 
 func TestTUIStartDoesNotDispatchStandaloneTools(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "Button VPN(1).apk")
+	path := filepath.Join(testutil.TempDir(t), "Button VPN(1).apk")
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +247,7 @@ func TestTUIStartDoesNotDispatchStandaloneTools(t *testing.T) {
 }
 
 func TestFirmwareActionRejectsAppPackages(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "Button VPN(1).apk")
+	path := filepath.Join(testutil.TempDir(t), "Button VPN(1).apk")
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}

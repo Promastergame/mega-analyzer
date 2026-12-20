@@ -360,7 +360,9 @@ func getAdPatterns() []PatternDef {
 		{Category: types.CategoryAdShow, Pattern: `showBanner`, Priority: 6, IsCritical: false, Description: "Show banner"},
 		{Category: types.CategoryAdShow, Pattern: `showInterstitial`, Priority: 6, IsCritical: false, Description: "Show interstitial"},
 		{Category: types.CategoryAdShow, Pattern: `showRewardedAd`, Priority: 6, IsCritical: false, Description: "Show rewarded ad"},
-		{Category: types.CategoryAdShow, Pattern: `displayAd`, Priority: 6, IsCritical: false, Description: "Display ad"},
+		// Word-bounded: bare "displayAd" matched displayAddedStates
+		// (RPG Maker Window_BattleLog.prototype.displayAddedStates).
+		{Category: types.CategoryAdShow, Pattern: `\bdisplayAd(?:s\b|[^a-zA-Z0-9_]|$)`, IsRegex: true, Priority: 6, IsCritical: false, Description: "Display ad"},
 		{Category: types.CategoryAdShow, Pattern: `presentAd`, Priority: 6, IsCritical: false, Description: "Present ad"},
 
 		{Category: types.CategoryAdInit, Pattern: `initAds`, Priority: 5, IsCritical: false, Description: "Initialize ads"},
@@ -459,7 +461,9 @@ func getSecurityPatterns() []PatternDef {
 		{Category: types.CategoryTamperDetection, Pattern: `isTampered`, Priority: 9, IsCritical: true, Description: "Tamper check"},
 		{Category: types.CategoryTamperDetection, Pattern: `detectTampering`, Priority: 9, IsCritical: true, Description: "Tamper detection"},
 		{Category: types.CategoryTamperDetection, Pattern: `checkTamper`, Priority: 9, IsCritical: true, Description: "Tamper validation"},
-		{Category: types.CategoryTamperDetection, Pattern: `isModified`, Priority: 8, IsCritical: true, Description: "Modification check"},
+		// Bounded: bare "isModified" hits third-party dirty flags
+		// (PixiJS tilemap render state), not just tamper probes.
+		{Category: types.CategoryTamperDetection, Pattern: `\bisModified\b`, IsRegex: true, Priority: 8, IsCritical: true, Description: "Modification check"},
 		{Category: types.CategoryTamperDetection, Pattern: `isApkModified`, Priority: 9, IsCritical: true, Description: "APK modification check"},
 		{Category: types.CategoryTamperDetection, Pattern: `isRepackaged`, Priority: 9, IsCritical: true, Description: "Repackage detection"},
 
@@ -591,7 +595,9 @@ func getObfuscationPatterns() []PatternDef {
 	return []PatternDef{
 		{Category: types.CategoryObfuscatedString, Pattern: `decryptString`, Priority: 5, Description: "String decryption"},
 		{Category: types.CategoryObfuscatedString, Pattern: `deobfuscate`, Priority: 5, Description: "Deobfuscation call"},
-		{Category: types.CategoryObfuscatedString, Pattern: `decode(`, Priority: 4, Description: "Decode call"},
+		// NOTE: a bare "decode(" pattern was removed — it fired on every
+		// ordinary decoder (Bitmap.decode, ucs2decode, URLDecoder.decode)
+		// and carried no obfuscation signal by itself.
 		{Category: types.CategoryObfuscatedString, Pattern: `xor(`, Priority: 5, Description: "XOR operation"},
 
 		{Category: types.CategoryEncryptedData, Pattern: `Ljavax/crypto/Cipher;`, Priority: 6, Description: "Cipher class usage"},

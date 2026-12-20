@@ -36,7 +36,15 @@ func SniffMime(data []byte) string {
 		return "image/webp"
 	}
 
+	// WAV — RIFF + WAVE form-type marker.
+	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WAVE")) {
+		return "audio/wav"
+	}
+
 	// ISO BMFF — bytes 4..8 are "ftyp", bytes 8..12 are the major brand.
+	// Audio brands must be labelled audio/*: browsers refuse to play a
+	// data:application/octet-stream URI in an <audio> element even when
+	// the bytes are a perfectly valid .m4a (Castle2.m4a regression).
 	if len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")) {
 		brand := string(data[8:12])
 		switch brand {
@@ -44,7 +52,22 @@ func SniffMime(data []byte) string {
 			return "image/heic"
 		case "avif", "avis":
 			return "image/avif"
+		case "M4A ", "M4B ", "M4P ", "mp4a", "mp41", "mp42", "isom", "iso2", "avc1", "M4V ", "M4VH", "dash":
+			return "audio/mp4"
 		}
+	}
+
+	// Ogg container (vorbis/opus/flac-in-ogg).
+	if len(data) >= 4 && bytes.Equal(data[:4], []byte("OggS")) {
+		return "audio/ogg"
+	}
+
+	// MP3 — ID3 tag or a validated MPEG audio frame header.
+	if len(data) >= 10 && bytes.Equal(data[:3], []byte("ID3")) {
+		return "audio/mpeg"
+	}
+	if isMP3FrameHeader(data) {
+		return "audio/mpeg"
 	}
 
 	// BMP — "BM" header.
@@ -102,6 +125,28 @@ func SniffMime(data []byte) string {
 	return mime
 }
 
+// isMP3FrameHeader validates the MPEG frame header fields beyond the
+// 11-bit sync word (reserved version/layer and forbidden bitrate index
+// rejected), so arbitrary 0xFF-heavy blobs are not labelled MP3.
+func isMP3FrameHeader(data []byte) bool {
+	if len(data) < 4 || data[0] != 0xff || data[1]&0xe0 != 0xe0 {
+		return false
+	}
+	if (data[1]>>3)&0x3 == 0x1 {
+		return false
+	}
+	if (data[1]>>1)&0x3 == 0x0 {
+		return false
+	}
+	if data[2]>>4 == 0xf {
+		return false
+	}
+	if (data[2]>>2)&0x3 == 0x3 {
+		return false
+	}
+	return true
+}
+
 // looksLikeSVG checks if data starts with an SVG tag (possibly after
 // an XML declaration or whitespace/BOM).
 func looksLikeSVG(data []byte) bool {
@@ -139,6 +184,18 @@ func MimeFromExt(ext string) string {
 		return "image/avif"
 	case "svg":
 		return "image/svg+xml"
+	case "m4a", "m4b":
+		return "audio/mp4"
+	case "mp3":
+		return "audio/mpeg"
+	case "ogg", "oga", "opus":
+		return "audio/ogg"
+	case "wav":
+		return "audio/wav"
+	case "mp4", "m4v":
+		return "video/mp4"
+	case "webm":
+		return "video/webm"
 	}
 	return ""
 }

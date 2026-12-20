@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"mega-analyzer/pkg/internal/finding"
+	"mega-analyzer/pkg/internal/matcher"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -102,22 +103,39 @@ func newPreScanResult() *preScanResult {
 	}
 }
 
-// preScan выполняет один проход по content и находит все паттерны.
-// Паттерны группируются по первому байту для быстрого пропуска.
+// preScan находит все паттерны одним Aho-Corasick проходом (phase 1),
+// затем bytes.Index только для фактически встретившихся паттернов
+// (phase 2) — вместо ~150 полных проходов bytes.Index по каждому файлу.
 func (d *AccessibilityAbuseDetector) preScan(content []byte) *preScanResult {
 	result := newPreScanResult()
-
-	for i := range d.patterns {
-		tp := &d.patterns[i]
-		if idx := bytes.Index(content, tp.pattern); idx >= 0 {
-			hit := &patternHit{tp: tp, offset: idx}
-			result.hits = append(result.hits, hit)
-			result.byCat[tp.category] = append(result.byCat[tp.category], hit)
-			result.catCount[tp.category]++
-			result.hasTag[tp.tag] = true
+	if d.ac == nil {
+		for i := range d.patterns {
+			tp := &d.patterns[i]
+			if idx := bytes.Index(content, tp.pattern); idx >= 0 {
+				hit := &patternHit{tp: tp, offset: idx}
+				result.hits = append(result.hits, hit)
+				result.byCat[tp.category] = append(result.byCat[tp.category], hit)
+				result.catCount[tp.category]++
+				result.hasTag[tp.tag] = true
+			}
 		}
+		return result
 	}
-
+	for _, patIdx := range d.ac.SearchBytes(content) {
+		if patIdx < 0 || patIdx >= len(d.patterns) {
+			continue
+		}
+		tp := &d.patterns[patIdx]
+		idx := bytes.Index(content, tp.pattern)
+		if idx < 0 {
+			continue
+		}
+		hit := &patternHit{tp: tp, offset: idx}
+		result.hits = append(result.hits, hit)
+		result.byCat[tp.category] = append(result.byCat[tp.category], hit)
+		result.catCount[tp.category]++
+		result.hasTag[tp.tag] = true
+	}
 	return result
 }
 
@@ -392,6 +410,7 @@ func (s *accessibilityState) contextRiskNormalized() float64 {
 
 type AccessibilityAbuseDetector struct {
 	patterns []taggedPattern
+	ac       *matcher.AhoCorasick
 	state    *accessibilityState
 }
 
@@ -528,6 +547,12 @@ func (d *AccessibilityAbuseDetector) buildPatterns() {
 		"country_code", "sim_country", "network_country",
 		"target_countries", "geo_fence", "region_filter",
 	)...)
+
+	patternStrings := make([]string, len(d.patterns))
+	for i := range d.patterns {
+		patternStrings[i] = string(d.patterns[i].pattern)
+	}
+	d.ac = matcher.NewAhoCorasick(patternStrings)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -548,24 +573,39 @@ func (d *AccessibilityAbuseDetector) Detect(ctx *FileDetectContext, analysis *ty
 	if ctx.FileType == types.FileTypeXML && isDecoyAccessibilityManifest(ctx, analysis) {
 		return
 	}
-	d.state.mu.Lock()
-	defer d.state.mu.Unlock()
-	firstMatch := len(analysis.Matches)
-	defer calibrateAccessibilityMatches(analysis, firstMatch, d.Name())
-
-	d.state.filesAnalyzed++
-
+	// The AC pre-scan is pure (immutable patterns, pooled scratch) — run
+	// it outside the state lock so parallel workers do not serialise on
+	// it. Only the state mutation itself needs the lock.
 	switch ctx.FileType {
 	case types.FileTypeXML:
+		d.state.mu.Lock()
+		defer d.state.mu.Unlock()
+		firstMatch := len(analysis.Matches)
+		defer calibrateAccessibilityMatches(analysis, firstMatch, d.Name())
+		d.state.filesAnalyzed++
 		if isAndroidManifestContext(ctx, analysis) {
 			d.detectManifest(ctx, analysis)
 		}
 	case types.FileTypeSmali:
 		scan := d.preScan(ctx.ContentLower)
+		d.state.mu.Lock()
+		defer d.state.mu.Unlock()
+		firstMatch := len(analysis.Matches)
+		defer calibrateAccessibilityMatches(analysis, firstMatch, d.Name())
+		d.state.filesAnalyzed++
 		d.detectSmali(ctx, analysis, scan)
 	case types.FileTypeJSON, types.FileTypeResource:
 		scan := d.preScan(ctx.ContentLower)
+		d.state.mu.Lock()
+		defer d.state.mu.Unlock()
+		firstMatch := len(analysis.Matches)
+		defer calibrateAccessibilityMatches(analysis, firstMatch, d.Name())
+		d.state.filesAnalyzed++
 		d.detectConfig(ctx, analysis, scan)
+	default:
+		d.state.mu.Lock()
+		d.state.filesAnalyzed++
+		d.state.mu.Unlock()
 	}
 }
 

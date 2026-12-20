@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"mega-analyzer/pkg/internal/testutil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func TestJSONExportPreservesEvidenceAndCoverage(t *testing.T) {
 	if err := json.Unmarshal([]byte(input), &result); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := NewJSONReporter(&result).Generate(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestJSONExportPreservesEvidenceAndCoverage(t *testing.T) {
 }
 
 func TestFailedExportKeepsPreviousReport(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	path := filepath.Join(dir, "analysis.json")
 	previous := []byte(`{"previous":"complete"}`)
 	if err := os.WriteFile(path, previous, 0600); err != nil {
@@ -85,7 +86,7 @@ func TestFailedExportKeepsPreviousReport(t *testing.T) {
 }
 
 func TestReportWriteFailureIsReturned(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	want := errors.New("simulated disk failure")
 	err := writeReportFile(dir, "REPORT.html", func(w io.Writer) error {
 		io.WriteString(w, "partial report")

@@ -413,7 +413,13 @@ func gnnStaticMismatchFinding(result *types.AnalysisResult) *finding.Finding {
 			break
 		}
 	}
-	packedAsset := len(result.CodeRecovery.HighEntropyAssets) > 0 || result.Coverage.SkippedAPKResources > 0
+	// CodeRecovery stays nil on scans where the embedded-recovery stage
+	// never created a summary (e.g. profiles that skip asset recovery);
+	// the coverage counter is the fallback packed-asset signal.
+	packedAsset := result.Coverage.SkippedAPKResources > 0
+	if result.CodeRecovery != nil && len(result.CodeRecovery.HighEntropyAssets) > 0 {
+		packedAsset = true
+	}
 	if !dynamicLoad && !packedAsset {
 		return nil
 	}

@@ -115,7 +115,7 @@ func TestWorkspaceInterruptedAndStoppedStatus(t *testing.T) {
 
 func TestWorkspaceNoTraversalOrSymlinkEscape(t *testing.T) {
 	s, ws := workspaceServer(t)
-	outside := t.TempDir()
+	outside := testutil.TempDir(t)
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("SECRET"), 0600); err != nil {
 		t.Fatal(err)
 	}

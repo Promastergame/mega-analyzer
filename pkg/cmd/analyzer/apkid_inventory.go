@@ -41,11 +41,19 @@ func apkidCompilerInventory(matches []apkid.Match) types.ArtifactFinding {
 	}
 	sort.Strings(ruleIDs)
 	stages = append(stages, ruleIDs...)
+	// Mixed-compiler fingerprint: stock d8/r8 (or dx) main DEX files
+	// plus a dexlib2-written tail DEX is the classic smali/apktool
+	// repack/injection shape. Inventory only — intent needs separate
+	// evidence, but the combination itself is a strong marker.
+	mixedNote := ""
+	if ids["compiler.dexlib2"] && (ids["compiler.d8_r8"] || ids["compiler.dx"] || ids["compiler.r8_no_marker"]) {
+		mixedNote = " Mixed compilers: dexlib2 tail DEX alongside d8/r8/dx mains (smali/apktool round-trip repack marker)."
+	}
 	return types.ArtifactFinding{
 		Path: "mobsf/apkid.json", Severity: types.SeverityInfo,
 		Title:       "Android compiler fingerprints",
 		Reason:      "APKiD compiler inventory: " + strings.Join(names, "; "),
-		Description: fmt.Sprintf("%d signature hits across %d entries: %s. Full per-entry evidence is in mobsf/apkid.json. Compiler fingerprints describe build artifacts; repackaging and malicious intent require separate evidence.", len(matches), len(files), strings.Join(names, "; ")),
+		Description: fmt.Sprintf("%d signature hits across %d entries: %s.%s Full per-entry evidence is in mobsf/apkid.json. Compiler fingerprints describe build artifacts; repackaging and malicious intent require separate evidence.", len(matches), len(files), strings.Join(names, "; "), mixedNote),
 		Stages:      stages,
 	}
 }

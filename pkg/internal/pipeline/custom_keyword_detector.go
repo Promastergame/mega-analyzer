@@ -272,10 +272,11 @@ func (d *CustomKeywordDetector) Detect(ctx *FileDetectContext, analysis *types.F
 	if !isLikelyTextContent(ctx.Content) {
 		return
 	}
-	if isLocalizationAsset(ctx.Path) {
+	if isLocalizationAsset(ctx.Path) && !androidLocalizedStringsXML.MatchString(strings.ToLower(strings.ReplaceAll(ctx.Path, "\\", "/"))) {
 		// Translation bundles are natural language: Swedish "magisk"
 		// (= magical) is not Magisk, Esperanto "monero" (= coin) is not
-		// Monero. Never keyword-scan localization files.
+		// Monero. Android XML resources retain concrete/custom keywords;
+		// their ambiguous shipped vocabulary is filtered per keyword below.
 		return
 	}
 
@@ -324,6 +325,9 @@ func (d *CustomKeywordDetector) detectWithAC(
 
 		kwIdx := d.acToKeyword[hit.PatternIndex]
 		kw := &d.keywords[kwIdx]
+		if skipLocalizedAndroidKeyword(ctx.Path, *kw) {
+			continue
+		}
 
 		// Per-keyword лимит — пропускаем если уже набрали максимум
 		if d.maxPerKeyword > 0 && kwHitCount[kwIdx] >= d.maxPerKeyword {
@@ -402,7 +406,7 @@ func (d *CustomKeywordDetector) detectRegex(
 ) {
 	for _, kwIdx := range d.regexIndices {
 		kw := &d.keywords[kwIdx]
-		if kw.Regex == nil {
+		if kw.Regex == nil || skipLocalizedAndroidKeyword(ctx.Path, *kw) {
 			continue
 		}
 
@@ -797,6 +801,12 @@ func isWholeWord(content []byte, start, length int) bool {
 // "braze", etc.
 func isLocalizationAsset(p string) bool {
 	lp := strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
+	// Android keeps translated UI strings in locale-qualified values folders.
+	// The detectors can filter translated vocabulary (for example
+	// Danish/Swedish "magisk") while retaining concrete package/IOC evidence.
+	if androidLocalizedStringsXML.MatchString(lp) {
+		return true
+	}
 	if !strings.HasSuffix(lp, ".properties") && !strings.HasSuffix(lp, ".po") &&
 		!strings.HasSuffix(lp, ".arb") && !strings.HasSuffix(lp, ".xlf") {
 		return false
@@ -815,6 +825,19 @@ func isLocalizationAsset(p string) bool {
 		base = base[:i]
 	}
 	if n := len(base); n >= 3 && base[n-3] == '_' {
+		return true
+	}
+	return false
+}
+
+var androidLocalizedStringsXML = regexp.MustCompile(`(?:^|/)res/values-[a-z]{2}(?:-r[a-z]{2})?(?:-[a-z0-9]+)*/strings\.xml$`)
+
+func skipLocalizedAndroidKeyword(path string, keyword keywordEntry) bool {
+	if !keyword.Builtin || !androidLocalizedStringsXML.MatchString(strings.ToLower(strings.ReplaceAll(path, "\\", "/"))) {
+		return false
+	}
+	switch string(keyword.Pattern) {
+	case "magisk", "бесконечные":
 		return true
 	}
 	return false

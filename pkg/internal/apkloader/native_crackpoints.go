@@ -48,7 +48,72 @@ func DetectNativeCrackPoints(data []byte, binName string) []types.CrackPoint {
 	}
 	finder := crackpoint.NewFinder()
 	res := finder.FindCrackPointsInSymbols(nativeSymbolRefs(data, binName), binName, crackpoint.PlatformNative)
-	return convertCrackPoints(res, binName)
+	points := convertCrackPoints(res, binName)
+	if len(data) >= 2 && data[0] == 'M' && data[1] == 'Z' {
+		points = downgradeSolePEDebuggerImport(points)
+	}
+	return points
+}
+
+// solePEDebuggerSignal marks a PE anti-debug import downgraded to
+// inventory treatment (see downgradeSolePEDebuggerImport).
+const solePEDebuggerSignal = "sole PE anti-debug import (MSVC CRT routine); no corroborating anti-debug APIs"
+
+// downgradeSolePEDebuggerImport demotes a lone IsDebuggerPresent import
+// on a Windows PE to inventory confidence. The MSVC CRT imports
+// IsDebuggerPresent itself (__scrt_fastfail / crash handling), so every
+// statically linked MSVC binary exhibits the import without any
+// anti-debug intent; only corroborating anti-debug APIs (remote-debugger
+// queries, NtQueryInformationProcess, ptrace-class gates) make it a gate.
+func downgradeSolePEDebuggerImport(points []types.CrackPoint) []types.CrackPoint {
+	strongTokens := []string{
+		"checkremotedebuggerpresent", "ntqueryinformationprocess",
+		"ntsetinformationthread", "outputdebugstring", "debugactiveprocess",
+		"debugbreak", "ptrace", "pt_deny_attach",
+	}
+	methodLower := func(cp types.CrackPoint) string {
+		m := strings.ToLower(cp.Method)
+		if i := strings.Index(m, ":"); i >= 0 {
+			m = m[:i]
+		}
+		return m
+	}
+	for i := range points {
+		if points[i].Category != "debug" || methodLower(points[i]) != "isdebuggerpresent" {
+			continue
+		}
+		if slices.Contains(points[i].Evidence, "symbol kind: string") {
+			continue // already inventory-treated string evidence
+		}
+		strong := false
+		for j := range points {
+			if j == i {
+				continue
+			}
+			lower := methodLower(points[j])
+			if points[j].Category == "tamper" {
+				strong = true
+				break
+			}
+			for _, tok := range strongTokens {
+				if strings.Contains(lower, tok) {
+					strong = true
+					break
+				}
+			}
+			if strong {
+				break
+			}
+		}
+		if strong {
+			continue
+		}
+		points[i].Confidence = min(points[i].Confidence, 0.35)
+		points[i].Suggestion = ""
+		points[i].PatchRisk = ""
+		points[i].Evidence = append(points[i].Evidence, solePEDebuggerSignal)
+	}
+	return points
 }
 
 // NativeSecretFindings runs the offline credential classifier over the binary's
@@ -207,6 +272,14 @@ func numericPinFindings(data []byte, binName string, seen map[string]bool, revea
 		// than three distinct digits (0300, 1111) is not PIN material either.
 		// Both were noise on stripped game engines (222/333/999/0300).
 		if distinctDigits(v) < 3 {
+			continue
+		}
+		// Digit runs inside encrypted/packed regions (window entropy
+		// >= 7.2) are chance ASCII, not PIN literals - hundreds of them
+		// fire on packed game binaries. Mirrors the Rust gate.
+		lo := max(0, offset-512)
+		hi := min(len(data), offset+len(v)+512)
+		if hi > lo && shannonEntropy(data[lo:hi]) >= 7.2 {
 			continue
 		}
 		window := secretContextWindow(data, offset, len(v), 48)
@@ -482,6 +555,13 @@ func maskNativeSecret(s string) string {
 	return s[:4] + strings.Repeat("*", 6) + s[len(s)-2:]
 }
 
+// CrackPointArtifact renders a crack point as a compact artifact finding
+// so it surfaces in reports even when result.CrackPoint is not built.
+// Exported for the standalone machine-code report path in cmd/analyzer.
+func CrackPointArtifact(cp types.CrackPoint, stage string) types.ArtifactFinding {
+	return crackPointArtifact(cp, stage)
+}
+
 // crackPointArtifact renders a crack point as a compact artifact finding so it
 // surfaces in reports even when result.CrackPoint is not built.
 func crackPointArtifact(cp types.CrackPoint, stage string) types.ArtifactFinding {
@@ -502,5 +582,6 @@ func crackPointArtifact(cp types.CrackPoint, stage string) types.ArtifactFinding
 }
 
 func isNativeProtectionString(cp types.CrackPoint) bool {
-	return slices.Contains(cp.Evidence, "symbol kind: string")
+	return slices.Contains(cp.Evidence, "symbol kind: string") ||
+		slices.Contains(cp.Evidence, solePEDebuggerSignal)
 }

@@ -151,8 +151,18 @@ func ScanNativeWithRust(data []byte) (*NativeScanReport, error) {
 	if err := json.Unmarshal(jsonData, &report); err != nil {
 		return nil, err
 	}
+	if isEmptyNativeReport(&report) {
+		// The FFI layer degrades loader/scan failures to a serialized
+		// empty report; treating it as a successful scan would suppress
+		// the pure-Go fallback that can still analyze the binary.
+		return nil, nil
+	}
 
 	return &report, nil
+}
+
+func isEmptyNativeReport(report *NativeScanReport) bool {
+	return report != nil && report.TargetFormat == "" && report.Score == 0 && len(report.Findings) == 0
 }
 
 // ScanNativeWithAetrium runs the scanner with ML-Aetrium and ML-Apli-Ex enabled.
@@ -188,6 +198,9 @@ func ScanNativeWithAetrium(data []byte, anchors []byte, enableWeaponization bool
 	var report NativeScanReport
 	if err := json.Unmarshal(jsonData, &report); err != nil {
 		return nil, err
+	}
+	if isEmptyNativeReport(&report) {
+		return nil, nil
 	}
 
 	return &report, nil

@@ -9,9 +9,9 @@
       +     '<div class="art-shell-title" title="'+pathTxt+'">'+pathTxt+'</div>'
       +     '<div class="art-shell-sub">'+subTxt+'</div>'
       +   '</div>'
-      +   (showCopy ? '<button type="button" class="art-iconbtn" data-copy aria-label="Copy code" title="Copy code" style="display:inline-flex;align-items:center;justify-content:center">' + iconCopySvg + '</button>' : '')
-      +   (allowExport ? '<button type="button" class="art-iconbtn" data-export aria-label="Export">⬇</button>' : '')
-      +   '<button type="button" class="art-iconbtn is-danger" data-close aria-label="Close (Esc)" title="Close (Esc)">✕</button>'
+      +   (showCopy ? '<button type="button" class="art-iconbtn" data-copy aria-label="Copy code" title="Copy code">' + iconCopySvg + '</button>' : '')
+      +   (allowExport ? '<button type="button" class="art-iconbtn" data-export aria-label="Export" title="Export"><svg viewBox="0 0 24 24" style="width:16px;height:16px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round;display:block;" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg></button>' : '')
+      +   '<button type="button" class="art-iconbtn is-danger" data-close aria-label="Close (Esc)" title="Close (Esc)"><svg viewBox="0 0 24 24" style="width:16px;height:16px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round;display:block;" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>'
       + '</div>';
   }
   function shellFoot(extra){

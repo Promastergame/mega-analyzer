@@ -1,6 +1,7 @@
 package report
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"testing"
 
@@ -195,7 +196,7 @@ func TestReadSourceLines_NonExistentFile(t *testing.T) {
 }
 
 func TestReadSourceLines_ExistingFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	path := dir + "/test.smali"
 	_ = os.WriteFile(path, []byte("line1\nline2\nline3\n"), 0o644)
 	cache := map[string][]string{}

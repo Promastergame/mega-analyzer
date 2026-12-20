@@ -1,9 +1,11 @@
 package pipeline
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	"mega-analyzer/pkg/internal/networkrefs"
 	"mega-analyzer/pkg/internal/types"
 )
 
@@ -455,6 +457,62 @@ func TestSkip_DocsSites(t *testing.T) {
 	expectSkipped(t, matches, "stackoverflow.com")
 	expectSkipped(t, matches, "github.com")
 	expectSkipped(t, matches, "en.wikipedia.org")
+}
+
+func TestDocumentationURLsRemainContextReferencesWithoutNetworkFindings(t *testing.T) {
+	content := `const-string v0, "https://developer.android.com/reference/Activity"`
+	ctx := makeCtx(content)
+	analysis := &types.FileAnalysis{Path: "smali/example/Metadata.smali"}
+	NewEndpointDetector().Detect(ctx, analysis)
+	if len(analysis.Matches) != 0 {
+		t.Fatalf("documentation URL became an endpoint finding: %+v", analysis.Matches)
+	}
+	if len(analysis.NetworkReferences) != 1 || analysis.NetworkReferences[0].Role != networkrefs.SDKDocumentationReferenceRole {
+		t.Fatalf("documentation reference was not retained as context: %+v", analysis.NetworkReferences)
+	}
+}
+
+func TestDocumentationHostSkipListCannotHideIndependentEndpoints(t *testing.T) {
+	for _, value := range []string{
+		"https://developer.android.com/reference/Activity?token=secret",
+		"https://developer.android.com:8443/reference/Activity",
+		"https://developer.android.com/api/upload",
+		"https://www.w3.org/collect?data=secret",
+		"https://xmlpull.org/api/upload",
+	} {
+		ctx := makeCtx(`const-string v0, "` + value + `"`)
+		analysis := &types.FileAnalysis{Path: "smali/app/Client.smali"}
+		NewEndpointDetector().Detect(ctx, analysis)
+		if len(analysis.Matches) != 1 || analysis.Matches[0].Pattern != value {
+			t.Errorf("independent endpoint was skipped: %s matches=%+v", value, analysis.Matches)
+		}
+		if len(analysis.NetworkReferences) != 0 {
+			t.Errorf("independent endpoint was given a context-only role: %s refs=%+v", value, analysis.NetworkReferences)
+		}
+	}
+}
+
+func TestFirebaseDynamicShareIsContextButDecoratedLinksRemainEndpoints(t *testing.T) {
+	content := `const-string v0, "https://retouch.page.link/Best"
+const-string v1, "https://retouch.page.link/Best?link=https://actor.example/payload"
+const-string v2, "https://retouch.page.link:8443/Best"`
+	ctx := makeCtx(content)
+	analysis := &types.FileAnalysis{Path: "smali/example/Share.smali"}
+	NewEndpointDetector().Detect(ctx, analysis)
+	var actionablePatterns []string
+	for _, match := range analysis.Matches {
+		actionablePatterns = append(actionablePatterns, match.Pattern)
+	}
+	if slices.Contains(actionablePatterns, "https://retouch.page.link/Best") {
+		t.Fatalf("plain Firebase share link became an endpoint finding: %+v", analysis.Matches)
+	}
+	if len(analysis.NetworkReferences) != 1 || analysis.NetworkReferences[0].Role != networkrefs.FirebaseDynamicLinkRole {
+		t.Fatalf("plain share link was not retained as context: %+v", analysis.NetworkReferences)
+	}
+	if !slices.Contains(actionablePatterns, "https://retouch.page.link/Best?link=https://actor.example/payload") ||
+		!slices.Contains(actionablePatterns, "https://retouch.page.link:8443/Best") {
+		t.Fatalf("query/custom-port links lost endpoint evidence: %+v", analysis.Matches)
+	}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

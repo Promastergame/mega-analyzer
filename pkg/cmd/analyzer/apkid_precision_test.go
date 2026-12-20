@@ -40,6 +40,21 @@ func TestAPKiDLoaderAttributionAndR8Inventory(t *testing.T) {
 	if severity, reason := apkidMatchIndicator(m, result); severity != types.SeverityInfo || reason == "" {
 		t.Fatal("SDK loading requires explained inventory", severity, reason)
 	}
+	// Unity crash-handler strings inside the engine library are not
+	// attributed app anti-debug behavior.
+	m = apkid.Match{ID: "anti_debug.tracerpid", Category: apkid.CategoryAntiDebug, File: "lib/arm64-v8a/libunity.so"}
+	if severity, reason := apkidMatchIndicator(m, result); severity != types.SeverityInfo || reason == "" {
+		t.Fatal("libunity anti-debug fingerprint must be explained inventory", severity, reason)
+	}
+	m.File = "lib/arm64-v8a/libil2cpp.so"
+	if severity, _ := apkidMatchIndicator(m, result); severity != types.SeverityInfo {
+		t.Fatal("libil2cpp anti-debug fingerprint must be inventory", severity)
+	}
+	m.File = "classes.dex"
+	if severity, _ := apkidMatchIndicator(m, result); severity != types.SeverityMedium {
+		t.Fatal("dex anti-debug fingerprint keeps medium severity", severity)
+	}
+
 	m = apkid.Match{ID: "obfuscator.r8_optimizing", Category: apkid.CategoryObfuscator}
 	if severity, reason := apkidMatchIndicator(m, nil); severity != types.SeverityInfo || reason == "" {
 		t.Fatal("R8 must be build inventory", severity, reason)

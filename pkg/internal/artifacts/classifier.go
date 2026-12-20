@@ -63,6 +63,7 @@ const (
 	LangProperties CodeLanguage = "properties"
 	LangXML        CodeLanguage = "xml"
 	LangProf       CodeLanguage = "prof"
+	LangRenPy      CodeLanguage = "renpy" // Ren'Py script (.rpy/.rpym)
 )
 
 // Classify returns the Type for a given filename. data may be nil. We
@@ -106,6 +107,7 @@ func Classify(path string, data []byte) Type {
 		strings.HasSuffix(lower, ".heic"),
 		strings.HasSuffix(lower, ".heif"),
 		strings.HasSuffix(lower, ".avif"),
+		strings.HasSuffix(lower, ".icns"), // Apple icon container (preview extracted in pipeline)
 		strings.HasSuffix(lower, ".svg"):
 		return TypeImage
 
@@ -153,7 +155,10 @@ func Classify(path string, data []byte) Type {
 		strings.HasSuffix(lower, ".gz"),
 		strings.HasSuffix(lower, ".bz2"),
 		strings.HasSuffix(lower, ".7z"),
-		strings.HasSuffix(lower, ".rar"):
+		strings.HasSuffix(lower, ".rar"),
+		strings.HasSuffix(lower, ".rpa"), // Ren'Py archive (index listing, no extraction)
+		strings.HasSuffix(lower, ".rpyc"),
+		strings.HasSuffix(lower, ".rpymc"):
 		return TypeArchive
 
 	// ── Code / text payloads. APKs frequently bundle JS bridges, RN/Hermes
@@ -176,6 +181,8 @@ func Classify(path string, data []byte) Type {
 		strings.HasSuffix(lower, ".wasm"),
 		strings.HasSuffix(lower, ".lua"),
 		strings.HasSuffix(lower, ".py"),
+		strings.HasSuffix(lower, ".rpy"),  // Ren'Py script sources
+		strings.HasSuffix(lower, ".rpym"), // Ren'Py module sources
 		strings.HasSuffix(lower, ".sh"),
 		strings.HasSuffix(lower, ".bash"),
 		strings.HasSuffix(lower, ".sql"),
@@ -241,6 +248,10 @@ func Classify(path string, data []byte) Type {
 			return TypeCode // WebAssembly
 		case string(data[:4]) == "RIFF":
 			return TypeImage // WEBP or WAV — cards differentiate later
+		case string(data[:4]) == "icns":
+			return TypeImage
+		case string(data[:4]) == "RPA-":
+			return TypeArchive
 		}
 	}
 	return TypeOther
@@ -277,6 +288,9 @@ func DetectLanguage(path string, data []byte) CodeLanguage {
 		return LangWASM
 	case strings.HasSuffix(lower, ".lua"):
 		return LangLua
+	case strings.HasSuffix(lower, ".rpy"),
+		strings.HasSuffix(lower, ".rpym"):
+		return LangRenPy
 	case strings.HasSuffix(lower, ".py"):
 		return LangPython
 	case strings.HasSuffix(lower, ".sh"),

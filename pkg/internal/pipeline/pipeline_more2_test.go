@@ -399,6 +399,52 @@ func TestTriageFindings_RootSuDetection(t *testing.T) {
 	}
 }
 
+func TestTriageFindings_RootProbePathsAreNotRootkitEvidence(t *testing.T) {
+	for _, probe := range []string{"/system/app/Superuser.apk", "/data/local/su", "which su"} {
+		t.Run(probe, func(t *testing.T) {
+			p := makePipelineForTriage()
+			path := "com/example/Root.smali"
+			p.result.Files[path] = &types.FileAnalysis{
+				Path: path,
+				Type: types.FileTypeSmali,
+				Matches: []types.Match{{
+					Categorized: types.Categorized{Category: types.CategoryRootBypass},
+					Severity:    types.SeverityCritical,
+					IsCritical:  true,
+					Pattern:     probe,
+					Text:        "Root environment probe",
+					Context:     probe,
+				}},
+			}
+			p.triageFindings()
+			got := p.result.Files[path].Matches[0]
+			if got.Severity != types.SeverityMedium || got.IsCritical || !strings.Contains(got.ReasonForSeverity, "do not establish su command execution") {
+				t.Fatalf("root-check reference remained rootkit-level evidence: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTriageFindings_SUCommandRetainsIndependentRisk(t *testing.T) {
+	p := makePipelineForTriage()
+	path := "com/example/Command.smali"
+	p.result.Files[path] = &types.FileAnalysis{
+		Path: path,
+		Type: types.FileTypeSmali,
+		Matches: []types.Match{{
+			Categorized: types.Categorized{Category: types.CategoryRootBypass},
+			Severity:    types.SeverityHigh,
+			Text:        `/system/bin/su -c command`,
+			Context:     "Runtime.exec command; /system/app/Superuser.apk",
+		}},
+	}
+	p.triageFindings()
+	got := p.result.Files[path].Matches[0]
+	if got.Severity != types.SeverityHigh || strings.HasPrefix(got.ReasonForSeverity, "ROOT CHECK:") {
+		t.Fatalf("su command was reduced by a nearby root-environment probe: %+v", got)
+	}
+}
+
 func TestTriageFindings_CriticalLimitDowngrade(t *testing.T) {
 	// SeverityCritical without exfiltration proof → should be downgraded to High
 	p := makePipelineForTriage()

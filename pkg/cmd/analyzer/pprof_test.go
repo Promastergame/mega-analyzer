@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,7 +23,7 @@ func TestProfiler_Disabled(t *testing.T) {
 }
 
 func TestProfiler_EnabledPaths(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 	cpuProf := filepath.Join(tempDir, "cpu.prof")
 	memProf := filepath.Join(tempDir, "mem.prof")
 
@@ -53,7 +54,7 @@ func TestProfiler_EnabledPaths(t *testing.T) {
 }
 
 func TestProfilerStagedOutputSurvivesCleanup(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "reports")
+	dir := filepath.Join(testutil.TempDir(t), "reports")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

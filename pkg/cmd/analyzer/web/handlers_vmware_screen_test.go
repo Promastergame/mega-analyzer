@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -12,7 +13,7 @@ import (
 
 func TestVMwareScreenIsBoundToActiveJob(t *testing.T) {
 	s, _, _ := vmwareTestServer(t)
-	job := newScanJob("vm-screen-test", "", t.TempDir())
+	job := newScanJob("vm-screen-test", "", testutil.TempDir(t))
 	job.mode = "sandbox"
 	calls := 0
 	job.vmwareScreen = func(context.Context) ([]byte, error) { calls++; return []byte("frame"), nil }

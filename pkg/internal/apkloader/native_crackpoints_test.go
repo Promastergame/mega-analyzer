@@ -157,6 +157,62 @@ func TestNativeSecretFindings_PlaceholderSuppressed(t *testing.T) {
 	}
 }
 
+// The MSVC CRT imports IsDebuggerPresent itself (crash handling), so a
+// lone PE import must not present as a HIGH anti-debug crack point.
+func TestSolePEDebuggerImportDowngradedToInventory(t *testing.T) {
+	points := []types.CrackPoint{{
+		Method: "IsDebuggerPresent:KERNEL32.dll", Category: "debug",
+		Confidence: 0.90, Suggestion: "Neutralise the anti-debug check", PatchRisk: "medium",
+		Evidence: []string{"symbol kind: import"},
+	}}
+	got := downgradeSolePEDebuggerImport(points)
+	if len(got) != 1 || got[0].Confidence > 0.35 {
+		t.Fatalf("sole PE debugger import not downgraded: %+v", got)
+	}
+	if !isNativeProtectionString(got[0]) {
+		t.Fatalf("downgraded point must render as inventory: %+v", got[0])
+	}
+	artifact := crackPointArtifact(got[0], "native")
+	if artifact.Severity != types.SeverityInfo {
+		t.Fatalf("downgraded artifact severity=%s want info", artifact.Severity)
+	}
+
+	// Corroborating anti-debug API keeps the gate at full confidence.
+	corroborated := []types.CrackPoint{
+		{Method: "IsDebuggerPresent:KERNEL32.dll", Category: "debug", Confidence: 0.90, Suggestion: "Neutralise", Evidence: []string{"symbol kind: import"}},
+		{Method: "CheckRemoteDebuggerPresent:KERNEL32.dll", Category: "debug", Confidence: 0.85, Evidence: []string{"symbol kind: import"}},
+	}
+	got = downgradeSolePEDebuggerImport(corroborated)
+	if got[0].Confidence != 0.90 || isNativeProtectionString(got[0]) {
+		t.Fatalf("corroborated debugger import was downgraded: %+v", got[0])
+	}
+}
+
+func TestNativeImportIsDebuggerPresentSoleIsInventory(t *testing.T) {
+	report := &NativeScanReport{}
+	scanNativeImports(report, []string{"IsDebuggerPresent:KERNEL32.dll"})
+	var sole *NativeFinding
+	for i := range report.Findings {
+		if report.Findings[i].ID == "import-IsDebuggerPresent" {
+			sole = &report.Findings[i]
+		}
+	}
+	if sole == nil {
+		t.Fatal("IsDebuggerPresent import finding missing")
+	}
+	if sole.Severity != "info" || sole.Category != "inventory" {
+		t.Fatalf("sole import must be info inventory, got %+v", sole)
+	}
+
+	report = &NativeScanReport{}
+	scanNativeImports(report, []string{"IsDebuggerPresent:KERNEL32.dll", "CheckRemoteDebuggerPresent:KERNEL32.dll"})
+	for i := range report.Findings {
+		if report.Findings[i].ID == "import-IsDebuggerPresent" && report.Findings[i].Severity == "info" {
+			t.Fatalf("corroborated import was downgraded: %+v", report.Findings[i])
+		}
+	}
+}
+
 func TestDetectNativeCrackPoints_Empty(t *testing.T) {
 	if got := DetectNativeCrackPoints(nil, "x"); got != nil {
 		t.Errorf("nil data should yield no crack points, got %v", got)

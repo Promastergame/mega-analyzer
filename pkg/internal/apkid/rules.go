@@ -8,7 +8,10 @@ import (
 )
 
 // RulesVersion is the version tag of the built-in rule database.
-const RulesVersion = "2026-12-08"
+// Bump whenever rule patterns OR compiler/packer detection logic change
+// semantics (e.g. the structural dexlib2 tail-DEX heuristic), so the
+// MobSF sidecar cache - keyed partly on this - cannot replay stale reports.
+const RulesVersion = "2026-12-10"
 
 // ─── Scope ──────────────────────────────────────────────────────────────────
 

@@ -40,8 +40,11 @@ const (
 
 // Rule is one SAST rule as it lives in the embedded JSON corpus.
 type Rule struct {
-	ID          string      `json:"id"`
-	Title       string      `json:"title"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Description is the long-form explanation kept out of Title so report
+	// headings stay short; it surfaces in the full SAST sidecar only.
+	Description string      `json:"description,omitempty"`
 	Severity    string      `json:"severity"`
 	PatternType PatternType `json:"pattern_type"`
 
@@ -67,19 +70,20 @@ type RuleSet struct {
 
 // Match is a single rule hit on a file.
 type Match struct {
-	RuleID    string   `json:"rule_id"`
-	RuleSet   string   `json:"rule_set"`
-	Title     string   `json:"title"`
-	Severity  Severity `json:"severity"`
-	File      string   `json:"file"`
-	Line      int      `json:"line,omitempty"`
-	Column    int      `json:"column,omitempty"`
-	Snippet   string   `json:"snippet,omitempty"`
-	CVSS      float64  `json:"cvss,omitempty"`
-	CWE       string   `json:"cwe,omitempty"`
-	OWASP     string   `json:"owasp_mobile,omitempty"`
-	MASVS     string   `json:"masvs,omitempty"`
-	Reference string   `json:"reference,omitempty"`
+	RuleID      string   `json:"rule_id"`
+	RuleSet     string   `json:"rule_set"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Severity    Severity `json:"severity"`
+	File        string   `json:"file"`
+	Line        int      `json:"line,omitempty"`
+	Column      int      `json:"column,omitempty"`
+	Snippet     string   `json:"snippet,omitempty"`
+	CVSS        float64  `json:"cvss,omitempty"`
+	CWE         string   `json:"cwe,omitempty"`
+	OWASP       string   `json:"owasp_mobile,omitempty"`
+	MASVS       string   `json:"masvs,omitempty"`
+	Reference   string   `json:"reference,omitempty"`
 	// ObservationReason records an API inventory hit lacking behavioral proof.
 	ObservationReason string `json:"observation_reason,omitempty"`
 }

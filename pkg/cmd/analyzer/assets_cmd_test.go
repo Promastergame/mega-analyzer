@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,7 +144,7 @@ func TestAssetScanIsListedInTheUsageText(t *testing.T) {
 // ── preview directory ──────────────────────────────────────────────────────
 
 func TestDefaultPreviewDirSitsNextToTheTarget(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 
 	if got, want := defaultPreviewDir(filepath.Join(dir, "game.apk")),
 		filepath.Join(dir, "game-assets"); got != want {
@@ -167,7 +168,7 @@ func TestDefaultPreviewDirIsAlwaysAbsoluteAndNamed(t *testing.T) {
 	}
 	// filepath.Ext(".hidden") is the whole name, so stripping it leaves
 	// nothing; the fallback keeps the path from becoming a bare "-assets".
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if got, want := defaultPreviewDir(filepath.Join(dir, ".hidden")),
 		filepath.Join(dir, "target-assets"); got != want {
 		t.Fatalf("dotfile target -> %q, want %q", got, want)
@@ -177,7 +178,7 @@ func TestDefaultPreviewDirIsAlwaysAbsoluteAndNamed(t *testing.T) {
 // ── running the command ────────────────────────────────────────────────────
 
 func TestRunAssetScanRejectsAMissingTarget(t *testing.T) {
-	err := runAssetScan(&CLIOptions{AssetScan: filepath.Join(t.TempDir(), "nope.apk")})
+	err := runAssetScan(&CLIOptions{AssetScan: filepath.Join(testutil.TempDir(t), "nope.apk")})
 	if err == nil {
 		t.Fatalf("scanning a missing target succeeded")
 	}
@@ -187,9 +188,9 @@ func TestRunAssetScanRejectsAMissingTarget(t *testing.T) {
 }
 
 func TestRunAssetScanWritesTheIndexBesideThePreviews(t *testing.T) {
-	src := t.TempDir()
+	src := testutil.TempDir(t)
 	assetsWriteTemp(t, src, "logo.png", assetsTestPNG(t, 16, 16))
-	out := filepath.Join(t.TempDir(), "previews")
+	out := filepath.Join(testutil.TempDir(t), "previews")
 
 	text := assetsCaptureStdout(t, func() {
 		if err := runAssetScan(&CLIOptions{AssetScan: src, AssetsOut: out}); err != nil {
@@ -240,7 +241,7 @@ func TestRunAssetScanWritesTheIndexBesideThePreviews(t *testing.T) {
 }
 
 func TestRunAssetScanJSONOnlyTouchesNothingOnDisk(t *testing.T) {
-	src := t.TempDir()
+	src := testutil.TempDir(t)
 	assetsWriteTemp(t, src, "logo.png", assetsTestPNG(t, 8, 8))
 
 	out := assetsCaptureStdout(t, func() {
@@ -275,11 +276,11 @@ func TestRunAssetScanJSONOnlyTouchesNothingOnDisk(t *testing.T) {
 }
 
 func TestRunAssetScanHonoursTheSizeAndPreviewCaps(t *testing.T) {
-	src := t.TempDir()
+	src := testutil.TempDir(t)
 	for _, name := range []string{"a.png", "b.png", "c.png"} {
 		assetsWriteTemp(t, src, name, assetsTestPNG(t, 8, 8))
 	}
-	out := filepath.Join(t.TempDir(), "previews")
+	out := filepath.Join(testutil.TempDir(t), "previews")
 
 	_ = assetsCaptureStdout(t, func() {
 		if err := runAssetScan(&CLIOptions{
@@ -333,9 +334,9 @@ func TestAssetsOpenSurvivesAMissingEditorBinary(t *testing.T) {
 	// launched, so a missing GUI binary is a warning, never a failed scan.
 	// This is the normal case on Android and Linux ARM, where the Win32 editor
 	// cannot be built at all.
-	src := t.TempDir()
+	src := testutil.TempDir(t)
 	assetsWriteTemp(t, src, "logo.png", assetsTestPNG(t, 8, 8))
-	out := filepath.Join(t.TempDir(), "previews")
+	out := filepath.Join(testutil.TempDir(t), "previews")
 
 	_ = assetsCaptureStdout(t, func() {
 		if err := runAssetScan(&CLIOptions{

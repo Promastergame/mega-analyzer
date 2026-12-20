@@ -96,7 +96,19 @@ pub(crate) fn scan(
         scan_elf(bytes, elf, findings);
     }
     if let Some(pe) = pe {
-        scan_pe(pe, findings);
+        scan_pe(bytes, pe, findings);
+    }
+}
+
+/// Display name for a PE section: Enigma and friends zero the name field,
+/// which used to render as `section ``` in findings. Fall back to a
+/// positional placeholder carrying the RVA so rows stay identifiable.
+pub(crate) fn pe_section_display_name(sec: &omnisec_loader_pe::peparse::PeSection, idx: usize) -> String {
+    let name = sec.name().unwrap_or("").trim_matches('\0');
+    if name.is_empty() {
+        format!("<unnamed #{idx} @ {:#x}>", sec.virtual_address)
+    } else {
+        name.to_string()
     }
 }
 
@@ -229,14 +241,18 @@ fn scan_elf(bytes: &[u8], elf: &ElfFile<'_>, findings: &mut Vec<Finding>) {
 
 /// PE structural tells: marker section names, RWX section characteristics, and
 /// virtual-size-without-raw-data (a packer stub that unpacks into the section).
-fn scan_pe(pe: &PeFile, findings: &mut Vec<Finding>) {
+fn scan_pe(bytes: &[u8], pe: &PeFile, findings: &mut Vec<Finding>) {
     // IMAGE_SCN_MEM_EXECUTE = 0x2000_0000, IMAGE_SCN_MEM_WRITE = 0x8000_0000.
     const MEM_EXECUTE: u32 = 0x2000_0000;
     const MEM_WRITE: u32 = 0x8000_0000;
 
     let mut rwx_reported = false;
-    for sec in &pe.sections {
-        let name = sec.name().unwrap_or("");
+    let mut has_unnamed_rwx = false;
+    for (idx, sec) in pe.sections.iter().enumerate() {
+        let raw_name = sec.name().unwrap_or("");
+        let name_owned = pe_section_display_name(sec, idx);
+        let name: &str = &name_owned;
+        let _ = raw_name;
         if let Some(label) = match_section_marker(name) {
             findings.push(
                 Finding::new(
@@ -256,6 +272,9 @@ fn scan_pe(pe: &PeFile, findings: &mut Vec<Finding>) {
         }
 
         let ch = sec.characteristics;
+        if raw_name.trim_matches('\0').is_empty() && (ch & MEM_EXECUTE != 0) && (ch & MEM_WRITE != 0) {
+            has_unnamed_rwx = true;
+        }
         if !rwx_reported && (ch & MEM_EXECUTE != 0) && (ch & MEM_WRITE != 0) {
             rwx_reported = true;
             findings.push(
@@ -298,6 +317,49 @@ fn scan_pe(pe: &PeFile, findings: &mut Vec<Finding>) {
                     format!("section `{name}` vsize={vsize:#x} rawsize=0 exec"),
                 )
                 .with_remediation("Dump the section after the unpacking stub runs."),
+            );
+        }
+    }
+
+    // Enigma Protector embeds taggant CRL URLs (enigmaprotector.com/taggant/*)
+    // in its certificate metadata and zeroes section names. The taggant URLs
+    // are protector metadata, not C2 - surface them once, as the packer
+    // signature they are.
+    if has_unnamed_rwx || rwx_reported {
+        const NEEDLE: &[u8] = b"enigmaprotector.com/taggant";
+        // Taggant URLs live in certificate metadata, which Enigma places in
+        // a section mid-file as often as in the tail overlay - search the
+        // whole file for ordinary sizes, head+tail for huge ones.
+        let mut found_at = None;
+        if bytes.len() <= 64 * 1024 * 1024 {
+            found_at = find_sub(bytes, NEEDLE);
+        } else {
+            let head_end = bytes.len().min(4 * 1024 * 1024);
+            found_at = find_sub(&bytes[..head_end], NEEDLE);
+            if found_at.is_none() {
+                let tail_start = bytes.len() - 16 * 1024;
+                found_at = find_sub(&bytes[tail_start..], NEEDLE).map(|o| tail_start + o);
+            }
+        }
+        if let Some(off) = found_at {
+            findings.push(
+                Finding::new(
+                    "packer-enigma-protector",
+                    Category::DynamicCode,
+                    Severity::High,
+                    Confidence::High,
+                    "Enigma Protector signature",
+                    "The binary carries Enigma Protector taggant CRL URLs \
+                     (enigmaprotector.com/taggant/*) in its certificate metadata, \
+                     the commercial protector's signer footprint. Combined with \
+                     unnamed writable+executable sections this is the classic \
+                     Enigma-packed shape: real code is virtualized/encrypted and \
+                     only materializes at runtime, so static findings describe \
+                     the stub, not the payload.",
+                    format!("enigmaprotector.com/taggant marker at file offset {off}"),
+                )
+                .with_offset(off as u64)
+                .with_remediation("Unpack with Enigma Protector unpacking tools or dump after the stub runs, then re-scan."),
             );
         }
     }

@@ -280,7 +280,52 @@ func nativeCredentialMetadata(value string) bool {
 	case "token_binding", "token_number", "tokens_parsed", "token_available":
 		return true
 	}
+	// Engine-runtime metadata masquerading as credentials (observed in
+	// libunity.so/libil2cpp.so): source paths and identifier names that
+	// merely contain the word "token" — il2cpp_*_token accessors,
+	// kVK_*_token key constants, EXTRA_*_TOKEN macros, the .NET
+	// PublicKeyToken field name, and ./Src/...cpp build paths. A real
+	// embedded secret is a value, not a multi-segment dictionary-word
+	// identifier; provider-family values never reach this gate.
+	if strings.EqualFold(value, "publickeytoken") {
+		return true
+	}
+	if strings.Contains(value, "/") {
+		for _, ext := range []string{".cpp", ".cc", ".cxx", ".c", ".h", ".hh", ".hpp", ".java", ".kt", ".kts", ".cs", ".m", ".mm", ".swift", ".rs", ".go", ".py", ".js", ".ts"} {
+			if strings.HasSuffix(strings.ToLower(value), ext) {
+				return true
+			}
+		}
+	}
+	if isTokenIdentifierName(value) {
+		return true
+	}
 	return false
+}
+
+// isTokenIdentifierName reports identifier-shaped names (letters, digits,
+// underscores) whose final underscore segment is the word "token", with at
+// least three segments - constant/function naming, not a secret value.
+func isTokenIdentifierName(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	parts := strings.Split(value, "_")
+	if len(parts) < 3 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+	}
+	return strings.EqualFold(parts[len(parts)-1], "token")
 }
 
 // Go reflection tables also contain unqualified field/method names such as

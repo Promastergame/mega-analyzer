@@ -4,7 +4,8 @@
   "rules": [
     {
       "id": "webview_ssl_bypass_proceed",
-      "title": "WebView SSL error bypass: SslErrorHandler.proceed() accepts an invalid certificate. In SSO/gov-auth flows this exposes the login page (and any ticket/token scraped from it) to MITM. Works across smali and Java sources; fires at the call site, so event-driven Kotlin that splits onReceivedSslError from the proceed() lambda is still caught.",
+      "title": "WebView SSL error bypass (SslErrorHandler.proceed())",
+      "description": "SslErrorHandler.proceed() accepts an invalid certificate. In SSO/gov-auth flows this exposes the login page (and any ticket/token scraped from it) to MITM. Works across smali and Java sources; fires at the call site, so event-driven Kotlin that splits onReceivedSslError from the proceed() lambda is still caught.",
       "severity": "high",
       "cvss": 7.4,
       "cwe": "cwe-295",

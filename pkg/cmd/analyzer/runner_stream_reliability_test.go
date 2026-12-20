@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestSandboxReliabilityStreamMissingTarget(t *testing.T) {
-	a := &App{opts: &CLIOptions{Target: filepath.Join(t.TempDir(), "missing.exe")}}
+	a := &App{opts: &CLIOptions{Target: filepath.Join(testutil.TempDir(t), "missing.exe")}}
 	var events []TelemetryEvent
 	err := a.runSandboxStreamSink(context.Background(), func(e TelemetryEvent) { events = append(events, e) })
 	if err == nil {
@@ -19,7 +20,7 @@ func TestSandboxReliabilityStreamMissingTarget(t *testing.T) {
 	}
 }
 func TestSandboxReliabilityFingerprint(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "fixture.txt")
+	p := filepath.Join(testutil.TempDir(t), "fixture.txt")
 	os.WriteFile(p, []byte("abc"), 0600)
 	m, s, n, err := hashSandboxSample(p)
 	if err != nil {

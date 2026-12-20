@@ -44,7 +44,7 @@
     </a>
     <nav class="nav" id="nav" aria-label="Tools"></nav>
     <div class="side-foot">
-      <div class="maker"><a class="maker-mark" href="https://mrbeast.art/projects/mega-analyzer/" target="_blank" rel="noopener noreferrer" title="Mega Analyzer on mrbeast.art" aria-label="Mega Analyzer on mrbeast.art"><img src="/static/mrbeast-mark.webp" width="32" height="32" alt=""></a><span>By Promaster<small class="foot-v" id="appVersion">v1.0.0-beta.3</small></span><a class="maker-support" id="supportLink" href="https://www.donationalerts.com/r/promastergame" target="_blank" rel="noopener noreferrer" title="Support the project" aria-label="Support the project on DonationAlerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg></a><a class="maker-src" href="https://mrbeast.art" target="_blank" rel="noopener noreferrer" title="Source code — mrbeast.art" aria-label="Source code: mrbeast.art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></svg></a></div>
+      <div class="maker"><a class="maker-mark" href="https://mrbeast.art/projects/mega-analyzer/" target="_blank" rel="noopener noreferrer" title="Mega Analyzer on mrbeast.art" aria-label="Mega Analyzer on mrbeast.art"><img src="/static/mrbeast-mark.webp" width="32" height="32" alt=""></a><span>By Promaster<small class="foot-v" id="appVersion">v1.0.0-beta.5</small></span><a class="maker-support" id="supportLink" href="https://www.donationalerts.com/r/promastergame" target="_blank" rel="noopener noreferrer" title="Support the project" aria-label="Support the project on DonationAlerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg></a><a class="maker-src" href="https://mrbeast.art" target="_blank" rel="noopener noreferrer" title="Source code — mrbeast.art" aria-label="Source code: mrbeast.art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></svg></a></div>
     </div>
   </aside>
 
@@ -206,7 +206,7 @@
               </div>
 
               <div class="sbx-capability-note" id="sbxLimitsNote"></div>
-              <details class="sbx-advanced"><summary><span>Execution, network &amp; capture</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></summary><div class="sbx-advanced-body">
+              <details class="sbx-advanced"><summary><span>Execution, network &amp; capture</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 5 7 7-7 7"/></svg></summary><div class="sbx-advanced-body">
               <div>
                 <div class="seg-lbl" style="margin-bottom:6px">Launch arguments</div>
                 <input class="out-i" id="sbxCmdArgs" aria-label="Launch arguments" placeholder="args passed to the sample on launch">
@@ -424,71 +424,87 @@
 
       <!-- settings grid (full only) -->
       <details class="advanced-settings" id="settingsGrid">
-        <summary class="settings-summary"><span class="summary-icon"><svg viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></span><span class="summary-title"><span data-i18n="modulesT">Modules &amp; output</span><span class="summary-sub" data-i18n="modulesS">Engines, MobSF, insights and export options</span></span><span class="summary-value" id="moduleSummary">Defaults</span><svg class="disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></summary>
+        <summary class="settings-summary"><span class="summary-icon"><svg viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></span><span class="summary-title"><span data-i18n="modulesT">Modules &amp; output</span><span class="summary-sub" data-i18n="modulesS">APK / DEX, native files, JS / Hermes and reports</span></span><span class="summary-value" id="moduleSummary">Defaults</span><svg class="disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 5 7 7-7 7"/></svg></summary>
         <div class="sg">
-        <div class="sc">
-          <div class="sc-hdr"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2 2M17.8 17.8l2 2M2 12h3M19 12h3M4.2 19.8l2-2M17.8 6.2l2-2"/></svg><span class="sc-hdr-t" data-i18n="enginesT">Analysis Engines</span></div>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg><span class="sc-hdr-t" data-i18n="apkMods">APK / DEX · Package</span><span class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
+          <div class="sc-body">
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-medium-all"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mBundle">Medium Bundle</span><span class="tr-desc" data-i18n="mBundleD">Play Store, SBOM, certs, perms, NIAP</span></span></label>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-sbom" checked><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="modSbom">SBOM</span><span class="tr-desc" data-i18n="modSbomD">List libraries and versions from .version files</span></span></label>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-cert-audit" checked><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="modCert">Signing certificate</span><span class="tr-desc" data-i18n="modCertD">Signing scheme and certificate validity</span></span></label>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-permmap"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="modPerm">Permission map</span><span class="tr-desc" data-i18n="modPermD">Compare declared permissions with code usage</span></span></label>
+          </div>
+        </details>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg><span class="sc-hdr-t" data-i18n="nativeMods">Native · .so / ELF / PE</span><span data-auto-native class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
+          <div class="sc-body">
+            <p class="module-note" data-i18n="nativeHint">Native files are detected automatically.</p>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-jni-bridge"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mJni">JNI Bridge</span><span class="tr-desc" data-i18n="mJniD">Java / DEX to native mapping</span></span></label>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-artifacts"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mArt">Artifacts Panel</span><span class="tr-desc" data-i18n="mArtD">Extract images / models / .so</span></span></label>
+          </div>
+        </details>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span class="sc-hdr-t" data-i18n="enginesT">Analysis Engines</span><span class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
           <div class="sc-body">
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-callgraph"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mCallgraph">Call Graph</span><span class="tr-desc" data-i18n="mCallgraphD">Method call tree for deeper detection</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-correlations"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mCorr">Cross-file Correlations</span><span class="tr-desc" data-i18n="mCorrD">Patterns spanning multiple files</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-deep-scan"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mDeep">Deep Bytecode Scan</span><span class="tr-desc" data-i18n="mDeepD">Instruction-level analysis pass</span></span></label>
-            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-medium-all"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mBundle">Medium Bundle</span><span class="tr-desc" data-i18n="mBundleD">Play Store, SBOM, certs, perms, NIAP</span></span></label>
           </div>
-        </div>
-
-        <div class="sc">
-          <div class="sc-hdr"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span class="sc-hdr-t" data-i18n="mobsfT">MobSF Suite</span></div>
+        </details>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10h16v11H4zM7 10V7a5 5 0 0 1 10 0v3"/></svg><span class="sc-hdr-t" data-i18n="mobsfT">MobSF Suite</span><span class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
           <div class="sc-body">
-                        <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-mobsf-all" checked><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mAll">Enable All MobSF</span><span class="tr-desc" data-i18n="mAllD">Turns on the 5 modules below</span></span></label>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-mobsf-all" checked><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mAll">Enable All MobSF</span><span class="tr-desc" data-i18n="mAllD">Turns on the 5 modules below</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-sast-rules"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl">SAST Rules <span class="tbg" id="sastCount"></span></span><span class="tr-desc" data-i18n="mSastD">CWE / OWASP / MASVS findings</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-trackers"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl">Trackers <span class="tbg2" id="trackerCount"></span></span><span class="tr-desc" data-i18n="mTrackD">Exodus Privacy database</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-nsc-audit"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mNsc">NSC Audit</span><span class="tr-desc">network_security_config.xml</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-manifest-audit"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mManifest">Manifest Audit</span><span class="tr-desc" data-i18n="mManifestD">Exported components, debuggable</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-apkid"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl">APKiD</span><span class="tr-desc" data-i18n="mApkidD">Packer / obfuscator fingerprint</span></span></label>
           </div>
-        </div>
-
-        <div class="sc">
-          <div class="sc-hdr"><svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span class="sc-hdr-t" data-i18n="insT">Insight Modules</span></div>
+        </details>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0"/></svg><span class="sc-hdr-t" data-i18n="insT">Insight Modules</span><span class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
           <div class="sc-body">
-                        <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-jni-bridge"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mJni">JNI Bridge</span><span class="tr-desc" data-i18n="mJniD">Java / DEX to native mapping</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-privacy"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mPriv">Privacy Score</span><span class="tr-desc" data-i18n="mPrivD">Sources / sinks, tracker SDKs</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-graph-explorer"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mGraph">Graph Explorer</span><span class="tr-desc" data-i18n="mGraphD">Interactive dependency graph</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-ml-patch"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mPatch">ML Smali Patcher</span><span class="tr-desc" data-i18n="mPatchD">Auto patch-point candidates</span></span></label>
           </div>
-        </div>
-
-        <div class="sc">
-          <div class="sc-hdr"><span class="sc-hdr-t" data-i18n="bundleT">JS / Hermes bundles</span></div>
+        </details>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg><span class="sc-hdr-t" data-i18n="bundleT">JS / Hermes bundles</span><span class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
           <div class="sc-body">
             <label class="tr"><span class="tri"><span class="tr-lbl" data-i18n="bundleBudget">Hermes export budget</span><select id="bundleBudget"><option value="large" data-i18n="budgetLarge">Large: 100k functions / 512 MiB text</option><option value="compact" data-i18n="budgetCompact">Compact: 5k functions / 64 MiB text</option></select></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-bundle-export" checked><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="bundleExport">Export bundle code / disassembly</span><span class="tr-desc" data-i18n="bundleExportD">Text JS → deobfuscated.js; Hermes → disassembly + metadata, NOT original JS</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-bundle-patches"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="bundlePatches">JS patch candidates (dry-run)</span><span class="tr-desc" data-i18n="bundlePatchesD">Download Markdown + JSON; Hermes scan-only, original never modified</span></span></label>
           </div>
-        </div>
-
-        <div class="sc">
-          <div class="sc-hdr"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg><span class="sc-hdr-t" data-i18n="outT">Output Options</span></div>
+        </details>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v6h18v-6"/></svg><span class="sc-hdr-t" data-i18n="apkExport">APK / DEX · Export</span><span class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
           <div class="sc-body">
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-save-decoded"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="saveDecoded">Save decoded APK / DEX</span><span class="tr-desc" data-i18n="saveDecodedD">Write Smali + decoded resources to decoded/ alongside reports; APK/DEX input only</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-java-view"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="javaView">Java pseudocode view</span><span class="tr-desc" data-i18n="javaViewD">Requires Save decoded APK or Decode mode; not original Java source</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-no-resources"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="noResources">Skip resource decoding</span><span class="tr-desc" data-i18n="noResourcesD">For decoded output only; analysis is unchanged</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-copy-original"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="copyOriginal">Copy original APK metadata</span><span class="tr-desc" data-i18n="copyOriginalD">Include original META-INF / unknown files in decoded output</span></span></label>
-            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-artifacts"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mArt">Artifacts Panel</span><span class="tr-desc" data-i18n="mArtD">Extract images / models / .so</span></span></label>
+          </div>
+        </details>
+        <details class="sc module-group">
+          <summary class="sc-hdr"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h6"/></svg><span class="sc-hdr-t" data-i18n="outT">Output Options</span><span class="module-count"></span><svg aria-hidden="true" class="disclosure-chevron" viewBox="0 0 24 24"><path d="m8.5 5 7 7-7 7"/></svg></summary>
+          <div class="sc-body">
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-fp-strict"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mFp">FP Strict Mode</span><span class="tr-desc" data-i18n="mFpD">Confirmed app / SDK risks only</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-no-image-blur"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mBlur">No Image Blur</span><span class="tr-desc" data-i18n="mBlurD">Disable blur on sensitive images</span></span></label>
             <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-gamemode"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mGame">Game Mode</span><span class="tr-desc" data-i18n="mGameD">XP, threat scoring, ranks</span></span></label>
+            <label class="tr"><span class="tsw"><input type="checkbox" class="fg" data-f="-sarif"><span class="ttrack"></span></span><span class="tri"><span class="tr-lbl" data-i18n="mSarif">SARIF</span><span class="tr-desc" data-i18n="mSarifD">Save analysis.sarif alongside the report</span></span></label>
           </div>
-        </div>
+        </details>
         </div>
       </details>
 
       <!-- tuning (full + machine-code + firmware) -->
       <details class="advanced-settings" id="tuning">
-        <summary class="settings-summary"><span class="summary-icon"><svg viewBox="0 0 24 24"><path d="M4 13h4l3-8 4 14 3-6h2"/></svg></span><span class="summary-title"><span data-i18n="repT">Report &amp; performance</span><span class="summary-sub" data-i18n="repS">Format, workers and execution limits</span></span><span class="summary-value" id="tuningSummary">Default report</span><svg class="disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></summary>
+        <summary class="settings-summary"><span class="summary-icon"><svg viewBox="0 0 24 24"><path d="M4 13h4l3-8 4 14 3-6h2"/></svg></span><span class="summary-title"><span data-i18n="repT">Report &amp; performance</span><span class="summary-sub" data-i18n="repS">Format, workers and execution limits</span></span><span class="summary-value" id="tuningSummary">Default report</span><svg class="disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 5 7 7-7 7"/></svg></summary>
         <div class="tuning-body">
         <div class="seg-wrap">
-          <div class="seg-lbl" data-i18n="repFmt">Report Format</div>
+          <div class="seg-lbl" data-i18n="repFmt">Report detail</div>
           <div class="seg" role="group" aria-label="Report format">
             <div class="seg-ind" id="segInd"></div>
             <button class="sbtn" data-v="" onclick="selSeg(this)" type="button" aria-pressed="false">auto</button>
@@ -498,8 +514,17 @@
             <button class="sbtn" data-v="all" onclick="selSeg(this)" type="button" aria-pressed="false">all</button>
           </div>
         </div>
+        <fieldset class="report-files">
+          <legend data-i18n="reportFiles">Report files</legend>
+          <div class="report-file-options">
+            <label><input id="exportHTML" type="checkbox" checked> HTML</label>
+            <label><input id="exportJSON" type="checkbox" checked> JSON</label>
+            <label><input id="exportMarkdown" type="checkbox" checked> Markdown</label>
+          </div>
+          <div class="pi2-desc" data-i18n="reportFilesD">The on-page findings summary uses JSON.</div>
+        </fieldset>
         <div class="div"></div>
-        <div class="pg">
+        <div class="pg report-performance">
           <div class="pi2">
             <div class="pi2-lbl" data-i18n="workers">Workers</div>
             <div class="rr"><input type="range" class="rng" id="w-r" aria-label="Workers" min="0" max="16" value="0" oninput="syncR('w')"><div class="rval" id="w-d">auto</div></div>
@@ -509,6 +534,19 @@
             <div class="pi2-lbl" data-i18n="timeout">Timeout</div>
             <div class="rr"><input type="range" class="rng" id="t-r" aria-label="Timeout" min="0" max="3600" step="30" value="300" oninput="syncR('t')"><div class="rval" id="t-d">300 s</div></div>
             <div class="pi2-desc" data-i18n="timeoutD">0 = no limit</div>
+          </div>
+          <div class="pi2">
+            <label class="pi2-lbl" for="memoryLimit" data-i18n="memoryLimit">Memory limit</label>
+            <select class="memory-limit" id="memoryLimit" aria-describedby="memoryLimitHint">
+              <option value="" data-i18n="memoryDefault">Analyzer default</option>
+              <option value="512">512 MiB</option>
+              <option value="1024">1 GiB</option>
+              <option value="2048">2 GiB</option>
+              <option value="4096">4 GiB</option>
+              <option value="8192">8 GiB</option>
+              <option value="16384">16 GiB</option>
+            </select>
+            <div class="pi2-desc" id="memoryLimitHint" data-i18n="memoryLimitD">Soft limit for Go-managed memory.</div>
           </div>
           <div class="pi2" id="fpWrap">
             <div class="pi2-lbl" data-i18n="fpMin">FP Min Score</div>
@@ -521,7 +559,7 @@
 
       <!-- output dir (always) -->
       <details class="advanced-settings" id="outRow">
-        <summary class="settings-summary"><span class="summary-icon"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10H3z"/></svg></span><span class="summary-title"><span data-i18n="saveT">Save results</span><span class="summary-sub" data-i18n="saveS">Each scan gets its own persistent folder</span></span><span class="summary-value mono" id="outputSummary">Workspace / Scans</span><svg class="disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></summary>
+        <summary class="settings-summary"><span class="summary-icon"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10H3z"/></svg></span><span class="summary-title"><span data-i18n="saveT">Save results</span><span class="summary-sub" data-i18n="saveS">Each scan gets its own persistent folder</span></span><span class="summary-value mono" id="outputSummary">Workspace / Scans</span><svg class="disclosure-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 5 7 7-7 7"/></svg></summary>
         <div class="output-body" id="savedOutputBody">
         <div class="outc" id="resultNameRow">
           <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>

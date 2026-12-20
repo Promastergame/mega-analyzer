@@ -1,5 +1,33 @@
 package apkloader
 
+import (
+	"unicode"
+	"unicode/utf8"
+)
+
+// textPrintablePercent reports the share of bytes belonging to printable
+// runes. Counting bytes against an ASCII-only printable set misclassifies
+// valid UTF-8 sources with Japanese/Russian comments or strings (each
+// multibyte rune counted as three "binary" bytes) as unknown_binary.
+func textPrintablePercent(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	printable := 0
+	for i := 0; i < len(data); {
+		r, size := utf8.DecodeRune(data[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		if unicode.IsPrint(r) || r == '\n' || r == '\r' || r == '\t' {
+			printable += size
+		}
+		i += size
+	}
+	return printable * 100 / len(data)
+}
+
 // IsWSHJScript identifies Windows Script Host APIs in source tokens rather
 // than in comments or quoted documentation. Known binary containers retain
 // their format even if they also contain textual script API names.
@@ -14,13 +42,7 @@ func classifyTextScript(data []byte) (javascript, wsh bool) {
 	if len(data) == 0 {
 		return false, false
 	}
-	printable := 0
-	for _, b := range data {
-		if b == '\n' || b == '\r' || b == '\t' || (b >= 0x20 && b < 0x7f) {
-			printable++
-		}
-	}
-	if printable*100/len(data) < 85 {
+	if textPrintablePercent(data) < 85 {
 		return false, false
 	}
 	var typedValue, saveToFile bool

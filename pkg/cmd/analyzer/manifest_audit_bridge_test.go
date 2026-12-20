@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestManifestAuditBridgePreservesDistinctComponentNames(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	const manifest = `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.app">
 <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
 <application android:allowBackup="false">
@@ -56,7 +57,7 @@ func TestManifestAuditBridgePreservesDistinctComponentNames(t *testing.T) {
 }
 
 func TestAPKIDSidecarSerializesUnmatchedDEXCoverage(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	for _, name := range []string{"classes.dex", "classes2.dex", "classes3.dex"} {
 		if err := os.WriteFile(filepath.Join(target, name), []byte("dex\n035\x00"), 0600); err != nil {
 			t.Fatal(err)

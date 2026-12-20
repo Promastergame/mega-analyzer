@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -173,6 +174,7 @@ func (a *App) handleMachineCode(absTarget string) error {
 	// would double-report every short digit run.
 	report.CrackPoints = apkloader.DetectNativeCrackPoints(data, absTarget)
 	report.Findings = append(report.Findings, nativeSecretsToFindings(apkloader.NativeSecretFindings(data, absTarget, a.opts.MCRevealSecrets, !rustRan))...)
+	augmentMachineCodeFindings(report, data, absTarget)
 
 	outDir := a.opts.Output
 	if outDir == "" {
@@ -206,7 +208,7 @@ func (a *App) handleMachineCode(absTarget string) error {
 		a.output.Info("PE: %d sections  entry 0x%x (%s)  overlay %d bytes  signature %s/%s",
 			len(report.PE.Sections), report.PE.EntryPointRVA,
 			emptyOrDash(report.PE.EntryPointSection), report.PE.OverlaySize,
-			emptyOrDash(report.PE.Signature.Status), emptyOrDash(report.PE.Signature.Integrity))
+			emptyOrDash(signatureStatusLabel(report.PE.Signature.Status)), emptyOrDash(report.PE.Signature.Integrity))
 	}
 	if report.DotNet != nil && report.DotNet.IsDotNet {
 		trunc := ""
@@ -219,7 +221,186 @@ func (a *App) handleMachineCode(absTarget string) error {
 			report.DotNet.ILMethodsWalked, len(report.DotNet.ILCallSites), trunc)
 	}
 
+	// A standalone machine-code run must produce the same main HTML/Markdown
+	// report as an APK run (with the machine-code section inside), not just
+	// the sidecar files under machine_code/ - otherwise the run looks like
+	// it silently stopped after the console summary.
+	if err := a.generateStandaloneMachineCodeReport(absTarget, report, outDir, elapsed); err != nil {
+		a.output.Warning("Full report generation failed (standalone machine-code reports were still written): %v", err)
+		return nil
+	}
+	a.output.PrintNextSteps(outDir, !a.opts.NoHTML, nil)
+
 	return nil
+}
+
+// generateStandaloneMachineCodeReport folds a standalone machine-code scan
+// into a regular AnalysisResult (findings as native artifacts so the typed
+// conversion, scoring and evidence graph treat them exactly like APK
+// native findings) and renders the main reports through generateReports.
+func (a *App) generateStandaloneMachineCodeReport(absTarget string, report *types.MachineCodeReport, outDir string, elapsed time.Duration) error {
+	result := types.NewAnalysisResult(absTarget)
+	// The target is a file, not a directory: artifact path normalization
+	// relativizes against TargetDir, which would collapse the exe name to
+	// "." in evidence locations.
+	result.TargetDir = filepath.Dir(absTarget)
+	result.Duration = types.Duration(elapsed)
+	result.Run = &types.RunMetadata{
+		Status:   "complete",
+		Identity: map[string]string{"target": filepath.Base(absTarget)},
+	}
+	if sum, ok := fileSHA256(absTarget); ok {
+		result.Run.ArtifactSHA256 = sum
+	}
+	result.MachineCodeReports = []types.MachineCodeReport{*report}
+	displayPath := filepath.Base(absTarget)
+	for _, f := range report.Findings {
+		artifact := types.ArtifactFinding{
+			Path:        displayPath,
+			Severity:    types.ParseSeverity(f.Severity),
+			Title:       f.Title,
+			Description: f.Description,
+			Line:        1,
+		}
+		if f.RuleID == "" {
+			// Embedded-secret findings from the offline classifier ride the
+			// same stages the extractor uses for them in APK scans.
+			artifact.Reason = f.Description
+			artifact.Payload = f.Evidence
+			artifact.Stages = []string{"native", "secret", "llmkeys"}
+		} else {
+			id := strings.TrimPrefix(f.RuleID, "native.")
+			artifact.Reason = fmt.Sprintf("[%s] %s: %s (Evidence: %s)", f.Category, f.Title, f.Description, f.Evidence)
+			artifact.Payload = f.Evidence
+			artifact.Stages = []string{"native-id: " + id, "native-category: " + f.Category, "native-assessment: " + f.Assessment}
+		}
+		if f.PayloadFull != nil {
+			artifact.PayloadFull = *f.PayloadFull
+		}
+		result.ArtifactFindings = append(result.ArtifactFindings, artifact)
+	}
+	if len(report.CrackPoints) > 0 {
+		result.CrackPoint = &types.CrackPointResult{Points: append([]types.CrackPoint(nil), report.CrackPoints...)}
+		high := 0
+		for _, cp := range report.CrackPoints {
+			if cp.Confidence >= crackPointHighConfidence {
+				high++
+			}
+			art := apkloader.CrackPointArtifact(cp, "native")
+			if art.Path == absTarget {
+				art.Path = displayPath
+			}
+			result.ArtifactFindings = append(result.ArtifactFindings, art)
+		}
+		result.CrackPoint.TotalHighConf = high
+	}
+	ctx, stop := a.setupContext()
+	defer stop()
+	return a.generateReports(ctx, result, outDir)
+}
+
+// augmentMachineCodeFindings adds container-level PE findings neither
+// engine emits on its own: disguised executables (MZ/PE under a data
+// extension) and large trailing overlays (SFX payloads hide past the last
+// section; a password-encrypted RAR5 overlay is a dropper staple).
+func augmentMachineCodeFindings(report *types.MachineCodeReport, data []byte, target string) {
+	if report == nil || report.PE == nil {
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(target))
+	if ext == ".bin" || ext == ".dat" || ext == ".tmp" {
+		report.Findings = append(report.Findings, types.MachineCodeFinding{
+			RuleID: "native.extension-mismatch", Category: "format", Assessment: "behavior",
+			Severity: "low", Confidence: "high",
+			Title:       "PE executable with misleading extension",
+			Description: fmt.Sprintf("File %q starts with MZ and parses as a PE image despite its %s extension", filepath.Base(target), ext),
+			Evidence:    fmt.Sprintf("extension=%s format=pe", ext),
+		})
+	}
+	var endRaw int64
+	for _, s := range report.PE.Sections {
+		if s.RawSize > 0 && int64(s.Raw+s.RawSize) > endRaw {
+			endRaw = int64(s.Raw + s.RawSize)
+		}
+	}
+	if endRaw <= 0 || endRaw >= int64(len(data)) {
+		return
+	}
+	overlay := int64(len(data)) - endRaw
+	// Absolute floor first: a >80% tail on a tiny file is just a small PE,
+	// not a stuffed SFX container.
+	if overlay < 1<<20 || (overlay <= 5<<20 && overlay*100 <= int64(len(data))*80) {
+		return
+	}
+	sev, title, desc := "medium", "Large PE trailing overlay",
+		fmt.Sprintf("%d bytes (%.0f%% of the file) sit past the last section's raw data at offset %#x. Legitimate overlays are Authenticode certificates or debug data; a multi-megabyte opaque tail is where SFX droppers append their payload archive.",
+			overlay, float64(overlay)*100/float64(len(data)), endRaw)
+	if isRar5, encrypted := rar5OverlayAt(data, endRaw); isRar5 && encrypted {
+		sev, title = "critical", "Password-encrypted RAR5 SFX overlay"
+		desc += " The overlay starts with a RAR5 signature whose first encryption header carries HEAD_CRYPT - a password-protected archive appended to the PE (classic SFX dropper shape)."
+	} else if isRar5 {
+		sev, title = "high", "RAR5 archive overlay"
+		desc += " The overlay starts with a RAR5 signature - an appended archive payload (SFX shape)."
+	}
+	off := uint64(endRaw)
+	report.Findings = append(report.Findings, types.MachineCodeFinding{
+		RuleID: "native.pe-large-overlay", Category: "packing", Assessment: "behavior",
+		Severity: sev, Confidence: "high",
+		Title:       title,
+		Description: desc,
+		Evidence:    fmt.Sprintf("overlay_offset=%#x overlay_size=%d", endRaw, overlay),
+		FileOffset:  &off,
+	})
+}
+
+// rar5OverlayAt reports whether a RAR5 signature sits at off and whether
+// its header chain contains a password-encryption header (HEAD_TYPE=4 with
+// HEAD_CRYPT flag 0x04). VINT coding: 7 bits per byte, little-endian groups.
+func rar5OverlayAt(data []byte, off int64) (isRar5, encrypted bool) {
+	magic := []byte{'R', 'a', 'r', 0x21, 0x1a, 0x07, 0x01, 0x00}
+	if off < 0 || off+int64(len(magic)) > int64(len(data)) || !bytes.Equal(data[off:off+int64(len(magic))], magic) {
+		return false, false
+	}
+	pos := off + int64(len(magic))
+	for i := 0; i < 8 && pos < int64(len(data)); i++ {
+		hdrStart := pos
+		headSize, n := readRarVint(data[pos:])
+		if n == 0 || headSize == 0 {
+			break
+		}
+		sizeLen := n
+		pos += int64(n)
+		headType, n := readRarVint(data[pos:])
+		if n == 0 {
+			break
+		}
+		pos += int64(n)
+		headFlags, n := readRarVint(data[pos:])
+		if n == 0 {
+			break
+		}
+		pos += int64(n)
+		if headType == 4 && headFlags&0x04 != 0 {
+			return true, true
+		}
+		next := hdrStart + int64(sizeLen) + int64(headSize)
+		if next <= hdrStart || next > int64(len(data)) {
+			break
+		}
+		pos = next
+	}
+	return true, false
+}
+
+func readRarVint(b []byte) (uint64, int) {
+	var v uint64
+	for i := 0; i < len(b) && i < 10; i++ {
+		v |= uint64(b[i]&0x7f) << (7 * i)
+		if b[i]&0x80 == 0 {
+			return v, i + 1
+		}
+	}
+	return 0, 0
 }
 
 // nativeSecretsToFindings converts offline-classifier secret findings into
@@ -250,7 +431,21 @@ func nativeScanWithFallback(data []byte) (*apkloader.NativeScanReport, bool, []s
 		return resolveNativeScan(data, nil, nil)
 	}
 	scan, err := apkloader.ScanNativeWithRust(data)
-	return resolveNativeScan(data, scan, err)
+	scan, rustRan, notes := resolveNativeScan(data, scan, err)
+	// The Rust report carries no structured PE metadata; attach the Go
+	// peinspect projection so section tables, overlay size, signature and
+	// .NET info survive regardless of which engine produced the findings.
+	if scan != nil && scan.PE == nil {
+		if meta, perr := peinspect.Inspect(data); perr == nil && meta != nil {
+			scan.PE = meta
+			if scan.DotNet == nil {
+				if dn, derr := peinspect.ParseDotNet(data); derr == nil {
+					scan.DotNet = dn
+				}
+			}
+		}
+	}
+	return scan, rustRan, notes
 }
 
 func resolveNativeScan(data []byte, scan *apkloader.NativeScanReport, err error) (*apkloader.NativeScanReport, bool, []string) {
@@ -392,11 +587,31 @@ func renderMachineCodeMarkdown(r *types.MachineCodeReport) string {
 
 	b.WriteString("## Hardening posture\n\n")
 	b.WriteString("| Mitigation | Status |\n|---|---|\n")
-	fmt.Fprintf(&b, "| NX / DEP | %s |\n", boolPtrStatus(r.Hardening.NX))
-	fmt.Fprintf(&b, "| PIE / ASLR | %s |\n", boolPtrStatus(r.Hardening.PIE))
-	fmt.Fprintf(&b, "| RELRO | %s |\n", emptyOrDash(r.Hardening.Relro))
-	fmt.Fprintf(&b, "| Stack canary | %s |\n", boolPtrStatus(r.Hardening.StackCanary))
-	fmt.Fprintf(&b, "| FORTIFY_SOURCE | %s |\n", boolPtrStatus(r.Hardening.FortifySource))
+	if strings.EqualFold(r.Format, "pe") {
+		cfgStatus := "unknown"
+		authenticode := "unsigned / unknown"
+		if r.PE != nil {
+			if r.PE.CFGEnabled() {
+				cfgStatus = "enabled"
+			} else if r.PE.LoadConfigPresent {
+				cfgStatus = "missing"
+			}
+			if r.PE.Signature.Status != "" {
+				authenticode = signatureStatusLabel(r.PE.Signature.Status)
+			}
+		}
+		fmt.Fprintf(&b, "| DEP / NX | %s |\n", boolPtrStatus(r.Hardening.NX))
+		fmt.Fprintf(&b, "| ASLR (DYNAMICBASE) | %s |\n", boolPtrStatus(r.Hardening.PIE))
+		fmt.Fprintf(&b, "| CFG (Guard CF) | %s |\n", cfgStatus)
+		fmt.Fprintf(&b, "| Stack canary (/GS) | %s |\n", boolPtrStatus(r.Hardening.StackCanary))
+		fmt.Fprintf(&b, "| Authenticode | %s |\n", authenticode)
+	} else {
+		fmt.Fprintf(&b, "| NX / DEP | %s |\n", boolPtrStatus(r.Hardening.NX))
+		fmt.Fprintf(&b, "| PIE / ASLR | %s |\n", boolPtrStatus(r.Hardening.PIE))
+		fmt.Fprintf(&b, "| RELRO | %s |\n", emptyOrDash(r.Hardening.Relro))
+		fmt.Fprintf(&b, "| Stack canary | %s |\n", boolPtrStatus(r.Hardening.StackCanary))
+		fmt.Fprintf(&b, "| FORTIFY_SOURCE | %s |\n", boolPtrStatus(r.Hardening.FortifySource))
+	}
 	fmt.Fprintf(&b, "| Stripped | %s |\n", boolPtrStatus(r.Hardening.Stripped))
 	fmt.Fprintf(&b, "| W^X violations | %d |\n\n", r.Hardening.WxSections)
 
@@ -489,7 +704,7 @@ func renderMachineCodePESection(b *strings.Builder, pe *peinspect.Metadata) {
 		b.WriteString("\n")
 	}
 	sig := pe.Signature
-	fmt.Fprintf(b, "- **Signature**: %s / integrity %s", emptyOrDash(sig.Status), emptyOrDash(sig.Integrity))
+	fmt.Fprintf(b, "- **Signature**: %s / integrity %s", emptyOrDash(signatureStatusLabel(sig.Status)), emptyOrDash(sig.Integrity))
 	if sig.Signer != "" {
 		fmt.Fprintf(b, " by %s", sig.Signer)
 	}
@@ -562,6 +777,16 @@ func boolPtrStatus(b *bool) string {
 	default:
 		return "missing"
 	}
+}
+
+// signatureStatusLabel maps the peinspect status to the human label: an
+// absent embedded signature is "unsigned"; "invalid" stays reserved for a
+// present-but-broken signature blob.
+func signatureStatusLabel(status string) string {
+	if status == "absent" {
+		return "unsigned"
+	}
+	return status
 }
 
 func emptyOrDash(s string) string {
@@ -703,6 +928,7 @@ func (a *App) runMachineCodeSidecar(targetDir, outputDir string) ([]types.Machin
 		// comment in handleMachineCode) to avoid double-reporting.
 		report.CrackPoints = apkloader.DetectNativeCrackPoints(data, soPath)
 		report.Findings = append(report.Findings, nativeSecretsToFindings(apkloader.NativeSecretFindings(data, soPath, a.opts.MCRevealSecrets, !rustRan))...)
+		augmentMachineCodeFindings(&report, data, soPath)
 
 		saveReport(&report)
 		a.output.Success("  %s → score %d/100, %d findings", filepath.Base(soPath), report.Score, len(report.Findings))

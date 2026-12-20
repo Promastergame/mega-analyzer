@@ -19,6 +19,13 @@ func apkidMatchIndicator(m apkid.Match, result *types.AnalysisResult) (types.Sev
 	if m.ID == "obfuscator.r8_optimizing" || m.Category == apkid.CategoryCompiler {
 		return types.SeverityInfo, "Standard Android build-toolchain inventory"
 	}
+	// Unity's runtime and crash handler (Breakpad lineage) embed
+	// /proc/self/status, TracerPid and PTRACE_EVENT_* strings in
+	// libunity.so/libil2cpp.so. An anti-debug fingerprint matched only
+	// inside the engine library is not attributed app anti-debug behavior.
+	if (m.Category == apkid.CategoryAntiDebug || m.Category == apkid.CategoryAntiDisasm) && isUnityEngineLibrary(m.File) {
+		return types.SeverityInfo, "Engine runtime fingerprint in Unity library (crash-handler /proc and ptrace-event strings); not attributed app anti-debug behavior"
+	}
 	if m.Category != apkid.CategoryManipulator && m.Category != apkid.CategoryAntiVM {
 		return apkidIndicatorSeverity(m.Category), ""
 	}
@@ -54,6 +61,11 @@ func apkidMatchIndicator(m apkid.Match, result *types.AnalysisResult) (types.Sev
 		return types.SeverityMedium, "Build/emulator check attributed to an app method in the matched entry"
 	}
 	return types.SeverityInfo, "SDK or unattributed API fingerprint; no app-owned behavior confirmed in the matched entry"
+}
+
+func isUnityEngineLibrary(file string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(file, "\\", "/"))
+	return strings.Contains(lower, "libunity.so") || strings.Contains(lower, "libil2cpp.so")
 }
 
 func apkidSourceMatches(path string, file *types.FileAnalysis, target string) bool {

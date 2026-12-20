@@ -183,18 +183,26 @@ type RecoveredArtifactSummary struct {
 // CodeRecoverySummary records additional code that ordinary archive/file
 // coverage cannot see. Unresolved or budgeted sources make the verdict partial.
 type CodeRecoverySummary struct {
-	Status               string                        `json:"status"`
-	DEXPayloads          int                           `json:"dex_payloads"`
-	APKPayloads          int                           `json:"apk_payloads"`
-	NativePayloads       int                           `json:"native_payloads"`
-	ConfigPayloads       int                           `json:"config_payloads"`
-	DecodedStrings       int                           `json:"decoded_strings"`
-	RecoveredClasses     int                           `json:"recovered_classes"`
-	RecoveredMethods     int                           `json:"recovered_methods"`
-	UnresolvedSources    int                           `json:"unresolved_sources"`
-	Budgeted             int                           `json:"budgeted"`
-	Bytes                int64                         `json:"bytes"`
-	Artifacts            []RecoveredArtifact           `json:"artifacts,omitempty"`
+	Status            string              `json:"status"`
+	DEXPayloads       int                 `json:"dex_payloads"`
+	APKPayloads       int                 `json:"apk_payloads"`
+	NativePayloads    int                 `json:"native_payloads"`
+	ConfigPayloads    int                 `json:"config_payloads"`
+	DecodedStrings    int                 `json:"decoded_strings"`
+	RecoveredClasses  int                 `json:"recovered_classes"`
+	RecoveredMethods  int                 `json:"recovered_methods"`
+	UnresolvedSources int                 `json:"unresolved_sources"`
+	Budgeted          int                 `json:"budgeted"`
+	Bytes             int64               `json:"bytes"`
+	Artifacts         []RecoveredArtifact `json:"artifacts,omitempty"`
+	// KnownAssetArchives records media-named assets that container magic
+	// proves are ordinary distribution archives of a known runtime layout —
+	// legacy Ren'Py Android builds store the whole game tree as a tar/zip
+	// under assets/private.mp3 (mp3 avoids aapt recompression; org.renpy.android
+	// unpacks it with jtar on first run). Such an asset is classified and
+	// listed by entries, so it must not manufacture a partial-coverage
+	// recovery-budget issue. Its file bodies are not code-recovered.
+	KnownAssetArchives   []KnownAssetArchive           `json:"known_asset_archives,omitempty"`
 	Issues               []CodeRecoveryIssue           `json:"issues,omitempty"`
 	HighEntropyAssets    []HighEntropyAsset            `json:"high_entropy_assets,omitempty"`
 	UnresolvedComponents []UnresolvedManifestComponent `json:"unresolved_components,omitempty"`
@@ -220,6 +228,19 @@ type UnresolvedManifestComponent struct {
 type CodeRecoveryIssue struct {
 	Source string `json:"source"`
 	Reason string `json:"reason"`
+}
+
+// KnownAssetArchive describes a media-named asset classified by validated
+// container magic (see CodeRecoverySummary.KnownAssetArchives).
+type KnownAssetArchive struct {
+	Path      string   `json:"path"`
+	Format    string   `json:"format"` // tar | zip | tar.gz
+	Size      int64    `json:"size"`
+	Entries   int      `json:"entries,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+	RenPy     bool     `json:"renpy,omitempty"`
+	Evidence  []string `json:"evidence,omitempty"`
+	Sample    []string `json:"sample_entries,omitempty"`
 }
 
 type DeobfuscationResult struct {

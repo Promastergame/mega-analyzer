@@ -121,13 +121,15 @@ func validateWorkspaceScanFlags(args []string) ([]string, error) {
 		"-apkid": true, "-artifacts": true, "-callgraph": true, "-correlations": true, "-deep-scan": true,
 		"-fp-strict": true, "-gamemode": true, "-graph-explorer": true, "-jni-bridge": true, "-manifest-audit": true,
 		"-medium-all": true, "-ml-patch": true, "-mobsf-all": true, "-no-image-blur": true, "-nsc-audit": true,
+		"-sbom": true, "-cert-audit": true, "-permmap": true,
 		"-privacy": true, "-sarif": true, "-sast-rules": true, "-top5": true, "-trackers": true,
 		"-i-own-this-target": true, "-lab-mode": true,
 		"-bundle-export": true, "-bundle-patches": true, "-save-decoded": true,
 		"-java-view": true, "-no-resources": true, "-no-smali": true,
 		"-copy-original": true, "-standalone": true,
+		"-no-html": true, "-no-json": true, "-no-md": true,
 	}
-	values := map[string]bool{"-profile": true, "-report": true, "-workers": true, "-timeout": true, "-fp-min-score": true, "-bundle-budget": true}
+	values := map[string]bool{"-profile": true, "-report": true, "-workers": true, "-timeout": true, "-fp-min-score": true, "-bundle-budget": true, "-mem-limit-mb": true}
 	if len(args) > 100 {
 		return nil, fmt.Errorf("too many scan options")
 	}
@@ -175,7 +177,12 @@ func validateWorkspaceScanFlags(args []string) ([]string, error) {
 		if len(value) > 64 || !isSafeArg(value) {
 			return nil, fmt.Errorf("invalid value for %s", key)
 		}
-		if key == "-bundle-budget" {
+		if key == "-mem-limit-mb" {
+			limit, err := strconv.Atoi(value)
+			if err != nil || limit < 0 || limit > 1048576 {
+				return nil, fmt.Errorf("invalid memory limit in MiB")
+			}
+		} else if key == "-bundle-budget" {
 			if value != "compact" && value != "large" {
 				return nil, fmt.Errorf("invalid bundle budget")
 			}

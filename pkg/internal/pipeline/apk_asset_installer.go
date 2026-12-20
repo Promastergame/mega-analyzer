@@ -50,7 +50,23 @@ func apkAssetEntropyFindings(result *types.AnalysisResult) []finding.Finding {
 			}
 		}
 	}
-	if cluster >= 5 {
+	if cluster >= 5 && hasPairIPLibrary(result) {
+		// Google Pairip ships protected bytecode as exactly this shape:
+		// many small random-named extensionless assets/*. The presence of
+		// the Pairip runtime library reclassifies the cluster from a
+		// payload-sharding dropper signal to protection inventory.
+		description := fmt.Sprintf("%d extensionless assets under assets/ carry high entropy (> 7.0 bits/byte): %s. libpairipcore.so is present, so this cluster matches Google Play Pairip protected-bytecode assets rather than payload sharding.",
+			cluster, strings.Join(clusterNames, "; "))
+		item := finding.FromLegacy(finding.LegacyInput{
+			RuleID: "android.asset.pairip_cluster", Detector: "apk_asset_inventory", Kind: finding.KindInventory,
+			Category: string(types.CategoryEncryptedData), Title: "Google Pairip protection asset cluster", Description: description,
+			Severity: "info", Confidence: 0.8, EvidenceType: "asset_entropy_cluster", Evidence: description,
+			Location: finding.Location{File: "assets"},
+		})
+		item.Explanation = &finding.Explanation{Status: "observation", Summary: description,
+			Limitations: []string{"Pairip asset presence does not prove the surrounding APK is unmodified; signing and license evidence are assessed separately."}}
+		items = append(items, item)
+	} else if cluster >= 5 {
 		description := fmt.Sprintf("%d opaque extensionless assets under assets/ carry high entropy (> 7.0 bits/byte): %s. Payload-sharding droppers cut an encrypted payload into small random-named chunks to bypass size-based triage.",
 			cluster, strings.Join(clusterNames, "; "))
 		item := finding.FromLegacy(finding.LegacyInput{
@@ -182,6 +198,25 @@ func encryptedAssetInstallerFinding(result *types.AnalysisResult, findings []fin
 		}
 	}
 	return nil
+}
+
+// hasPairIPLibrary reports whether any scanned file or artifact finding
+// references Google's Pairip runtime (libpairipcore.so).
+func hasPairIPLibrary(result *types.AnalysisResult) bool {
+	if result == nil {
+		return false
+	}
+	for p := range result.Files {
+		if strings.Contains(strings.ToLower(p), "libpairipcore.so") {
+			return true
+		}
+	}
+	for _, a := range result.ArtifactFindings {
+		if strings.Contains(strings.ToLower(a.Path), "libpairipcore.so") {
+			return true
+		}
+	}
+	return false
 }
 
 func declaredAPKPermission(result *types.AnalysisResult, name string) (finding.Evidence, bool) {

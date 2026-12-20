@@ -48,6 +48,40 @@ func TestMachineGeneratedIdentifierFindingSkipsKnownLibraries(t *testing.T) {
 	}
 }
 
+// Regression: a completed GNN run on a scan whose embedded-recovery stage
+// never created a CodeRecovery summary used to panic with a nil-pointer
+// dereference at the HighEntropyAssets check.
+func TestGNNStaticMismatchFindingNilCodeRecovery(t *testing.T) {
+	diag := &types.GNNDiagnostics{Status: "complete", MethodsProcessed: 120, AcceptedFindings: 0}
+
+	// Dynamic-load evidence alone still yields the finding.
+	res := &types.AnalysisResult{
+		GNNDiagnostics: diag,
+		Files: map[string]*types.FileAnalysis{
+			"smali/com/example/Stub.smali": {
+				IsAppCode: true,
+				Matches:   []types.Match{{Categorized: types.Categorized{Category: types.CategoryDynamicLoad}}},
+			},
+		},
+	}
+	if item := gnnStaticMismatchFinding(res); item == nil {
+		t.Fatal("expected mismatch finding from dynamic-load evidence with nil CodeRecovery")
+	}
+
+	// Coverage-counter evidence alone also yields it.
+	res = &types.AnalysisResult{GNNDiagnostics: diag}
+	res.Coverage.SkippedAPKResources = 3
+	if item := gnnStaticMismatchFinding(res); item == nil {
+		t.Fatal("expected mismatch finding from skipped resources with nil CodeRecovery")
+	}
+
+	// No static evidence at all: plain nil, no panic.
+	res = &types.AnalysisResult{GNNDiagnostics: diag}
+	if item := gnnStaticMismatchFinding(res); item != nil {
+		t.Fatalf("expected no finding without static evidence, got %+v", item)
+	}
+}
+
 func TestGNNStaticMismatchFinding(t *testing.T) {
 	res := &types.AnalysisResult{
 		GNNDiagnostics: &types.GNNDiagnostics{

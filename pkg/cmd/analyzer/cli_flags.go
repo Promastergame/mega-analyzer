@@ -84,6 +84,7 @@ func (p *CLIParser) Parse(args []string) (*CLIOptions, error) {
 	p.fs.BoolVar(&opts.NoProfile, "no-profile", false, "Do not load settings from profile files")
 	p.fs.BoolVar(&opts.JSON, "json", false, "Output as JSON to stdout")
 	p.fs.BoolVar(&opts.NoHTML, "no-html", false, "Skip HTML report generation")
+	p.fs.BoolVar(&opts.NoMarkdown, "no-md", false, "Skip Markdown report generation")
 	p.fs.BoolVar(&opts.NoJSON, "no-json", false,
 		"Accepted for compatibility: analysis.json is off unless -json-export opts in")
 	p.fs.StringVar(&opts.JSONExport, "json-export", "",

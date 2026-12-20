@@ -88,6 +88,7 @@ func (p *Pipeline) buildTypedFindings() {
 	items = append(items, apkArchiveObservations(p.result)...)
 	items = append(items, resourceSocialEngineeringFindings(p.result)...)
 	items = append(items, apkAssetEntropyFindings(p.result)...)
+	items = append(items, renPyAssetArchiveFindings(p.result)...)
 	items = append(items, axmlChunkBombFindings(p.result)...)
 	items = append(items, phantomComponentFindings(p.result)...)
 	items = append(items, vpnBlackholeFinding(p.result)...)
@@ -142,10 +143,26 @@ func (p *Pipeline) buildTypedFindings() {
 		p.result.FindingsByKind[item.Kind]++
 	}
 	p.result.RiskProfile = rating.ComputeResultProfile(p.result)
+	alignArtifactSeverities(p.result)
 	// buildManifestReachability above has consumed the auxiliary class index.
 	// It can contain files omitted from the public result, so retaining it only
 	// prolongs the lifetime of a second copy of the class metadata.
 	p.androidCodeIndex = nil
+}
+
+// alignArtifactSeverities rewrites each raw artifact severity to the
+// severity its typed finding was assessed at. The Binary analysis section
+// renders artifacts verbatim; without this, a finding demoted to INFO
+// inventory in Finding details (e.g. LVL license bypass, engine-library
+// string hits) keeps its raw CRITICAL/MEDIUM badge there.
+func alignArtifactSeverities(result *types.AnalysisResult) {
+	if result == nil {
+		return
+	}
+	for i := range result.ArtifactFindings {
+		item := typedFindingFromArtifact(result.ArtifactFindings[i])
+		result.ArtifactFindings[i].Severity = types.ParseSeverity(item.Severity)
+	}
 }
 
 // dedupeManifestCleartext drops the legacy INFO review candidates that
@@ -215,6 +232,10 @@ func RefreshTypedFindings(result *types.AnalysisResult) {
 	existing := result.Findings
 	p := &Pipeline{result: result}
 	p.buildTypedFindings()
+	// Late sidecar artifacts (e.g. sastrules LVL bypass) land after the
+	// pipeline finalize that first built the Piracy verdict; rebuild it so
+	// their evidence is not stranded outside Piracy indicators.
+	p.buildPiracyAnalysis()
 	existing = normalizeBehaviorObservations(existing)
 	existing = normalizeRootProfilingFindings(result, existing)
 	observations := make(map[string]finding.Finding)
@@ -255,6 +276,11 @@ func RefreshTypedFindings(result *types.AnalysisResult) {
 	// reproduced while the merge retained the previous copy.
 	result.Findings = dedupeManifestCleartext(result.Findings)
 	downgradeTamperedPackerIndicator(result)
+	// The first pass may classify the Pairip bytecode cluster as an opaque
+	// payload-sharding dropper before the native Pairip library artifact is
+	// attached; the refresh pass reclassifies it as protection inventory.
+	// The reclassification supersedes the stale cluster verdict.
+	result.Findings = suppressSupersededOpaqueCluster(result.Findings)
 	result.Findings = finding.Dedupe(result.Findings)
 	annotateReachability(result)
 	result.FindingsByKind = make(map[finding.Kind]int)
@@ -265,6 +291,26 @@ func RefreshTypedFindings(result *types.AnalysisResult) {
 	}
 	result.RiskProfile = rating.ComputeResultProfile(result)
 	prioritizeCanonicalHotspots(result)
+}
+
+func suppressSupersededOpaqueCluster(items []finding.Finding) []finding.Finding {
+	hasPairIP := false
+	for _, item := range items {
+		if item.RuleID == "android.asset.pairip_cluster" {
+			hasPairIP = true
+			break
+		}
+	}
+	if !hasPairIP {
+		return items
+	}
+	kept := items[:0]
+	for _, item := range items {
+		if item.RuleID != "android.asset.opaque_cluster" {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 // buildPiracyAnalysis reconstructs the typed piracy result after parallel file
@@ -305,6 +351,7 @@ func (p *Pipeline) buildPiracyAnalysis() {
 			source := "pipeline"
 			siteName, siteDomain := "", ""
 			strength := piracy.SignalStrength("")
+			weight := 1.0
 			var riskTags []string
 			if meta != nil {
 				if value := meta[piracyMetaType]; value != "" {
@@ -316,6 +363,11 @@ func (p *Pipeline) buildPiracyAnalysis() {
 				siteName = meta[piracyMetaSiteName]
 				siteDomain = meta[piracyMetaSiteDomain]
 				strength = piracy.SignalStrength(meta[piracyMetaStrength])
+				if value := meta[piracyMetaWeight]; value != "" {
+					if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed > 0 {
+						weight = parsed
+					}
+				}
 				if tags := strings.Trim(meta[piracyMetaRiskTags], ", "); tags != "" {
 					riskTags = strings.Split(tags, ",")
 				}
@@ -325,7 +377,7 @@ func (p *Pipeline) buildPiracyAnalysis() {
 			description := strings.TrimPrefix(match.Context, "Piracy: ")
 			findings = append(findings, piracy.Finding{
 				Type: typ, Source: source, Pattern: pattern,
-				Location: match.File, Line: match.Line, Confidence: confidence,
+				Location: match.File, Line: match.Line, Confidence: confidence, Weight: weight,
 				Strength: strength, Description: description, RiskTags: riskTags,
 				SiteName: siteName, SiteDomain: siteDomain,
 			})
@@ -334,9 +386,68 @@ func (p *Pipeline) buildPiracyAnalysis() {
 				Type:           typ, Source: source, Pattern: pattern, Confidence: confidence,
 				Description: description, SiteName: siteName, SiteDomain: siteDomain,
 			})
-			if siteName != "" {
+			// Mirror piracy.trackSite: root-tool references (Magisk)
+			// are root-check evidence, not distribution sites, even
+			// when a pipeline match carries the site name metadata.
+			if siteName != "" && !strings.EqualFold(strings.TrimSpace(siteName), "magisk") {
 				sites[siteName] = struct{}{}
 			}
+		}
+	}
+
+	// Sidecar and signing evidence the per-file piracy detector cannot see:
+	// a neutralized Google LVL license check (sastrules artifact) is direct
+	// proof of a cracked paid app, and a signing certificate naming a known
+	// warez distributor (CN=5play.ru) attributes the repack. Without this
+	// link both stay stranded outside the Piracy verdict.
+	for _, artifact := range p.result.ArtifactFindings {
+		// No severity gate: the bracket is emitted only by the CRITICAL
+		// dex_lvl_license_bypass sastrules rule, and artifact severities
+		// are later aligned to the typed inventory assessment (INFO),
+		// which must not hide the evidence from this verdict on refresh.
+		if !strings.HasPrefix(artifact.Reason, "[dex_lvl_license_bypass]") {
+			continue
+		}
+		description := strings.TrimSpace(strings.TrimPrefix(artifact.Reason, "[dex_lvl_license_bypass]"))
+		// The reason ends with "(<file>:<line>)"; the location already
+		// lives in Location/Line, and the Pattern shown to users should be
+		// the crack description, not the smali path.
+		if idx := strings.LastIndex(description, " ("); idx > 0 && strings.HasSuffix(description, ")") {
+			description = strings.TrimSpace(description[:idx])
+		}
+		source := "sast_rules:dex_lvl_license_bypass"
+		findings = append(findings, piracy.Finding{
+			Type: "crack", Source: source, Pattern: description,
+			Location: artifact.Path, Line: artifact.Line, Confidence: 0.95, Weight: 1.0,
+			Strength: piracy.StrengthCritical, Description: description,
+		})
+		reportFindings = append(reportFindings, types.PiracyFinding{
+			SourceLocation: types.SourceLocation{File: artifact.Path, Line: artifact.Line},
+			Type:           "crack", Source: source, Pattern: description, Confidence: 0.95,
+			Description: description,
+		})
+	}
+	if p.result.Run != nil && p.result.Run.APKSigning != nil {
+		seenCertSites := make(map[string]bool)
+		for _, cert := range p.result.Run.APKSigning.Certificates {
+			siteName, domain, ok := certPiracySiteMatch(cert.Subject)
+			if !ok || seenCertSites[domain] {
+				continue
+			}
+			seenCertSites[domain] = true
+			description := fmt.Sprintf("Signing certificate subject %q names known piracy site %s (%s); the APK was signed by that distributor", cert.Subject, siteName, domain)
+			findings = append(findings, piracy.Finding{
+				Type: "site", Source: "apk_signing_certificate", Pattern: domain,
+				Location: "APK signing certificate", Confidence: 0.9, Weight: 1.0,
+				Strength: piracy.StrengthStrong, Description: description,
+				SiteName: siteName, SiteDomain: domain,
+			})
+			reportFindings = append(reportFindings, types.PiracyFinding{
+				SourceLocation: types.SourceLocation{File: "APK signing certificate"},
+				Type:           "site", Source: "apk_signing_certificate", Pattern: domain, Confidence: 0.9,
+				Description: description, SiteName: siteName, SiteDomain: domain,
+			})
+			sites[siteName] = struct{}{}
 		}
 	}
 
@@ -352,6 +463,59 @@ func (p *Pipeline) buildPiracyAnalysis() {
 		Confidence: score.FinalConfidence,
 		Risk:       pipelineRiskLevel(score.RiskLevel),
 	}
+}
+
+// certPiracySiteMatch reports whether a signing-certificate subject names
+// a known piracy site (domain, pattern, or alias), using the same site
+// database as the piracy detector. Subjects look like
+// "CN=5play.ru,O=5play.ru".
+func certPiracySiteMatch(subject string) (siteName, domain string, ok bool) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return "", "", false
+	}
+	detector := loadPiracyDetector()
+	if detector == nil {
+		return "", "", false
+	}
+	lower := strings.ToLower(subject)
+	for _, site := range detector.GetConfig().Sites {
+		for _, d := range append(append([]string(nil), site.Domains...), site.HistoricalDomains...) {
+			if d != "" && strings.Contains(lower, strings.ToLower(d)) {
+				return site.Name, strings.ToLower(d), true
+			}
+		}
+		for _, pattern := range site.Patterns {
+			value := strings.ToLower(pattern.Value)
+			if value == "" {
+				continue
+			}
+			matched := strings.Contains(lower, value)
+			if pattern.Mode == piracy.MatchWord {
+				matched = subjectHasWordToken(lower, value)
+			}
+			if matched {
+				return site.Name, value, true
+			}
+		}
+		for _, alias := range site.Aliases {
+			if alias != "" && strings.Contains(lower, strings.ToLower(alias)) {
+				return site.Name, strings.ToLower(alias), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func subjectHasWordToken(lowerSubject, token string) bool {
+	for _, part := range strings.FieldsFunc(lowerSubject, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		if part == token {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedStringSet(values map[string]struct{}) []string {
@@ -457,10 +621,6 @@ func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
 		strings.HasPrefix(artifact.Reason, "Malware domain: ") ||
 		strings.HasPrefix(ruleID, "manifestaudit.app_label_") ||
 		strings.HasPrefix(ruleID, "manifestaudit.app_high_intent_priority") ||
-		// Signature-spoofing proxies are tampering/anti-analysis tooling (the
-		// app fakes its own or others' package signatures), not an exploitable
-		// defect of the analyzed app — they belong in the malware domain.
-		strings.HasPrefix(ruleID, "manifestaudit.dex_signature_spoof_proxy") ||
 		// Dynamic DEX/class loading is the dropper's loading technique, not an
 		// exploitable defect. As a HIGH vulnerability it held the whole
 		// Vulnerabilities score at 80 on a stub-loader dropper whose only real
@@ -508,7 +668,22 @@ func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
 				kind = finding.KindInventory
 			} else if slices.Contains(artifact.Stages, "native-assessment: hardening") {
 				kind = finding.KindHardening
-			} else if id == "c2_rat_profile" || id == "elf_trailing_overlay" {
+			} else if id == "c2_rat_profile" || id == "elf_trailing_overlay" || id == "elf-parse" {
+				// elf-parse reaches here only with a non-inventory
+				// assessment (malformed ELF under lib/<abi>/, escalated by
+				// the extractor); generic format failures stay inventory
+				// via the assessment branch above.
+				kind = finding.KindMalware
+			} else if id == "wx-section" {
+				// W+X posture is a hardening observation; the packer-shaped
+				// RWX finding (packer-rwx-section) carries the Malware weight
+				// without double-counting the same sections as a vulnerability.
+				kind = finding.KindHardening
+			} else if strings.HasPrefix(id, "packer-") || id == "pe-section-entropy" || id == "pe-large-overlay" {
+				// Structural packer/protector tells (RWX sections, packed
+				// high-entropy executable sections, virtual-only exec,
+				// protector markers) are evasion capabilities of the binary
+				// itself, not exploitable defects in app code.
 				kind = finding.KindMalware
 			} else if slices.Contains(artifact.Stages, "native-category: capability") {
 				kind = finding.KindInventory
@@ -524,6 +699,17 @@ func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
 			ruleID = "apkid." + id
 			break
 		}
+	}
+	signatureTampering := ruleID == "manifestaudit.dex_signature_spoof_proxy" ||
+		ruleID == "manifestaudit.dex_signature_killer_hooks" || ruleID == "manifestaudit.dex_signature_killer_creator" ||
+		ruleID == "manifestaudit.dex_signature_killer_asset"
+	hiddenAPIAccess := ruleID == "manifestaudit.dex_hidden_api_bypass"
+	// A neutralized LVL license check is piracy evidence (fed into the
+	// Piracy verdict by buildPiracyAnalysis), not an exploitable
+	// vulnerability of the app - the cracker is the adversary here.
+	licenseBypass := ruleID == "manifestaudit.dex_lvl_license_bypass"
+	if signatureTampering || hiddenAPIAccess || licenseBypass {
+		kind = finding.KindInventory
 	}
 	taxonomy := finding.MergeTaxonomy(finding.TaxonomyForRule(ruleID), finding.ParseReference(artifact.Reason))
 	title, description := artifactDisplayText(artifact, ruleID)
@@ -572,6 +758,17 @@ func typedFindingFromArtifact(artifact types.ArtifactFinding) finding.Finding {
 		Location: location, CWE: taxonomy.CWE, MASVS: taxonomy.MASVS,
 	})
 	retainNativeArtifactEvidence(&item, artifact)
+	if signatureTampering {
+		item.Category = string(types.CategoryModDetection)
+		item.Explanation = &finding.Explanation{Status: "observation", Summary: "Signature-verification tampering/repack tooling is present.",
+			Limitations: []string{"Signature replacement can support an APK modification or license bypass. It does not, by itself, establish malware or an exploitable vulnerability."},
+			NextChecks:  []string{"Review the replacement signature, native-open hook target and independently detected payload behavior."}}
+	}
+	if hiddenAPIAccess {
+		item.Explanation = &finding.Explanation{Status: "observation", Summary: "Hidden API access/bypass primitive is present.",
+			Limitations: []string{"A hidden API bypass reference alone does not establish malicious behavior or an exploitable vulnerability."},
+			NextChecks:  []string{"Correlate with signature replacement or independently detected sensitive behavior."}}
+	}
 	if ruleID == "manifest.secret_dialer_code" {
 		item.Category = string(types.CategoryManifestCapability)
 		item.Explanation = &finding.Explanation{Status: "heuristic", Summary: item.Description,

@@ -186,7 +186,7 @@ func (p *Pipeline) applyRuleEngine() {
 		results = filterBankingRules(results)
 		results = filterGameRules(results)
 	}
-	results = p.rulesEngine.ApplySupersedes(results)
+	results = consolidateCapabilities(p.rulesEngine.ApplySupersedes(results))
 
 	if len(results) == 0 {
 		return
@@ -310,13 +310,10 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 		}
 	}
 
-	seen := make(map[string]bool, 16)
+	indices := make(map[string]int)
 	var out []rules.RuleEvaluationResult
 	for i, results := range perFile {
 		for _, res := range results {
-			if seen[res.RuleID] && res.RuleID != "data_exfil_file_theft" && res.RuleID != "adware_aggressive" {
-				continue
-			}
 			// files[i] is guaranteed non-nil when results is non-empty, because
 			// evaluateOneFileScoped returns nil for nil/evidenceless files.
 			if files[i] != nil {
@@ -339,28 +336,43 @@ func (p *Pipeline) evaluateFileScopedCombos(globalPerms []string) []rules.RuleEv
 						res.Severity, res.Score, res.FindingKind = "info", 0, "inventory"
 						res.Limitations = append(res.Limitations, "SDK browser or scheduling implementation references alone do not establish app-owned phishing, persistence or delayed payload execution.")
 					}
+					// Capability co-presence inside a bundled SDK is not app
+					// behaviour: file/network APIs co-occur in every ad SDK
+					// cache layer, and sendBroadcast+"token" matches internal
+					// SDK messaging. Without the concrete straight-line
+					// witness (file bytes reaching a network stream) these
+					// stay inventory; a proven flow keeps its capped score.
+					if res.RuleID == "insecure_broadcast" || (res.RuleID == "data_exfil_file_theft" && !ruleResultHasFactEvidence(res, "collection.file_to_network_write")) {
+						res.Severity, res.Score, res.FindingKind = "info", 0, "inventory"
+						res.Limitations = append(res.Limitations, "Known library code matched capability co-presence only, without a concrete data-flow witness; bundled SDKs routinely combine these APIs internally.")
+					}
 				}
 				res.MatchedFile = files[i].Path
 			} else {
 				res.MatchedFile = keys[i]
 			}
-			if seen[res.RuleID] {
-				// A lexically earlier co-presence result must not hide a later
-				// concrete data-flow proof. Apply ownership calibration
-				// first, then retain the stronger result deterministically.
-				for j := range out {
-					if out[j].RuleID == res.RuleID && dataflowSeverityRank(res.Severity) > dataflowSeverityRank(out[j].Severity) {
-						out[j] = res
-						break
-					}
+			if j, ok := indices[res.RuleID]; ok {
+				if strongerRuleWitness(res, out[j]) {
+					out[j] = res
 				}
 				continue
 			}
-			seen[res.RuleID] = true
+			indices[res.RuleID] = len(out)
 			out = append(out, res)
 		}
 	}
 	return out
+}
+
+// ruleResultHasFactEvidence reports whether a concrete fact witness (not
+// mere condition co-presence) supports the result.
+func ruleResultHasFactEvidence(res rules.RuleEvaluationResult, fact string) bool {
+	for _, ev := range res.Evidence {
+		if ev.Type == "fact" && ev.Expected == fact {
+			return true
+		}
+	}
+	return false
 }
 
 // File-scoped rules share the scan's concurrency budget. Starting NumCPU
@@ -734,6 +746,9 @@ func buildRuleMatch(res rules.RuleEvaluationResult) types.Match {
 	status := "heuristic"
 	if kind == "inventory" {
 		status = "observation"
+		if clipboardSites(res) != "" {
+			status = "needs_context"
+		}
 	}
 	limitations := append([]string(nil), res.Limitations...)
 	limitations = append(limitations, "Static matches do not establish execution, permission grants or a common data flow between separate indicators.")

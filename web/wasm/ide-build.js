@@ -5,8 +5,16 @@
 // browser; only static worker assets are fetched over the network.
 (() => {
   const analyzer = location.origin;
-  const allowed = analyzer === "https://mega-analyzer.lol"
-    ? ["https://mega-analyzer.lol", "https://ide.mega-analyzer.lol"]
+  // Deployed analyzer origins: the custom .lol domain is flagged by
+  // some AV web filters on reputation alone, so the Netlify default
+  // origin is an equal first-class deployment (same site, same build).
+  const deployedOrigins = [
+    "https://mega-analyzer.lol",
+    "https://mega-analyzer.netlify.app",
+    "https://ide.mega-analyzer.lol",
+  ];
+  const allowed = deployedOrigins.includes(analyzer)
+    ? deployedOrigins
     : analyzer === "http://127.0.0.1:18746"
       ? ["http://127.0.0.1:18746", "http://127.0.0.1:18747"]
       : [];

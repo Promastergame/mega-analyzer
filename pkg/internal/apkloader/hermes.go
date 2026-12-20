@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"mega-analyzer/pkg/internal/deobfuscation"
+	"mega-analyzer/pkg/internal/networkrefs"
 	"mega-analyzer/pkg/internal/secrets"
 	"mega-analyzer/pkg/internal/types"
 )
@@ -101,13 +102,7 @@ func looksLikeJS(probe []byte) bool {
 	if len(probe) == 0 {
 		return false
 	}
-	printable := 0
-	for _, b := range probe {
-		if b == '\n' || b == '\t' || b == '\r' || (b >= 0x20 && b < 0x7f) {
-			printable++
-		}
-	}
-	if printable*100/len(probe) < 85 {
+	if textPrintablePercent(probe) < 85 {
 		return false
 	}
 	s := string(probe)
@@ -159,6 +154,10 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 	var findingType string
 	var extracted []string
 	structured := false
+	// bundleStage tags findings with the pipeline stage that produced
+	// them. Plain JavaScript is not Hermes: only real Hermes bytecode and
+	// corroborated React Native bundles keep the "hermes" stage.
+	bundleStage := "hermes"
 	switch classifyBundle(data) {
 	case bundleJScript:
 		coverage.Kind, coverage.Mode = "wsh_jscript", "source_only"
@@ -201,8 +200,17 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 		findingType = "Unity AssetBundle"
 		coverage.Kind, coverage.Mode = "unity_assetbundle", "printable_strings"
 	case bundleJS:
-		findingType = "React Native JS Bundle"
 		coverage.Kind, coverage.Mode = "javascript", "decoded_literals"
+		if isReactNativeJSBundle(relPath, data, baseDir) {
+			findingType = "React Native JS Bundle"
+		} else {
+			findingType = "JavaScript Bundle"
+			bundleStage = "javascript"
+		}
+		// Comment text (JSDoc, copyright headers, license URLs) is not
+		// executable code: strip it before endpoint/secret extraction so
+		// documentation links never become network indicators.
+		data = networkrefs.StripJSComments(data)
 		engine := deobfuscation.NewJSDeobfuscator(deobfuscation.ScanJSOptions())
 		data = []byte(engine.Deobfuscate(string(data)))
 	default:
@@ -257,8 +265,15 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 			if bundleDocumentationURL(endpoint) {
 				continue
 			}
+			// Placeholder documentation hosts (example.com, foo.com,
+			// mydomain.com) and dotless residues (http://a, http://...)
+			// are not network indicators.
+			if u, perr := url.Parse(endpoint); perr != nil || u.Hostname() == "" ||
+				!strings.Contains(u.Hostname(), ".") || networkrefs.IsPlaceholderHost(u.Hostname()) {
+				continue
+			}
 			reason := fmt.Sprintf("[%s] URL reference (runtime use unverified): %s", findingType, endpoint)
-			stages := []string{"hermes", "endpoint", "inventory"}
+			stages := []string{bundleStage, "endpoint", "inventory"}
 			if bundleDocumentationURL(endpoint) {
 				stages = append(stages, "documentation")
 			}
@@ -279,7 +294,7 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 					Severity: types.SeverityInfo,
 					Reason:   fmt.Sprintf("[%s] GraphQL URL reference (runtime use unverified): %s", findingType, endpoint),
 					Payload:  endpoint,
-					Stages:   []string{"hermes", "endpoint", "graphql", "inventory"},
+					Stages:   []string{bundleStage, "endpoint", "graphql", "inventory"},
 				})
 			}
 		}
@@ -289,7 +304,7 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 				Severity: types.SeverityInfo,
 				Reason:   fmt.Sprintf("[%s] GraphQL operation or relative endpoint found", findingType),
 				Payload:  s,
-				Stages:   []string{"hermes", "graphql", "inventory"},
+				Stages:   []string{bundleStage, "graphql", "inventory"},
 			})
 		}
 
@@ -300,7 +315,7 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 				Severity: types.SeverityHigh,
 				Reason:   fmt.Sprintf("[%s] Hardcoded Secret found (Google API Key): %s", findingType, s),
 				Payload:  s,
-				Stages:   []string{"hermes", "secret"},
+				Stages:   []string{bundleStage, "secret"},
 			})
 		}
 
@@ -311,7 +326,7 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 				Severity: types.SeverityInfo,
 				Reason:   fmt.Sprintf("[%s] React Native bridge reference (runtime use unverified)", findingType),
 				Payload:  s,
-				Stages:   []string{"hermes", "bridge", "inventory"},
+				Stages:   []string{bundleStage, "bridge", "inventory"},
 			})
 		}
 	}
@@ -330,7 +345,7 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 			Severity: hermesSeverity(sf.Severity),
 			Reason:   fmt.Sprintf("[%s] Hardcoded Secret found (%s): %s", findingType, sf.Name, sf.MaskedValue),
 			Payload:  sf.MaskedValue,
-			Stages:   []string{"hermes", "secret"},
+			Stages:   []string{bundleStage, "secret"},
 		})
 	}
 
@@ -338,8 +353,13 @@ func scanBundleFileContext(ctx context.Context, path, baseDir string, coverage *
 	// deep-link scheme usage, age-verification flow, OTA update channel,
 	// and realtime voice (LiveKit). These replace manual grepping of the
 	// bundle for the same indicators.
-	for _, f := range scanHermesSemantics(extracted, relPath, findingType) {
-		addUniqueFinding(f)
+	// The semantic detectors target Hermes/RN string tables (Character.AI-
+	// style deep links, OTA channels, age gates). Running them over plain
+	// web JS would label Cordova/Pixi code with Hermes stages.
+	if bundleStage == "hermes" {
+		for _, f := range scanHermesSemantics(extracted, relPath, findingType) {
+			addUniqueFinding(f)
+		}
 	}
 
 	return findings, nil
@@ -447,6 +467,72 @@ func scanHermesSemantics(extracted []string, relPath, findingType string) []type
 		}
 	}
 	return out
+}
+
+// isReactNativeJSBundle decides whether a text JS bundle is really a
+// React Native (Metro) bundle. Plain web JS (Cordova's cordova.js, PixiJS,
+// RPG Maker engine files) merely being JavaScript is NOT enough: require
+// the canonical bundle name, Metro/RN bridge markers in the payload, or a
+// Hermes runtime library in the tree.
+func isReactNativeJSBundle(relPath string, data []byte, appDir string) bool {
+	base := strings.ToLower(filepath.Base(relPath))
+	if base == "index.android.bundle" || base == "index.ios.bundle" {
+		return true
+	}
+	for _, marker := range [][]byte{
+		[]byte("__BUNDLE_START_TIME__"),
+		[]byte("__fbBatchedBridge"),
+		[]byte("com.facebook.react"),
+		[]byte("TurboModuleRegistry"),
+		[]byte("registerCallableModule"),
+		[]byte("react-native"),
+	} {
+		if bytes.Contains(data, marker) {
+			return true
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(base))
+	if (ext == ".bundle" || ext == ".jsbundle" || ext == ".hbc") && hasHermesLibrary(appDir) {
+		return true
+	}
+	return false
+}
+
+// hasHermesLibrary reports whether the extracted tree carries the Hermes
+// runtime (lib/<abi>/libhermes.so), the native companion of RN bundles.
+func hasHermesLibrary(appDir string) bool {
+	if appDir == "" {
+		return false
+	}
+	for _, pattern := range []string{
+		filepath.Join(appDir, "lib", "*", "libhermes.so"),
+		filepath.Join(appDir, "libhermes.so"),
+	} {
+		if matches, _ := filepath.Glob(pattern); len(matches) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPairIPLibrary reports whether the extracted tree carries Google's
+// Pairip protection runtime (lib/<abi>/libpairipcore.so). Pairip ships its
+// protected bytecode as extensionless 16-char assets/* files starting with
+// the same \x00IAP\x02 magic HotUpdater OTA chunks use — without this
+// check every Pairip-protected APK reads as a JS-OTA dropper.
+func hasPairIPLibrary(appDir string) bool {
+	found := false
+	_ = filepath.WalkDir(appDir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if entry.Name() == "libpairipcore.so" {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // isHotUpdaterChunkPath reports extensionless assets/<id> OTA chunk paths.

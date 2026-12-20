@@ -24,15 +24,21 @@ func isStandaloneBundle(path string) bool {
 		data, err := apkloader.ReadBundleFile(context.Background(), path)
 		return err == nil && apkloader.IsWSHJScript(data)
 	}
-	// Bytecode can also be shipped with no extension.
+	// Bytecode and JS text can also be shipped under an unrelated name or
+	// with no extension at all: sniff the head bytes instead of trusting
+	// the suffix. (.txt keeps the inert WSH-only handling above.)
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	header := make([]byte, 8)
+	header := make([]byte, 4096)
 	n, _ := f.Read(header)
-	return apkloader.IsHermesBytecode(header[:n])
+	head := header[:n]
+	if apkloader.IsHermesBytecode(head) {
+		return true
+	}
+	return apkloader.IsJavaScriptBundle(head)
 }
 
 func (a *App) prepareBundle(ctx context.Context, input string) (string, error) {

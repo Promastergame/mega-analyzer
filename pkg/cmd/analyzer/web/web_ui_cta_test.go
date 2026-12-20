@@ -29,11 +29,11 @@ func workbenchDeclaration(t *testing.T, selector, property, value string) {
 
 func TestPrimaryActionUsesWorkbenchTokens(t *testing.T) {
 	for property, value := range map[string]string{
-		"background": "var(--action)",
-		"color": "var(--on-action)",
+		"background":    "var(--action)",
+		"color":         "var(--on-action)",
 		"border-radius": "8px",
-		"min-height": "48px",
-		"box-shadow": "none",
+		"min-height":    "48px",
+		"box-shadow":    "none",
 	} {
 		workbenchDeclaration(t, ".scan-btn", property, value)
 	}

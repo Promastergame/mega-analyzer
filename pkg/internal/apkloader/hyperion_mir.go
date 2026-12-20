@@ -552,7 +552,8 @@ func LowerMethodToMIR(raw []RawInsn, code *CodeItem) MIRMethod {
 					m.ArgsLen = uint8(n)
 					copy(m.ArgsData[:], args)
 				}
-				invokeArgs[m.Offset] = m.Args()
+				// Range invokes may have more words than fit in ArgsData.
+				invokeArgs[m.Offset] = args
 			}
 		}
 	}

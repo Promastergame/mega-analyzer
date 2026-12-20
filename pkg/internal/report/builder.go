@@ -443,6 +443,7 @@ func (b *ViewBuilder) buildMeta() MetaView {
 		ArtifactSHA256: artifactSHA,
 		APKSigning:     signing,
 		HashReputation: reputation,
+		BinaryTarget:   len(b.result.MachineCodeReports) > 0 && b.result.AppPackage == "",
 	}
 }
 
@@ -1680,6 +1681,14 @@ func (b *ViewBuilder) actionableFindings() []finding.Finding {
 		if item.Kind != finding.KindMalware && item.Kind != finding.KindVulnerability || findingSeverityRisk(item.Severity) == types.RiskNone {
 			continue
 		}
+		// Crack points describe existing protections (signatures,
+		// license checks); they live in Capabilities and protections
+		// as observations and must not leak into the Risk-by-category
+		// bars or the Overview evidence list, even when a duplicate
+		// merged them into a vulnerability/presentation copy.
+		if strings.HasPrefix(strings.TrimSpace(item.Title), "Crack point [") || strings.HasPrefix(strings.TrimSpace(item.Description), "Crack point [") {
+			continue
+		}
 		result = append(result, item)
 	}
 	return result
@@ -2580,14 +2589,40 @@ func (b *ViewBuilder) buildMachineCodeReports() []MachineCodeReportView {
 
 	views := make([]MachineCodeReportView, 0, len(b.result.MachineCodeReports))
 	for _, r := range b.result.MachineCodeReports {
-		hRows := []MachineCodeHardeningRow{
-			{"NX / DEP", boolStatus(r.Hardening.NX)},
-			{"PIE / ASLR", boolStatus(r.Hardening.PIE)},
-			{"RELRO", emptyDash(r.Hardening.Relro)},
-			{"Stack canary", boolStatus(r.Hardening.StackCanary)},
-			{"FORTIFY_SOURCE", boolStatus(r.Hardening.FortifySource)},
-			{"Stripped", boolStatus(r.Hardening.Stripped)},
-			{"W^X violations", fmt.Sprintf("%d", r.Hardening.WxSections)},
+		var hRows []MachineCodeHardeningRow
+		if strings.EqualFold(r.Format, "pe") {
+			// PE mitigations, not ELF ones: RELRO/FORTIFY are meaningless here.
+			cfgStatus := "unknown"
+			authenticode := "unsigned / unknown"
+			if r.PE != nil {
+				if r.PE.CFGEnabled() {
+					cfgStatus = "enabled"
+				} else if r.PE.LoadConfigPresent {
+					cfgStatus = "missing"
+				}
+				if r.PE.Signature.Status != "" {
+					authenticode = signatureStatusLabel(r.PE.Signature.Status)
+				}
+			}
+			hRows = []MachineCodeHardeningRow{
+				{"DEP / NX", boolStatus(r.Hardening.NX)},
+				{"ASLR (DYNAMICBASE)", boolStatus(r.Hardening.PIE)},
+				{"CFG (Guard CF)", cfgStatus},
+				{"Stack canary (/GS)", boolStatus(r.Hardening.StackCanary)},
+				{"Authenticode", authenticode},
+				{"Stripped", boolStatus(r.Hardening.Stripped)},
+				{"W^X violations", fmt.Sprintf("%d", r.Hardening.WxSections)},
+			}
+		} else {
+			hRows = []MachineCodeHardeningRow{
+				{"NX / DEP", boolStatus(r.Hardening.NX)},
+				{"PIE / ASLR", boolStatus(r.Hardening.PIE)},
+				{"RELRO", emptyDash(r.Hardening.Relro)},
+				{"Stack canary", boolStatus(r.Hardening.StackCanary)},
+				{"FORTIFY_SOURCE", boolStatus(r.Hardening.FortifySource)},
+				{"Stripped", boolStatus(r.Hardening.Stripped)},
+				{"W^X violations", fmt.Sprintf("%d", r.Hardening.WxSections)},
+			}
 		}
 
 		var sevRows, catRows []NameCount

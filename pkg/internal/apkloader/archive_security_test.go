@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"mega-analyzer/pkg/internal/boundedfile"
 	"mega-analyzer/pkg/internal/testutil"
 	"mega-analyzer/pkg/internal/types"
@@ -401,6 +402,16 @@ func TestAPKAnalysisSkipsUnreadableNonCodeEntriesButKeepsDEX(t *testing.T) {
 					t.Fatalf("manifest was not recovered: %q (%v)", body, readErr)
 				}
 			}
+			if mode == "unsupported_method" {
+				// The body is stored plain under a bogus CD method: CRC
+				// verification recovers it (mislabelled-entry recovery),
+				// so it is neither skipped nor lost.
+				wantSkipped = 0
+				body, readErr := os.ReadFile(filepath.Join(dest, "assets", "payload.bin"))
+				if readErr != nil || string(body) != "optional payload" {
+					t.Fatalf("mislabelled payload was not recovered: %q (%v)", body, readErr)
+				}
+			}
 			if got := extractor.SkippedAPKEntries(); got != wantSkipped {
 				t.Fatalf("skipped entry count = %d, want %d", got, wantSkipped)
 			}
@@ -505,6 +516,122 @@ func TestResourceDecodeBoundedBeforeAllocation(t *testing.T) {
 	}
 	if err := decodeAndSaveAXML(path); !errors.Is(err, boundedfile.ErrLimit) {
 		t.Fatalf("resource XML read unbounded: %v", err)
+	}
+}
+
+// mislabelledDeflateZIP builds a one-entry archive whose header claims
+// Deflate while the body is stored plain — the repack case that kills
+// standard readers with "flate: corrupt input".
+func mislabelledDeflateZIP(t *testing.T, name string, body []byte, corruptCRC bool) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	crc := crc32.ChecksumIEEE(body)
+	if corruptCRC {
+		crc ^= 0xffffffff
+	}
+	fh := &zip.FileHeader{
+		Name: name, Method: zip.Deflate, CRC32: crc,
+		CompressedSize64: uint64(len(body)), UncompressedSize64: uint64(len(body)),
+	}
+	f, err := w.CreateRaw(fh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// Regression (fakevpn.zip): a bundle whose nested APK entry is stored
+// plain under a Deflate header must be CRC-recovered and analyzed, not
+// abort the scan with a flate error.
+func TestArchiveBundleRecoversPlainEntryMislabelledDeflate(t *testing.T) {
+	inner := securityZIP(t, map[string]string{
+		"AndroidManifest.xml": "<manifest package=\"test.app\"/>",
+		"classes.dex":         "readable code bytes",
+	})
+	bundle := mislabelledDeflateZIP(t, "Button VPN(1).apk", inner, false)
+	root := testutil.TempDir(t)
+	input := filepath.Join(root, "fakevpn.zip")
+	if err := os.WriteFile(input, bundle, 0600); err != nil {
+		t.Fatal(err)
+	}
+	extractor := NewExtractor()
+	prepared, err := extractor.PrepareInputWithOptions(context.Background(), input, PrepareOptions{SkipInvalidAPKResources: true})
+	if err != nil {
+		t.Fatalf("mislabelled entry blocked analysis: %v", err)
+	}
+	defer extractor.Cleanup(prepared)
+	if body, err := os.ReadFile(filepath.Join(prepared, "classes.dex")); err != nil || string(body) != "readable code bytes" {
+		t.Fatalf("nested DEX was not recovered: %q (%v)", body, err)
+	}
+	if extractor.SkippedAPKEntries() != 0 {
+		t.Fatalf("recovered entry counted as skipped: %d", extractor.SkippedAPKEntries())
+	}
+	found := false
+	for _, f := range extractor.Findings {
+		if strings.Contains(f.Reason, "ARCHIVE_ENTRY_RECOVERED") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing mislabelled-entry recovery finding: %+v", extractor.Findings)
+	}
+}
+
+// A genuinely corrupt sole entry is skipped with an honest coverage
+// error, not a bare flate failure.
+func TestArchiveBundleCorruptSoleEntrySkipsWithCoverageError(t *testing.T) {
+	body := []byte("PK\x03\x04 not really a deflate payload at all")
+	bundle := mislabelledDeflateZIP(t, "Button VPN(1).apk", body, true)
+	root := testutil.TempDir(t)
+	input := filepath.Join(root, "fakevpn.zip")
+	if err := os.WriteFile(input, bundle, 0600); err != nil {
+		t.Fatal(err)
+	}
+	extractor := NewExtractor()
+	_, err := extractor.PrepareInputWithOptions(context.Background(), input, PrepareOptions{SkipInvalidAPKResources: true})
+	if err == nil {
+		t.Fatal("corrupt sole entry was accepted")
+	}
+	if !strings.Contains(err.Error(), "no supported analysis files") || !strings.Contains(err.Error(), "entries skipped") {
+		t.Fatalf("error does not explain the skip: %v", err)
+	}
+	if strings.Contains(err.Error(), "flate: corrupt") {
+		t.Fatalf("raw flate failure leaked as the fatal error: %v", err)
+	}
+	if extractor.SkippedAPKEntries() != 1 {
+		t.Fatalf("skipped entries = %d, want 1", extractor.SkippedAPKEntries())
+	}
+}
+
+// A ZIP under a .txt name is detected by magic bytes and analyzed.
+func TestZIPUnderTxtNameDetectedByMagic(t *testing.T) {
+	data := securityZIP(t, map[string]string{
+		"AndroidManifest.xml": "<manifest package=\"test.app\"/>",
+		"classes.dex":         "readable code bytes",
+	})
+	root := testutil.TempDir(t)
+	input := filepath.Join(root, "sample.txt")
+	if err := os.WriteFile(input, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if typ, err := DetectInputType(input); err != nil || typ != InputTypeArchiveFile {
+		t.Fatalf("zip under .txt name detected as %v (%v)", typ, err)
+	}
+	extractor := NewExtractor()
+	prepared, err := extractor.PrepareInputWithOptions(context.Background(), input, PrepareOptions{SkipInvalidAPKResources: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extractor.Cleanup(prepared)
+	if body, err := os.ReadFile(filepath.Join(prepared, "classes.dex")); err != nil || string(body) != "readable code bytes" {
+		t.Fatalf("txt-named zip was not analyzed: %q (%v)", body, err)
 	}
 }
 

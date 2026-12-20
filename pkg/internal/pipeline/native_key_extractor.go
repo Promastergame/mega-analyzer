@@ -4,16 +4,19 @@
 // JNI-based loaders keep the key material in lib/<abi>/*.so instead, so there
 // is no smali chain to evaluate. This module collects bounded candidates from
 // the native libraries — hex string literals and raw key-sized data windows —
-// and probes the encrypted asset with each one, alone and XOR-combined in
-// pairs.
+// and probes the encrypted asset with each one, alone, XOR-combined in pairs,
+// and as concatenated 16-byte halves.
 //
-// A candidate only counts when the plaintext passes PKCS#7 padding and
+// Every candidate is first screened by decrypting a single block and matching
+// a container magic (see cbcScreen), so the search stays cheap even on large
+// assets. A candidate only counts when the plaintext passes PKCS#7 padding and
 // executable-container validation (see probeAndDecrypt), so unrelated
 // high-entropy bytes never become a finding.
 package pipeline
 
 import (
 	"bytes"
+	"crypto/aes"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/hex"
@@ -21,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"mega-analyzer/pkg/internal/types"
@@ -28,16 +32,25 @@ import (
 )
 
 const (
-	// nativeKeyMaxAttempts bounds the decryption probes per asset.
+	// nativeKeyMaxAttempts bounds the full decryptions per asset; a full
+	// decrypt only happens after a first-block screen hit.
 	nativeKeyMaxAttempts = 100
+	// nativeKeyMaxScreens bounds the single-block screens per asset. Pairing
+	// every 16-byte window with every nearby window is quadratic, so this is
+	// the cap that keeps a large .rodata affordable.
+	nativeKeyMaxScreens = 250_000
 	// nativeKeyMaxProbeBytes caps the total ciphertext decrypted per asset,
-	// so large assets get proportionally fewer probes.
+	// so large assets get proportionally fewer full probes.
 	nativeKeyMaxProbeBytes = 512 << 20
 	nativeKeyMaxLibBytes   = 32 << 20
 	// nativeKeyMaxSectionBytes skips data sections too large to window-scan.
 	nativeKeyMaxSectionBytes = 8 << 20
 	// nativeKeyWindowStep is the alignment at which key bytes are looked for.
 	nativeKeyWindowStep = 4
+	// nativeKeyPairSpan bounds the distance between two 16-byte constants
+	// treated as halves of one key. A loader copies both into one buffer, so
+	// they sit close together in .rodata (observed: 0x70 bytes apart).
+	nativeKeyPairSpan = 512
 )
 
 // nativeHexLiteral matches hex string literals; only AES-sized decodings are kept.
@@ -49,6 +62,9 @@ var nativeKeySizes = []int{32, 24, 16}
 type nativeKeyCandidate struct {
 	key    []byte
 	source string
+	// offset locates a window inside its section, so halves of one key can be
+	// paired by proximity. Zero for hex literals.
+	offset uint64
 	// literal marks a decoded hex string; only literals are XOR-paired.
 	literal bool
 }
@@ -61,7 +77,11 @@ func extractNativeKeys(root string) map[int][]nativeKeyCandidate {
 	seen := make(map[string]bool)
 	libraries := findNativeLibraries(root)
 	for _, path := range libraries {
-		libName := filepath.Base(path)
+		libName, err := filepath.Rel(root, path)
+		if err != nil {
+			libName = filepath.Base(path)
+		}
+		libName = filepath.ToSlash(libName)
 		candidates := extractHexStringKeys(path, libName)
 		candidates = append(candidates, extractBinaryKeys(path, libName)...)
 		for _, candidate := range candidates {
@@ -148,13 +168,20 @@ func extractBinaryKeys(path, libName string) []nativeKeyCandidate {
 			continue
 		}
 		for _, size := range nativeKeySizes {
+			// Every alignment is scanned: skipping past a matched window loses
+			// a distinct key that starts inside it (observed: one half of a
+			// split AES key hidden behind an unrelated neighbouring window).
+			// Overlapping windows are cheap, since each is screened on one block.
 			for start := 0; start+size <= len(data); start += nativeKeyWindowStep {
 				window := data[start : start+size]
 				if !looksLikeKeyBytes(window) {
 					continue
 				}
-				candidates = append(candidates, nativeKeyCandidate{key: bytes.Clone(window), source: libName + ":" + section.Name})
-				start += size - nativeKeyWindowStep // the loop adds the step: resume after the window
+				candidates = append(candidates, nativeKeyCandidate{
+					key:    bytes.Clone(window),
+					source: libName + ":" + section.Name,
+					offset: section.Addr + uint64(start),
+				})
 			}
 		}
 	}
@@ -180,9 +207,11 @@ func looksLikeKeyBytes(window []byte) bool {
 }
 
 // tryNativeKeyDecryption probes ciphertext with the candidates harvested from
-// the native libraries. Every candidate is tried on its own first — a plain
+// the native libraries. Every candidate is screened on its own first — a plain
 // hardcoded key is the common case — then hex string literals are XOR-combined
-// in pairs, the way loaders split one key across two constants.
+// in pairs, the way loaders split one key across two constants, and finally
+// 16-byte windows from the same section are concatenated in pairs, the way a
+// loader assembles a key from two constants.
 func (p *Pipeline) tryNativeKeyDecryption(root, assetPath string, ciphertext []byte) []embeddedCodePayload {
 	if len(ciphertext) == 0 {
 		return nil
@@ -202,13 +231,27 @@ func (p *Pipeline) tryNativeKeyDecryption(root, assetPath string, ciphertext []b
 		logger.Debug("Native key fallback: no candidates in native libraries", "asset", assetPath)
 		return nil
 	}
-	// Large assets get fewer probes so the decrypted volume stays bounded.
+	// Large assets get fewer full probes so the decrypted volume stays bounded.
 	budget := nativeKeyMaxAttempts
 	if byBytes := nativeKeyMaxProbeBytes / len(ciphertext); byBytes < budget {
 		budget = byBytes
 	}
-	attempts := 0
+	attempts, screens := 0, 0
+	// screen decrypts one block per admissible header layout and reports
+	// whether a container magic appears; it rejects wrong keys without
+	// touching the rest of the asset.
+	screen := func(key []byte) bool {
+		if screens >= nativeKeyMaxScreens {
+			return false
+		}
+		screens++
+		block, err := aes.NewCipher(key)
+		return err == nil && cbcScreen(block, ciphertext, nil)
+	}
 	accept := func(key []byte, derivation string) []embeddedCodePayload {
+		if attempts >= budget {
+			return nil
+		}
 		attempts++
 		decrypted, kind, _ := probeAndDecrypt(key, "AES/CBC/PKCS5Padding", ciphertext, nil)
 		if decrypted == nil {
@@ -242,8 +285,8 @@ func (p *Pipeline) tryNativeKeyDecryption(root, assetPath string, ciphertext []b
 
 	tryEach := func(candidates []nativeKeyCandidate) []embeddedCodePayload {
 		for _, candidate := range candidates {
-			if attempts >= budget {
-				break
+			if !screen(candidate.key) {
+				continue
 			}
 			if payloads := accept(candidate.key, "key from "+candidate.source); payloads != nil {
 				return payloads
@@ -257,18 +300,60 @@ func (p *Pipeline) tryNativeKeyDecryption(root, assetPath string, ciphertext []b
 	if payloads := tryEach(windows); payloads != nil {
 		return payloads
 	}
-	for i := 0; i < len(literals) && attempts < budget; i++ {
-		for j := i + 1; j < len(literals) && attempts < budget; j++ {
+	for i := 0; i < len(literals); i++ {
+		for j := i + 1; j < len(literals); j++ {
 			if len(literals[i].key) != len(literals[j].key) {
 				continue
 			}
+			combined := xorBytes(literals[i].key, literals[j].key)
+			if !screen(combined) {
+				continue
+			}
 			derivation := fmt.Sprintf("XOR(%s, %s)", literals[i].source, literals[j].source)
-			if payloads := accept(xorBytes(literals[i].key, literals[j].key), derivation); payloads != nil {
+			if payloads := accept(combined, derivation); payloads != nil {
 				return payloads
 			}
 		}
 	}
-	logger.Debug("Native key fallback: no candidate decrypted the asset", "attempts", attempts, "asset", assetPath)
+	payloads := tryConcatenatedHalves(windows, screen, accept)
+	logger.Debug("Native key fallback finished", "attempts", attempts, "screens", screens, "recovered", payloads != nil, "asset", assetPath)
+	return payloads
+}
+
+// tryConcatenatedHalves pairs 16-byte windows from the same library section
+// that lie within nativeKeyPairSpan bytes of each other and tries both
+// orders. ABI copies of one library share no address space, so windows are
+// grouped by section source before offsets are compared.
+func tryConcatenatedHalves(windows []nativeKeyCandidate, screen func([]byte) bool, accept func([]byte, string) []embeddedCodePayload) []embeddedCodePayload {
+	bySource := make(map[string][]nativeKeyCandidate)
+	for _, candidate := range windows {
+		if len(candidate.key) == 16 {
+			bySource[candidate.source] = append(bySource[candidate.source], candidate)
+		}
+	}
+	sources := make([]string, 0, len(bySource))
+	for source := range bySource {
+		sources = append(sources, source)
+	}
+	sort.Strings(sources)
+	for _, source := range sources {
+		group := bySource[source]
+		sort.Slice(group, func(i, j int) bool { return group[i].offset < group[j].offset })
+		for i := 0; i < len(group); i++ {
+			for j := i + 1; j < len(group) && group[j].offset-group[i].offset <= nativeKeyPairSpan; j++ {
+				for _, pair := range [][2]nativeKeyCandidate{{group[i], group[j]}, {group[j], group[i]}} {
+					combined := append(append([]byte(nil), pair[0].key...), pair[1].key...)
+					if !screen(combined) {
+						continue
+					}
+					derivation := fmt.Sprintf("concat(%s@0x%x, %s@0x%x)", pair[0].source, pair[0].offset, pair[1].source, pair[1].offset)
+					if payloads := accept(combined, derivation); payloads != nil {
+						return payloads
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 

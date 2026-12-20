@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func TestShouldRunMachineCode(t *testing.T) {
 		t.Error("empty target should be false")
 	}
 
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	binary := filepath.Join(dir, "lib.so")
 	if err := os.WriteFile(binary, []byte("\x7fELF\x02\x01\x01\x00"), 0o644); err != nil {
 		t.Fatal(err)
@@ -104,7 +105,7 @@ func TestShouldRunMachineCode(t *testing.T) {
 // catch a bare, extensionless ELF executable inside an extracted APK
 // directory via magic-byte sniffing rather than requiring a .so/.dll suffix.
 func TestIsNativeBinaryFile_ExtensionlessMagicFallback(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 
 	elfNoExt := filepath.Join(dir, "helper")
 	if err := os.WriteFile(elfNoExt, []byte("\x7fELF\x02\x01\x01\x00"), 0o644); err != nil {
@@ -189,7 +190,7 @@ func TestComputeMachineCodeStatsNil(t *testing.T) {
 }
 
 func TestWriteMachineCodeReportsRoundTrip(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	r := &types.MachineCodeReport{EngineVersion: "test", Target: "x.so"}
 	if err := writeMachineCodeReports(r, dir); err != nil {
 		t.Fatalf("writeMachineCodeReports: %v", err)
@@ -202,7 +203,7 @@ func TestWriteMachineCodeReportsRoundTrip(t *testing.T) {
 }
 
 func TestWriteMachineCodeReportsBadDir(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	conflict := filepath.Join(dir, "conflict")
 	if err := os.WriteFile(conflict, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -349,7 +350,7 @@ func TestExperimentalSeverityToTypes(t *testing.T) {
 }
 
 func TestWriteExperimentalJSONNil(t *testing.T) {
-	if err := writeExperimentalJSON(nil, t.TempDir()); err != nil {
+	if err := writeExperimentalJSON(nil, testutil.TempDir(t)); err != nil {
 		t.Errorf("nil result should be a no-op, got %v", err)
 	}
 }
@@ -405,7 +406,7 @@ func TestInstallCompletionThunk(t *testing.T) {
 }
 
 func TestGetCompletionPathBash(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", testutil.TempDir(t))
 	got, err := GetCompletionPath("bash")
 	if err != nil {
 		t.Fatalf("GetCompletionPath(bash): %v", err)

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"mega-analyzer/pkg/internal/networkrefs"
 	"mega-analyzer/pkg/ml/fusion"
 )
 
@@ -150,8 +151,16 @@ func Scan(filePath string, language string, data []byte) Result {
 		res.Findings = append(res.Findings, scanSmali(text)...)
 	}
 	// Secrets / suspicious URLs / licenses apply to every text language.
+	// Secrets keep full text (a key in a comment still leaks); URL
+	// inventory for JS-like code ignores comment-only links (license
+	// headers, JSDoc examples) — they are provenance, not endpoints.
+	// Offsets are preserved by the blanking stripper.
+	urlText := text
+	if language == "javascript" || language == "typescript" || language == "bundle" {
+		urlText = string(networkrefs.StripJSComments([]byte(text)))
+	}
 	res.Findings = append(res.Findings, scanSecrets(filePath, text)...)
-	res.Findings = append(res.Findings, scanURLs(filePath, text)...)
+	res.Findings = append(res.Findings, scanURLs(filePath, urlText)...)
 	res.Findings = append(res.Findings, scanLicenses(filePath, text)...)
 
 	if res.IsObfuscated {

@@ -33,11 +33,11 @@ func TestSDKDocumentationAndFixedGovernmentWebViewStayOutOfOperationalIOC(t *tes
 	check := func() {
 		t.Helper()
 		hosts := NewViewBuilder(r, DefaultOptions()).buildNetworkIndicators()
-		if len(hosts) != 3 {
-			t.Fatalf("SDK documentation leaked or tenant lost: %+v", hosts)
+		if len(hosts) != 6 {
+			t.Fatalf("SDK documentation references or tenant lost: %+v", hosts)
 		}
 		v := buildStaticIntelligence(r, hosts)
-		if len(v.IOCs) != 2 || !hasIOC(v.IOCs, "domain", "nexus-panel.in") || !hasIOC(v.IOCs, "domain", "ghostx-panel-default-rtdb.firebaseio.com") || len(v.References) != 1 || v.References[0].Value != "echallan.parivahan.gov.in" {
+		if len(v.IOCs) != 2 || !hasIOC(v.IOCs, "domain", "nexus-panel.in") || !hasIOC(v.IOCs, "domain", "ghostx-panel-default-rtdb.firebaseio.com") || len(v.References) != 4 || !hasIOC(v.References, "domain", "echallan.parivahan.gov.in") {
 			t.Fatalf("fixed government WebView was confused with a controller: %+v", v)
 		}
 	}

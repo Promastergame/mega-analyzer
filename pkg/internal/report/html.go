@@ -138,8 +138,14 @@ func (r *HTMLReporter) GenerateStream(w io.Writer) error {
 	fmt.Fprintf(bw, `<!DOCTYPE html><html lang="%s"><head>`, r.mdOpts.Language.code())
 	bw.WriteString("<meta charset=\"utf-8\">")
 	bw.WriteString("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
-	fmt.Fprintf(bw, "<meta name=\"generator\" content=\"APK Analyzer v%s\">", html.EscapeString(view.Report.Meta.EngineVersion))
-	fmt.Fprintf(bw, "<title>%s</title>", html.EscapeString(reportTitlePreview(fmt.Sprintf(r.ui("APK analysis report - %s"), view.Report.Meta.TargetName))))
+	generatorName := "APK Analyzer"
+	titleLabel := "APK analysis report - %s"
+	if view.Report.Meta.BinaryTarget {
+		generatorName = "Mega Analyzer"
+		titleLabel = "Binary analysis report - %s"
+	}
+	fmt.Fprintf(bw, "<meta name=\"generator\" content=\"%s v%s\">", generatorName, html.EscapeString(view.Report.Meta.EngineVersion))
+	fmt.Fprintf(bw, "<title>%s</title>", html.EscapeString(reportTitlePreview(fmt.Sprintf(r.ui(titleLabel), view.Report.Meta.TargetName))))
 	// Inline data-URI favicon: report tabs open from blob origins behind a
 	// sandboxing CSP that blocks every external fetch, so the browser tab
 	// would otherwise show a generic page icon.

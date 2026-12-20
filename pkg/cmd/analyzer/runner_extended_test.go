@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -370,7 +371,7 @@ func TestCountCriticalMatches(t *testing.T) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func TestWriteOutputMarker(t *testing.T) {
-	tmpDir := t.TempDir()
+	tmpDir := testutil.TempDir(t)
 
 	err := writeOutputMarker(tmpDir)
 	if err != nil {
@@ -388,7 +389,7 @@ func TestWriteOutputMarker(t *testing.T) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func TestCleanOutputDir(t *testing.T) {
-	tmpDir := t.TempDir()
+	tmpDir := testutil.TempDir(t)
 
 	// Create marker file first
 	markerPath := filepath.Join(tmpDir, ".omnisec-output")
@@ -410,7 +411,7 @@ func TestCleanOutputDir(t *testing.T) {
 
 func TestCleanOutputDirAdoptsFreshDirs(t *testing.T) {
 	// Fresh custom -o dir (missing): adopted, marker stamped, no error.
-	missing := filepath.Join(t.TempDir(), "fresh-output")
+	missing := filepath.Join(testutil.TempDir(t), "fresh-output")
 	if err := cleanOutputDir(missing); err != nil {
 		t.Fatalf("cleanOutputDir(missing) error = %v", err)
 	}
@@ -419,13 +420,13 @@ func TestCleanOutputDirAdoptsFreshDirs(t *testing.T) {
 	}
 
 	// Existing empty dir without marker: adopted as well.
-	empty := t.TempDir()
+	empty := testutil.TempDir(t)
 	if err := cleanOutputDir(empty); err != nil {
 		t.Fatalf("cleanOutputDir(empty) error = %v", err)
 	}
 
 	// Non-empty dir without marker: still refused (may hold foreign data).
-	foreign := t.TempDir()
+	foreign := testutil.TempDir(t)
 	if err := os.WriteFile(filepath.Join(foreign, "notes.txt"), []byte("mine"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +438,7 @@ func TestCleanOutputDirAdoptsFreshDirs(t *testing.T) {
 func TestCleanOutputDirAdoptsOwnStartupFiles(t *testing.T) {
 	// The logger writes analyzer.log into the output dir at startup, before
 	// clean runs. Our own files must not block adoption of a fresh dir.
-	ownOnly := t.TempDir()
+	ownOnly := testutil.TempDir(t)
 	if err := os.WriteFile(filepath.Join(ownOnly, "analyzer.log"), []byte("log"), 0644); err != nil {
 		t.Fatal(err)
 	}

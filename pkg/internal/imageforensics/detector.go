@@ -30,6 +30,7 @@ type Report struct {
 	Entropy          float64
 	DetectedMime     string
 	DeclaredMime     string
+	Stego            StegoReport // hidden-text hunt (LSB planes + metadata text)
 }
 
 // Analyze inspects the byte slice and returns forensic signals.
@@ -98,6 +99,10 @@ func Analyze(data []byte, ext string) (rep Report) {
 		}
 	}
 
+	// Hidden-text hunt: LSB planes, PNG text chunks, JPEG COM/APPn
+	// segments, GIF comments, WebP EXIF/XMP chunks, raw BMP pixels.
+	rep.Stego = AnalyzeStego(data, rep.DetectedMime)
+
 	rep.Verdict, rep.Reasons = computeVerdict(rep)
 	return rep
 }
@@ -135,6 +140,18 @@ func computeVerdict(rep Report) (string, []string) {
 	if suspectEXIF(rep.EXIF) {
 		reasons = appendReason(reasons, "GPS EXIF present without camera Make")
 	}
+	// Recovered hidden text is shown verbatim (bounded) so the reader
+	// can judge it; the statistical signal alone stays a signal.
+	for i, f := range rep.Stego.Findings {
+		if i >= 3 {
+			break
+		}
+		reasons = appendReason(reasons,
+			fmt.Sprintf("hidden text found in image (%s): %q", f.Method, truncateRunes(f.Excerpt, 120)))
+	}
+	for _, s := range rep.Stego.Signals {
+		reasons = appendReason(reasons, s)
+	}
 
 	hasArchiveOrExe := false
 	for _, fmtName := range rep.PolyglotSignals {
@@ -163,6 +180,9 @@ func computeVerdict(rep Report) (string, []string) {
 
 	case rep.TrailingData > 0:
 		return VerdictPossibleEmbedded, reasons
+
+	case rep.Stego.HasHiddenText():
+		return VerdictSuspicious, reasons
 
 	case len(rep.SuspiciousChunks) > 0 || len(rep.BadCRC) > 0:
 		return VerdictSuspicious, reasons

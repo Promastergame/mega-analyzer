@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +33,7 @@ func TestManagedProxyStopHelper(t *testing.T) {
 }
 
 func TestManagedProxyStopFlushesCapture(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture.jsonl")
+	path := filepath.Join(testutil.TempDir(t), "capture.jsonl")
 	t.Setenv("MEGA_TEST_MANAGED_PROXY_CAPTURE", path)
 	j := newScanJob("managed-proxy", "", "")
 	j.mode = "intercept"

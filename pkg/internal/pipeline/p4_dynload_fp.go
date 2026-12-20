@@ -135,12 +135,35 @@ func suppressPresenceOnlyDynamicLoad(ctx *FileDetectContext, analysis *types.Fil
 
 	refuted := make(map[int]map[string]bool)
 	lines := strings.Split(string(ctx.Content), "\n")
+	// Presence hits on class-declaration lines (.super PathClassLoader;)
+	// belong to no method, so the per-method proof below cannot retire
+	// them. Fall back to a class-wide AST pass: if no method establishes
+	// a high-severity (external-storage) load, the header presence hit
+	// is the same subclass declaration the AST already graded info.
+	classWideASTStrong := -1 // -1 unknown, 0 none, 1 strong present
 	kept := analysis.Matches[:0]
 	for i := range analysis.Matches {
 		m := &analysis.Matches[i]
 		if isPresenceOnlyDynLoad(m) && m.Line > 0 && m.Line <= len(lines) {
 			raw := strings.TrimSpace(lines[m.Line-1])
 			method, kind := dynLoadMethodIndex(ctx.Class, m.Line), dynLoadReferenceKind(m.Text+" "+m.Pattern)
+			if method < 0 && kind != "" && !strings.HasPrefix(raw, "const-string") {
+				if classWideASTStrong < 0 {
+					classWideASTStrong = 0
+					probe := types.FileAnalysis{Path: ctx.Path}
+					for mi := range ctx.Class.Methods {
+						detectDynamicLoadInMethod(&ctx.Class.Methods[mi], ctx.Class, &probe)
+					}
+					for _, pm := range probe.Matches {
+						if pm.Severity == types.SeverityHigh || pm.Severity == types.SeverityCritical {
+							classWideASTStrong = 1
+						}
+					}
+				}
+				if classWideASTStrong == 0 {
+					continue
+				}
+			}
 			// Literal class names can be used by a separate reflective loading
 			// path; a direct constructor does not disprove that path.
 			if method >= 0 && kind != "" && !strings.HasPrefix(raw, "const-string") {

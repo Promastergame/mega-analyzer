@@ -67,7 +67,7 @@ func (m *Matcher) MatchContentParallel(
 
 	// ── Prefilter — один раз на весь контент ─────────────────────────────
 	fileIsSDK := isSDKPath(filePath)
-	candidates := m.prefilterPatterns(contentLower, isAppCode, fileIsSDK)
+	candidates := m.prefilterPatternsFor(contentLower, isAppCode, fileIsSDK, isWebEngineLibraryPath(filePath))
 	if len(candidates) == 0 {
 		return nil
 	}

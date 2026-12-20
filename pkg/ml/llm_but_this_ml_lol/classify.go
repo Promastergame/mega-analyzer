@@ -1,6 +1,7 @@
 package llmkeys
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"math"
@@ -235,12 +236,21 @@ func ClassifyAssignment(line string) Verdict {
 // isPEMPrivateKey checks if v looks like a PEM-encoded private key.
 // Handles both multiline PEM blocks and base64-encoded single-line variants.
 func isPEMPrivateKey(v, low string) bool {
-	// Multiline PEM block: -----BEGIN...KEY-----...-----END...KEY-----.
+	// Multiline PEM block: require the PRIVATE KEY label; public keys and
+	// certificates also contain KEY----- but are not credentials that grant
+	// signing/decryption authority.
 	// Bare marker lines alone ("-----BEGIN RSA PRIVATE KEY-----") are format // gitleaks:allow
 	// labels (e.g. serialization templates in auth libraries), not keys:
 	// require any base64 body content next to the markers.
-	if strings.Contains(v, "-----BEGIN") && strings.Contains(v, "KEY-----") {
+	if strings.Contains(v, "-----BEGIN") && strings.Contains(v, "PRIVATE KEY-----") {
 		return pemBodyLen(v) >= 1
+	}
+	// Base64-encoded SubjectPublicKeyInfo (SPKI) is often embedded directly in
+	// native libraries. Recognize valid DER public keys before the broad MII
+	// private-key heuristic below. The explicit RSA-2048 prefix also covers
+	// extracted/truncated strings that still retain their public-key header.
+	if isBase64PublicKey(v) {
+		return false
 	}
 	// Base64-encoded PKCS#8/PKCS#1/OpenSSH formats are real keys.
 	// PKCS#8: MIIEv..., MIIDv... (RSA/EC unencrypted)
@@ -250,6 +260,26 @@ func isPEMPrivateKey(v, low string) bool {
 	isBase64Key := (strings.HasPrefix(low, "mii") && len(v) >= 100) || // PKCS family
 		(strings.HasPrefix(low, "aaaab3nzac") && len(v) >= 80) // OpenSSH
 	return isBase64Key
+}
+
+func isBase64PublicKey(value string) bool {
+	if strings.HasPrefix(value, "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A") {
+		return true
+	}
+	// Public keys serialized as DER/PKIX commonly begin with M (MIIB... RSA,
+	// MFkw... EC, etc.). Avoid base64 and ASN.1 work on ordinary long strings.
+	if len(value) < 100 || !strings.HasPrefix(value, "M") {
+		return false
+	}
+	der, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		der, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(value, "="))
+	}
+	if err != nil {
+		return false
+	}
+	_, err = x509.ParsePKIXPublicKey(der)
+	return err == nil
 }
 
 // pemBodyLen counts base64 characters outside -----MARKER----- runs: a real
@@ -329,6 +359,9 @@ func matchNonSecretStructure(v, low string) string {
 	if isIdentifierName(v) {
 		return "identifier-shaped name, not a secret value"
 	}
+	if isSlashIdentifier(v) {
+		return "slash-separated class/package path, not a secret value"
+	}
 	if isDottedConfigKey(low) {
 		return "dotted configuration key, not a secret value"
 	}
@@ -336,6 +369,36 @@ func matchNonSecretStructure(v, low string) string {
 		return "string-concat recipe, not a secret value"
 	}
 	return ""
+}
+
+// isSlashIdentifier recognizes slash-separated JVM/JNI names such as
+// a/bd/jniutils/TokenUtils. The classifier sees these as opaque values, and
+// words like Token in a class name must not turn them into credentials.
+func isSlashIdentifier(value string) bool {
+	if len(value) < 5 || len(value) > 240 || strings.ContainsAny(value, "\\;:") {
+		return false
+	}
+	parts := strings.Split(value, "/")
+	if len(parts) < 2 {
+		return false
+	}
+	hasLetter := false
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+				hasLetter = true
+			case c >= '0' && c <= '9', c == '_', c == '$':
+			default:
+				return false
+			}
+		}
+	}
+	return hasLetter
 }
 
 // isIdentifierName reports camelCase/PascalCase code identifiers: letters

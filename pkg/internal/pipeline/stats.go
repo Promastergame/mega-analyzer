@@ -3,29 +3,23 @@ package pipeline
 
 import (
 	"runtime"
-	"runtime/metrics"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type runtimeStageSnapshot struct {
-	cpuSeconds  float64
-	totalAlloc  uint64
-	heapAlloc   uint64
-	goroutines  int
-	gcCycles    uint32
+	cpuSeconds float64
+	totalAlloc uint64
+	heapAlloc  uint64
+	goroutines int
+	gcCycles   uint32
 }
 
 func snapshotRuntimeStage() runtimeStageSnapshot {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
-	sample := []metrics.Sample{{Name: "/cpu/classes/total:cpu-seconds"}}
-	metrics.Read(sample)
-	seconds := 0.0
-	if sample[0].Value.Kind() == metrics.KindFloat64 {
-		seconds = sample[0].Value.Float64()
-	}
+	seconds := ProcessCPUSeconds()
 	return runtimeStageSnapshot{cpuSeconds: seconds, totalAlloc: mem.TotalAlloc, heapAlloc: mem.HeapAlloc, goroutines: runtime.NumGoroutine(), gcCycles: mem.NumGC}
 }
 

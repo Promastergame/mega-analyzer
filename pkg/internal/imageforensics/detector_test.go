@@ -255,6 +255,35 @@ func TestSniffHEICBrands(t *testing.T) {
 			t.Fatalf("brand %q: expected image/avif, got %q", brand, got)
 		}
 	}
+	for _, brand := range []string{"M4A ", "M4B ", "mp42", "isom"} {
+		if got := SniffMime(mk(brand)); got != "audio/mp4" {
+			t.Fatalf("brand %q: expected audio/mp4 (playable data URI), got %q", brand, got)
+		}
+	}
+}
+
+func TestSniffAudioContainers(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"wav", append(append([]byte("RIFF"), 0, 0, 0, 0), append([]byte("WAVE"), make([]byte, 16)...)...), "audio/wav"},
+		{"ogg", append([]byte("OggS"), make([]byte, 24)...), "audio/ogg"},
+		{"mp3-id3", append([]byte("ID3\x03\x00\x00\x00\x00\x00\x21"), make([]byte, 16)...), "audio/mpeg"},
+		// MPEG-1 Layer III frame header: sync, no reserved fields.
+		{"mp3-frame", []byte{0xff, 0xfb, 0x90, 0x00, 1, 2, 3, 4}, "audio/mpeg"},
+		{"m4a-brand", append([]byte{0x00, 0x00, 0x00, 0x20}, append([]byte("ftypM4A "), make([]byte, 16)...)...), "audio/mp4"},
+	}
+	for _, tc := range cases {
+		if got := SniffMime(tc.data); got != tc.want {
+			t.Errorf("%s: expected %s, got %q", tc.name, tc.want, got)
+		}
+	}
+	// 0xFF-heavy opaque blobs must not be labelled MP3 by the sync word alone.
+	if got := SniffMime(bytes.Repeat([]byte{0xff}, 64)); got == "audio/mpeg" {
+		t.Errorf("0xff blob mislabelled audio/mpeg")
+	}
 }
 
 func TestPNGTrailingData(t *testing.T) {

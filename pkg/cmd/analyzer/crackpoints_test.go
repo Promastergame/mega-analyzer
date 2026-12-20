@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,7 +10,7 @@ import (
 )
 
 func TestCollectCrackPointsByPath(t *testing.T) {
-	extracted := filepath.Join(t.TempDir(), "extracted")
+	extracted := filepath.Join(testutil.TempDir(t), "extracted")
 	smaliPath := filepath.Join(extracted, "smali", "com", "app", "Billing.smali")
 
 	result := &types.AnalysisResult{

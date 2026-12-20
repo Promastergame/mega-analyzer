@@ -1,13 +1,14 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestApp_ToolkitCommands(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	// Create dummy inputs
 	dummyJS := filepath.Join(tempDir, "test.js")

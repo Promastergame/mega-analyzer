@@ -333,8 +333,13 @@ fn evaluate_pe(
     }
 
     // ── CFG (Control Flow Guard) ────────────────────────────────────────
-    let cfg = dll_char & 0x4000 != 0; // IMAGE_DLLCHARACTERISTICS_GUARD_CF
-    if !cfg {
+    // Arming needs BOTH conditions (mirrors Go peinspect/experimental):
+    // the GUARD_CF DllCharacteristics bit AND validated load-config
+    // instrumentation. MSVC's default template leaves instrumented
+    // GuardFlags/check pointers in the load config even without
+    // /guard:cf, so either signal alone misreports the posture.
+    let cfg_flag = dll_char & 0x4000 != 0; // IMAGE_DLLCHARACTERISTICS_GUARD_CF
+    if !cfg_flag {
         findings.push(Finding::new(
             "no-cfg-pe",
             Category::Hardening,
@@ -344,6 +349,16 @@ fn evaluate_pe(
             "CFG is not enabled. Indirect calls are not validated at runtime, increasing the risk of control-flow hijacking.",
             "IMAGE_DLLCHARACTERISTICS_GUARD_CF unset"
         ).with_remediation("Compile with /guard:cf."));
+    } else if !pe.cfg_valid {
+        findings.push(Finding::new(
+            "no-cfg-pe",
+            Category::Hardening,
+            Severity::Medium,
+            Confidence::High,
+            "Control Flow Guard (CFG) not armed",
+            "The GUARD_CF characteristic is set, but the load config does not validate CFG instrumentation (GuardFlags/check pointers/function table), so the loader cannot arm CFG for this image.",
+            "GUARD_CF set but load-config CFG instrumentation not validated"
+        ).with_remediation("Rebuild with /guard:cf and verify the load config GuardFlags."));
     }
 
     // ── Stack Canary (GS / Security Cookie) ──────────────────────────────
@@ -408,6 +423,47 @@ mod tests {
         let h = evaluate(&bin, None, None, &mut findings);
         assert_eq!(h.wx_sections, 1);
         assert!(findings.iter().any(|f| f.id == "wx-section"));
+    }
+
+    #[test]
+    fn pe_cfg_requires_bit_and_validated_load_config() {
+        use omnisec_loader_pe::peparse::{OptionalHeader, WindowsFields};
+
+        fn pe_with(dll_chars: u16, cfg_valid: bool) -> PeFile {
+            let mut pe = PeFile::default();
+            pe.header.optional_header = Some(OptionalHeader {
+                windows_fields: WindowsFields {
+                    dll_characteristics: dll_chars,
+                    subsystem: 3,
+                },
+                data_directories: Default::default(),
+            });
+            pe.cfg_valid = cfg_valid;
+            pe
+        }
+        fn cfg_finding(dll_chars: u16, cfg_valid: bool) -> Option<Finding> {
+            let bin = LoadedBinary::new(Format::Pe, Arch::X86_64, Endian::Little, 1024);
+            let pe = pe_with(dll_chars, cfg_valid);
+            let mut findings = vec![];
+            evaluate(&bin, None, Some(&pe), &mut findings);
+            findings.into_iter().find(|f| f.id == "no-cfg-pe")
+        }
+
+        // MSVC default template: load-config instrumentation present but
+        // GUARD_CF bit unset — CFG is not armed (the Go table must agree).
+        let f = cfg_finding(0x8160, true).expect("unset bit must be reported");
+        assert!(f.evidence.contains("unset"), "evidence: {}", f.evidence);
+
+        // Bit set but load config does not validate instrumentation.
+        let f = cfg_finding(0xc160, false).expect("unarmed CFG must be reported");
+        assert!(
+            f.evidence.contains("not validated"),
+            "evidence: {}",
+            f.evidence
+        );
+
+        // Both present (/guard:cf): no finding.
+        assert!(cfg_finding(0xc160, true).is_none());
     }
 
     #[test]

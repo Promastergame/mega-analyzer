@@ -363,6 +363,79 @@ func TestReviewCertOverlappingSection(t *testing.T) {
 	}
 }
 
+// CFG arming needs both the GUARD_CF characteristic and validated load
+// config instrumentation. Default MSVC builds carry the latter without
+// the former; reporting "enabled" from the load config alone contradicted
+// the disabled finding.
+func TestCFGEnabledRequiresGuardCFBit(t *testing.T) {
+	va := uint64(fixtureImageBase + fixtureTextRVA)
+	for _, tc := range []struct {
+		name     string
+		dllChars uint16
+		wantCFG  bool
+	}{
+		{"instrumented but bit unset", 0x140, false},
+		{"instrumented and bit set", 0x4140, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := buildFixturePE(t, peFixtureOpts{
+				machine: 0x8664, dllChars: tc.dllChars, ndirs: true,
+				loadCfg: x64LoadCfg(va), sehCount: -1,
+			})
+			m, err := Inspect(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !m.CFValid {
+				t.Fatalf("load config instrumentation should validate: %+v", m.Diagnostics)
+			}
+			if m.CFGEnabled() != tc.wantCFG {
+				t.Errorf("CFGEnabled=%v want %v (status=%s)", m.CFGEnabled(), tc.wantCFG, m.CFGStatus)
+			}
+			if tc.wantCFG && m.CFGStatus != "validated" {
+				t.Errorf("CFGStatus=%q want validated", m.CFGStatus)
+			}
+			if !tc.wantCFG && m.CFGStatus == "validated" {
+				t.Error("CFGStatus must not claim validated while GUARD_CF bit is unset")
+			}
+		})
+	}
+}
+
+// An unsigned image is "absent", never "invalid": empty or dangling
+// certificate directory entries carry no signature bytes to validate.
+func TestUnsignedCertificateDirectoryIsAbsentNotInvalid(t *testing.T) {
+	// PE32+ fixture: optional header at 88, fixed part 112, cert dir (4)
+	// at +32 bytes within the data directories.
+	const certDirOff = 88 + 112 + 4*8
+	for _, tc := range []struct {
+		name       string
+		off, size  uint32
+		wantStatus string
+	}{
+		{"both zero", 0, 0, "absent"},
+		{"offset without size", 512, 0, "absent"},
+		{"size without offset", 0, 64, "absent"},
+		{"offset beyond EOF", 999999, 64, "absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := buildFixturePE(t, peFixtureOpts{machine: 0x8664, ndirs: true})
+			binary.LittleEndian.PutUint32(data[certDirOff:], tc.off)
+			binary.LittleEndian.PutUint32(data[certDirOff+4:], tc.size)
+			m, err := Inspect(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Signature.Status != tc.wantStatus {
+				t.Errorf("Signature.Status=%q want %q (note=%q)", m.Signature.Status, tc.wantStatus, m.Signature.Note)
+			}
+			if m.Signature.Integrity != "unknown" {
+				t.Errorf("Integrity=%q want unknown", m.Signature.Integrity)
+			}
+		})
+	}
+}
+
 // ─── architecture table ──────────────────────────────────────────────────────
 
 func TestReviewArchitecture(t *testing.T) {
@@ -414,7 +487,27 @@ func TestReviewTruncatedInputs(t *testing.T) {
 			_, _ = Inspect(full[:i])
 		}()
 	}
+}
 
+func TestUnnamedSectionGetsPlaceholderName(t *testing.T) {
+	raw := buildFixturePE(t, peFixtureOpts{machine: 0x8664})
+	// Section table starts after DOS+PE+COFF+optional(112) = 200 for PE32+.
+	for i := 200; i < 208 && i < len(raw); i++ {
+		raw[i] = 0
+	}
+	meta, err := Inspect(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Sections) != 1 {
+		t.Fatalf("sections: %+v", meta.Sections)
+	}
+	if meta.Sections[0].Name != "<unnamed #0 @ 0x1000>" {
+		t.Fatalf("unnamed section placeholder = %q", meta.Sections[0].Name)
+	}
+}
+
+func TestReviewTruncatedInputsRejectsGarbage(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"empty":         {},
 		"short":         {'M', 'Z'},

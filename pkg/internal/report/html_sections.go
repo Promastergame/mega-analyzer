@@ -11,9 +11,15 @@ import (
 )
 
 func (r *HTMLReporter) buildSidebar(sb htmlWriter, view HTMLReportView) {
+	// The sidebar brand matches the document title: standalone binary
+	// targets are not APKs, so don't label their reports "APK analysis".
+	logoLabel := "APK analysis"
+	if view.Report.Meta.BinaryTarget {
+		logoLabel = "Binary analysis"
+	}
 	sb.WriteString(`<aside class="sidebar" id="sidebar">`)
 	sb.WriteString(`<div class="sidebar-header">`)
-	sb.WriteString(fmt.Sprintf(`<div class="logo"><span class="logo-icon">%s</span><span class="logo-text">`+r.ui("APK analysis")+`</span></div>`, icon("search")))
+	sb.WriteString(fmt.Sprintf(`<div class="logo"><span class="logo-icon">%s</span><span class="logo-text">`+r.ui(logoLabel)+`</span></div>`, icon("search")))
 	sb.WriteString(fmt.Sprintf(`<button class="sidebar-toggle" id="sidebar-toggle" aria-label="`+r.ui("Toggle navigation")+`">%s</button>`, icon("menu-2")))
 	sb.WriteString(`</div>`)
 
@@ -154,13 +160,20 @@ func (r *HTMLReporter) buildStatsCards(sb htmlWriter, view HTMLReportView) {
 	}{
 		{"folder", r.ui("Primary files scanned"), fmt.Sprintf("%d", view.Report.Stats.AnalyzedFiles),
 			r.archiveEntriesSubtext(view.Report.Stats.TotalFiles), ""},
-		// APK/DEX analysis operates on in-memory DEX classes. They are analysis
-		// units, not generated .smali files (only --decode writes those).
-		{"puzzle", r.ui("Application classes"), fmt.Sprintf("%d", view.Report.Stats.AppCodeFiles), "", ""},
 		{"target", r.ui("Matches"), fmt.Sprintf("%d", view.Report.Stats.PatternMatches), r.ui("including metadata"), "accent"},
 		{"alert-triangle", r.ui(priorityLabel), fmt.Sprintf("%d", priorityCount), "", ifStr(priorityCount > 0, "danger", "")},
 		{"flame", r.ui("Files to inspect"), fmt.Sprintf("%d", len(view.Report.Hotspots)), "", ""},
 		{"link", r.ui("Finding relations"), fmt.Sprintf("%d", view.Report.Stats.CorrelationsCount), "", ""},
+	}
+	if !view.Report.Meta.BinaryTarget {
+		// APK/DEX analysis operates on in-memory DEX classes. They are analysis
+		// units, not generated .smali files (only --decode writes those).
+		// Standalone binary targets have no application classes to count.
+		stats = append([]struct {
+			iconID, label, value, subtext, class string
+		}{stats[0]}, append([]struct {
+			iconID, label, value, subtext, class string
+		}{{"puzzle", r.ui("Application classes"), fmt.Sprintf("%d", view.Report.Stats.AppCodeFiles), "", ""}}, stats[1:]...)...)
 	}
 
 	for _, s := range stats {
@@ -358,8 +371,13 @@ func (r *HTMLReporter) buildSignalChain(sb htmlWriter, view HTMLReportView) {
 	sb.WriteString(`<div class="step-dot">1</div>`)
 	sb.WriteString(`<div class="step-content">`)
 	sb.WriteString(fmt.Sprintf(`<div class="step-title"><span class="step-icon">%s</span><span>`+r.ui("File inspection")+`</span></div>`, icon("folder-open")))
-	sb.WriteString(fmt.Sprintf(`<div class="step-detail">`+r.ui("Files scanned: %d. Application classes: %d.")+`</div>`,
-		view.Report.Stats.AnalyzedFiles, view.Report.Stats.AppCodeFiles))
+	if view.Report.Meta.BinaryTarget {
+		sb.WriteString(fmt.Sprintf(`<div class="step-detail">`+r.ui("Files scanned: %d.")+`</div>`,
+			view.Report.Stats.AnalyzedFiles))
+	} else {
+		sb.WriteString(fmt.Sprintf(`<div class="step-detail">`+r.ui("Files scanned: %d. Application classes: %d.")+`</div>`,
+			view.Report.Stats.AnalyzedFiles, view.Report.Stats.AppCodeFiles))
+	}
 	sb.WriteString(`</div></div>`)
 
 	// Step 2: Pattern Matching
@@ -500,7 +518,7 @@ func (r *HTMLReporter) buildArtifactFindingsSection(sb htmlWriter, view HTMLRepo
 
 	sb.WriteString(`<section class="section" id="artifact-findings">`)
 	sb.WriteString(fmt.Sprintf(`<h2 class="section-title">%s <span>`+r.ui("Binary analysis")+`</span></h2>`, icon("box")))
-	sb.WriteString(`<p class="section-desc">` + r.ui("Binary inspection and hardening results ELF.") + `</p>`)
+	sb.WriteString(`<p class="section-desc">` + r.ui("Binary inspection and hardening results.") + `</p>`)
 
 	// Engine headline detections come first: they are the analyzer's own
 	// contributions (dropper chain, anti-analysis archive layout, hidden
@@ -1280,10 +1298,10 @@ func (r *HTMLReporter) buildPiracySection(sb htmlWriter, view HTMLReportView) {
 	// WHY it is flagged, and a collapsible location list.
 	if len(piracy.Findings) > 0 {
 		type piracyGroup struct {
-			Typ, Source, Pattern string
-			Count                int
-			Files                map[string]bool
-			Locations            []string
+			Typ, Source, Pattern, Description string
+			Count                             int
+			Files                             map[string]bool
+			Locations                         []string
 		}
 		const maxLocationsPerGroup = 200
 		var order []string
@@ -1292,7 +1310,7 @@ func (r *HTMLReporter) buildPiracySection(sb htmlWriter, view HTMLReportView) {
 			key := f.Type + "\x00" + f.Source + "\x00" + f.Pattern
 			g, ok := groups[key]
 			if !ok {
-				g = &piracyGroup{Typ: f.Type, Source: f.Source, Pattern: f.Pattern, Files: make(map[string]bool)}
+				g = &piracyGroup{Typ: f.Type, Source: f.Source, Pattern: f.Pattern, Description: f.Description, Files: make(map[string]bool)}
 				groups[key] = g
 				order = append(order, key)
 			}
@@ -1316,6 +1334,11 @@ func (r *HTMLReporter) buildPiracySection(sb htmlWriter, view HTMLReportView) {
 				html.EscapeString(g.Typ), html.EscapeString(g.Source), html.EscapeString(truncate(g.Pattern, 60)), g.Count, len(g.Files)))
 
 			explain := fmt.Sprintf("Why flagged: the string %q is a known piracy/repack marker found inside the app.", truncate(g.Pattern, 60))
+			if g.Typ == "crack" && strings.TrimSpace(g.Description) != "" {
+				// Crack findings are behavior descriptions, not marker
+				// strings; quoting the pattern would print a file path.
+				explain = fmt.Sprintf("Why flagged: %s.", strings.TrimSuffix(strings.TrimSpace(g.Description), "."))
+			}
 			if g.Count >= 50 {
 				explain += fmt.Sprintf(" It appears once in the app's string pool but is referenced from %d locations, so treat it as ONE repack marker - not %d independent findings.", g.Count, g.Count)
 			}
@@ -1553,7 +1576,11 @@ func (r *HTMLReporter) buildContextData(sb htmlWriter, view HTMLReportView) {
 func (r *HTMLReporter) buildFooter(sb htmlWriter, view HTMLReportView) {
 	sb.WriteString(`<footer class="footer">`)
 	sb.WriteString(`<div class="footer-content">`)
-	sb.WriteString(fmt.Sprintf(`<span>`+r.ui("APK Analyzer · version %s")+`</span>`,
+	footerName := "APK Analyzer · version %s"
+	if view.Report.Meta.BinaryTarget {
+		footerName = "Mega Analyzer · version %s"
+	}
+	sb.WriteString(fmt.Sprintf(`<span>`+r.ui(footerName)+`</span>`,
 		html.EscapeString(view.Report.Meta.EngineVersion)))
 	sb.WriteString(`<span>•</span>`)
 	sb.WriteString(fmt.Sprintf(`<span>%s</span>`, html.EscapeString(view.Report.Meta.Timestamp)))

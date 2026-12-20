@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,7 +45,7 @@ func TestDecisionAIRejectsInvalidOptionsBeforeDispatch(t *testing.T) {
 }
 
 func TestDecisionAIReportArtifacts(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := writeDecisionAIReports(dir, decisionai.Report{SchemaVersion: 1, AdvisoryOnly: true, Status: "unavailable", Total: 3, Skipped: 3, Error: "service offline"}); err != nil {
 		t.Fatal(err)
 	}

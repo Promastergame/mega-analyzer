@@ -571,7 +571,7 @@ func (o *Output) PrintBanner() {
 	o.fprintln(pad + centerTextNoRightPad(fmt.Sprintf("%s%s%s", t.Primary+t.Bold, logo[1], t.Reset), width))
 	o.fprintln()
 
-	o.fprintln(pad + centerTextNoRightPad(fmt.Sprintf("%sLicense Protection Analyzer v%s%s", t.Warning, Version, t.Reset), width))
+	o.fprintln(pad + centerTextNoRightPad(fmt.Sprintf("%sMega Analyzer v%s%s", t.Warning, Version, t.Reset), width))
 	o.fprintln(pad + centerTextNoRightPad(fmt.Sprintf("%sdark cli shell // apk dex native // deobfuscation core%s", t.Muted, t.Reset), width))
 	o.fprintln()
 
@@ -601,7 +601,7 @@ func (o *Output) printLegacyBanner() {
 	o.fprintln()
 	o.printDoubleLine()
 	o.fprintf("%s%s %s v%s%s\n", t.Bold, t.Primary, AppName, Version, t.Reset)
-	o.fprintf("%sLicense Protection Analyzer%s\n", t.Muted, t.Reset)
+	o.fprintf("%sdark cli shell // apk dex native // deobfuscation core%s\n", t.Muted, t.Reset)
 	o.printDoubleLine()
 }
 
@@ -1026,7 +1026,11 @@ func (o *Output) riskScore(result *types.AnalysisResult) int {
 // file is opt-in (-json-export), so the next-steps list names it only when a
 // run actually produced one.
 func jsonExportWritten(outputDir string) bool {
-	info, err := os.Stat(filepath.Join(outputDir, "analysis.json"))
+	return reportFileWritten(outputDir, "analysis.json")
+}
+
+func reportFileWritten(outputDir, name string) bool {
+	info, err := os.Stat(filepath.Join(outputDir, name))
 	return err == nil && info.Mode().IsRegular()
 }
 
@@ -1046,8 +1050,10 @@ func (o *Output) PrintNextSteps(outputDir string, includeHTML bool, extraFiles [
 	t := o.theme
 	width := o.uiWidth()
 
-	files := []GeneratedFile{
-		{Name: "REPORT.md", Desc: "Detailed analysis report"},
+	var files []GeneratedFile
+	withMarkdown := reportFileWritten(outputDir, "REPORT.md")
+	if withMarkdown {
+		files = append(files, GeneratedFile{Name: "REPORT.md", Desc: "Detailed analysis report"})
 	}
 	if includeHTML {
 		files = append(files, GeneratedFile{Name: "REPORT.html", Desc: "Interactive HTML report"})
@@ -1069,8 +1075,10 @@ func (o *Output) PrintNextSteps(outputDir string, includeHTML bool, extraFiles [
 			fmt.Sprintf("Check %s%s/%s%s for ML patch points", t.Yellow, outputDir, extraFiles[0].Name, t.Reset))
 	}
 
+	if withMarkdown {
+		steps = append(steps, fmt.Sprintf("Open %s%s/REPORT.md%s", t.Yellow, outputDir, t.Reset))
+	}
 	steps = append(steps,
-		fmt.Sprintf("Open %s%s/REPORT.md%s", t.Yellow, outputDir, t.Reset),
 		fmt.Sprintf("Review %sHOTSPOTS%s — most important files", t.Red, t.Reset),
 	)
 	if withJSON {
@@ -1106,8 +1114,10 @@ func (o *Output) printLegacyNextSteps(outputDir string, includeHTML bool, extraF
 	}
 
 	t := o.theme
-	files := []GeneratedFile{
-		{Name: "REPORT.md", Desc: "Detailed analysis report"},
+	var files []GeneratedFile
+	withMarkdown := reportFileWritten(outputDir, "REPORT.md")
+	if withMarkdown {
+		files = append(files, GeneratedFile{Name: "REPORT.md", Desc: "Detailed analysis report"})
 	}
 	if includeHTML {
 		files = append(files, GeneratedFile{Name: "REPORT.html", Desc: "Interactive HTML report"})
@@ -1132,8 +1142,10 @@ func (o *Output) printLegacyNextSteps(outputDir string, includeHTML bool, extraF
 	if len(extraFiles) > 0 {
 		steps = append(steps, fmt.Sprintf("Check %s%s/%s%s for ML patch points", t.Yellow, outputDir, extraFiles[0].Name, t.Reset))
 	}
+	if withMarkdown {
+		steps = append(steps, fmt.Sprintf("Open %s%s/REPORT.md%s", t.Yellow, outputDir, t.Reset))
+	}
 	steps = append(steps,
-		fmt.Sprintf("Open %s%s/REPORT.md%s", t.Yellow, outputDir, t.Reset),
 		fmt.Sprintf("Review %sHOTSPOTS%s — most important files", t.Red, t.Reset),
 	)
 	if withJSON {

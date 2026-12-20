@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ func TestStaticCorrelationAndHTMLShareCountsAfterLateEvidence(t *testing.T) {
 	result.AttackChainSummary = &types.AttackChainSummary{Status: "pending"}
 	result.Findings = []finding.Finding{{ID: "one", RuleID: "fixture.operation", Title: "Operation", Kind: finding.KindMalware, Severity: "medium",
 		Reachability: &finding.Reachability{Status: "reachable_static", Path: []string{"Entry->onCreate", "Entry->operation"}}}}
-	out := t.TempDir()
+	out := testutil.TempDir(t)
 	app.refreshStaticCorrelation(result, out)
 	if result.AttackChainSummary.AttackChains != 0 || result.AttackChainSummary.ReachableFindings != 1 {
 		t.Fatalf("a reachable operation without a chain template became a chain: %+v", result.AttackChainSummary)
@@ -76,7 +77,7 @@ func TestStaticCorrelationDisabledDoesNotReportZeroDetectedChains(t *testing.T) 
 	result := types.NewAnalysisResult("")
 	result.AttackChainSummary = &types.AttackChainSummary{Status: "disabled"}
 	result.StaticReachability = &types.StaticReachability{}
-	app.refreshStaticCorrelation(result, t.TempDir())
+	app.refreshStaticCorrelation(result, testutil.TempDir(t))
 	if !strings.Contains(log.String(), "attack-chain correlation disabled") || strings.Contains(log.String(), "0 attack chains") {
 		t.Fatalf("a disabled module masqueraded as zero detections: %s", log.String())
 	}

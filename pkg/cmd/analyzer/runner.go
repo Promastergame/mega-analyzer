@@ -1135,7 +1135,9 @@ func (a *App) prepareTarget(ctx context.Context, cfg *config.Config) (string, er
 			return a.prepareBundle(ctx, absTarget)
 		}
 		lower := strings.ToLower(absTarget)
-		if strings.HasSuffix(lower, ".ipa") {
+		// Route by content, not just suffix: an IPA saved under another
+		// name (e.g. .mp4 download) is still an IPA.
+		if strings.HasSuffix(lower, ".ipa") || ipaloader.DetectIPA(absTarget) {
 			return a.extractIPA(ctx, absTarget)
 		}
 		return a.extractAPKorDEX(ctx, cfg, absTarget)
@@ -1145,8 +1147,23 @@ func (a *App) prepareTarget(ctx context.Context, cfg *config.Config) (string, er
 	return absTarget, nil
 }
 
+// unsupportedInputError explains an unrecognized input in actionable terms
+// instead of the loader's raw "unrecognized input format" sentinel.
+func unsupportedInputError(filePath string) error {
+	return apperrors.WithHint(
+		fmt.Errorf("unsupported input file %q: it is not an APK, DEX, AAB, XAPK, ZIP/JAR or IPA archive the analyzer can read", filepath.Base(filePath)),
+		"Choose an APK, DEX, AAB, XAPK/APKS, ZIP/JAR, IPA or JS/Hermes bundle file (matched by content, not just extension); media and other unrelated files are not analyzable",
+	)
+}
+
 // extractAPKorDEX распаковывает APK или DEX файл
 func (a *App) extractAPKorDEX(ctx context.Context, cfg *config.Config, filePath string) (string, error) {
+	// Bail out before announcing APK/DEX preparation for a file that is
+	// neither (e.g. a video dropped on the analyzer): the preparation
+	// lines for a format the input does not have only mislead.
+	if _, err := apkloader.DetectInputType(filePath); errors.Is(err, apkloader.ErrUnknownFormat) {
+		return "", unsupportedInputError(filePath)
+	}
 	a.output.Info("Preparing APK/DEX for analysis...")
 	// Static analysis consumes DEX through an in-memory IR.  This is distinct
 	// from --decode: no .smali files are materialised in the temporary folder.
@@ -1162,6 +1179,9 @@ func (a *App) extractAPKorDEX(ctx context.Context, cfg *config.Config, filePath 
 	_ = cfg
 	extractedPath, err := a.extractor.PrepareInputWithOptions(ctx, filePath, apkloader.PrepareOptions{SkipInvalidAPKResources: true})
 	if err != nil {
+		if errors.Is(err, apkloader.ErrUnknownFormat) {
+			return "", unsupportedInputError(filePath)
+		}
 		return "", apperrors.WrapWithHint(err, "failed to extract APK/DEX")
 	}
 
@@ -1621,7 +1641,13 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 		result.Run = coreRunMetadata(a.opts, cfg, result, stopErr)
 	}
 	if err != nil {
-		if (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) && result != nil && result.Stats.AnalyzedFiles > 0 {
+		// A deadline/cancel with a result in hand is a partial run, not a
+		// failed one: reports still carry the coverage gaps and the
+		// timeout stop reason. Requiring AnalyzedFiles > 0 here used to
+		// discard everything on huge inputs (e.g. a 159 MB AAB) where
+		// extraction alone can eat the budget before any single file
+		// completes, leaving an empty output folder behind.
+		if (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) && result != nil {
 			a.output.Warning("Analysis stopped early (%v); generating reports from %d analyzed file(s)", err, result.Stats.AnalyzedFiles)
 			err = nil
 		} else {
@@ -1640,7 +1666,7 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 	// Without weights the stage is skipped entirely; there is no enable flag.
 	// On interrupt the stage is skipped too: it runs on a detached 120s
 	// budget that would otherwise ignore Ctrl+C and grind on partial data.
-	if !a.opts.SkipGNN && !a.interrupted.Load() {
+	if !a.opts.SkipGNN && !a.interrupted.Load() && ctx.Err() == nil {
 		if gnnWeights := resolveGNNModelPath(a.opts.GNNModelPath); gnnWeights != "" {
 			a.output.Info("Running GNN classification of visible method control-flow graphs...")
 			gnnStarted := time.Now()
@@ -1671,6 +1697,8 @@ func (a *App) runAnalysis(ctx context.Context, cfg *config.Config, target string
 		reason := "interrupted_during_scan"
 		if a.opts.SkipGNN {
 			reason = "disabled_by_flag"
+		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "timeout_during_scan"
 		}
 		a.output.Info("Skipping GNN classification (%s)", reason)
 		diagnostics, _ := newGNNDiagnostics(result, "")
@@ -1816,6 +1844,9 @@ func (a *App) generateReports(ctx context.Context, result *types.AnalysisResult,
 	// The registry remembers disabled exporters across the With* rebuilds above.
 	if a.opts.NoHTML {
 		registry.DisableHTML()
+	}
+	if a.opts.NoMarkdown {
+		registry.DisableMarkdown()
 	}
 	if mode := a.opts.JSONExportMode(); mode == "" {
 		registry.DisableJSON()

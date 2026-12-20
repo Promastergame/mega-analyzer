@@ -160,7 +160,7 @@ def build_staged(output: Path, prebuilt: Path | None = None, ide_dist: Path | No
     frame_headers = """/static/ide-build.html
   Content-Type: text/html; charset=utf-8
   Cache-Control: no-cache
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self'; frame-ancestors https://mega-analyzer.lol https://ide.mega-analyzer.lol; base-uri 'none'; object-src 'none'; form-action 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self'; frame-ancestors https://mega-analyzer.lol https://mega-analyzer.netlify.app https://ide.mega-analyzer.lol; base-uri 'none'; object-src 'none'; form-action 'none'
 """
     core_asset_headers = """
 /static/analyzer.wasm

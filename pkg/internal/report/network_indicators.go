@@ -346,7 +346,7 @@ func (b *ViewBuilder) buildNetworkIndicators() []NetworkIndicatorView {
 	// Canonical recovered endpoint findings may carry URLs that do not have
 	// endpoint-category legacy matches. Consume their typed evidence directly;
 	// prefer individual endpoint witnesses over the aggregate prose witness.
-	endpointURL := regexp.MustCompile(`https?://[^\s<>"'()]+`)
+	endpointURL := regexp.MustCompile(`https?://[^\s<>"'()（）]+`)
 	for _, item := range b.result.Findings {
 		if item.RuleID != "recovered.stage_endpoints" {
 			continue
@@ -368,7 +368,7 @@ func (b *ViewBuilder) buildNetworkIndicators() []NetworkIndicatorView {
 	// These two finding families retain concrete endpoint strings in typed
 	// evidence even when their recovered source is a binary or helper method
 	// without a separate NetworkReference record.
-	endpointPattern := regexp.MustCompile(`(?i)\b(?:https?|wss?)://[^\s<>"'()]+`)
+	endpointPattern := regexp.MustCompile(`(?i)\b(?:https?|wss?)://[^\s<>"'()（）]+`)
 	for _, item := range b.result.Findings {
 		if item.RuleID != "recovered.stage_endpoints" && item.RuleID != "android.dropper.remote_native_payload_staging" {
 			continue
@@ -410,14 +410,29 @@ func (b *ViewBuilder) buildNetworkIndicators() []NetworkIndicatorView {
 	result := make([]NetworkIndicatorView, 0, len(items))
 	roleIndex := buildHostRoleIndex(b.result)
 	for key, item := range items {
+		hasStagingEvidence := false
+		policyContext := false
 		if role := roleIndex[item.Value]; role.role != "" {
-			item.Role, item.RoleEvidence = role.role, role.evidence
+			// Network-security policy references to private/loopback IPs are
+			// local context. Keep that role on the aggregate host; an explicit
+			// URL witness is handled below and can still promote it to an IOC.
+			if role.role == "Network security policy domain" && item.Role == "Local address reference" {
+				policyContext = true
+				for _, proof := range role.evidence {
+					if !slices.Contains(item.RoleEvidence, proof) {
+						item.RoleEvidence = append(item.RoleEvidence, proof)
+					}
+				}
+			} else {
+				item.Role, item.RoleEvidence = role.role, role.evidence
+			}
 		}
 		if evidence := transportEvidence[key]; len(evidence) > 0 {
 			staging := slices.ContainsFunc(evidence, func(proof string) bool {
 				return strings.Contains(proof, "android.dropper.remote_native_payload_staging")
 			})
-			if staging && (item.Role == "" || item.Role == "Generic web reference" || item.Role == "Web reference from configuration") {
+			hasStagingEvidence = staging
+			if staging && (item.Role == "" || isNonTransportReferenceRole(item.Role)) {
 				item.Role = "C2 / Exfil candidate"
 			} else if !staging && item.Role == "" {
 				item.Role = "Configuration endpoint candidate"
@@ -444,15 +459,19 @@ func (b *ViewBuilder) buildNetworkIndicators() []NetworkIndicatorView {
 		if _, role := networkrefs.ReferenceContext(item.Value, false); role == networkrefs.LocalEmulatorAddressRole {
 			item.Role = role
 		}
-		if role := referenceOnlyRoles[key]; role != "" && !item.Blacklisted && !independentNetworkEvidence[key] {
+		// A familiar documentation/share URL is context only while it lacks
+		// independent request or staging evidence. Preserve bounded call-site
+		// roles even when the endpoint uses a conventional reference path.
+		indexedRole := roleIndex[item.Value].role
+		if role := referenceOnlyRoles[key]; role != "" && !item.Blacklisted && !independentNetworkEvidence[key] && !hasStagingEvidence && (indexedRole == "" || isNonTransportReferenceRole(indexedRole)) {
 			item.Role = role
 		}
 		if independentNetworkEvidence[key] && !item.Blacklisted {
 			switch item.Role {
-			case networkrefs.ExternalIPLookupRole, networkrefs.PublicDNSResolverReferenceRole, networkrefs.SDKDocumentationReferenceRole, networkrefs.NetworkBaseReferenceRole, "Generic web reference":
+			case networkrefs.ExternalIPLookupRole, networkrefs.PublicDNSResolverReferenceRole, networkrefs.SDKDocumentationReferenceRole, networkrefs.NetworkBaseReferenceRole, networkrefs.FirebaseDynamicLinkRole, "Generic web reference":
 				item.Role = "Multiple references; transport use unresolved"
 			case "Local address reference":
-				if ip := net.ParseIP(item.Value); ip != nil && !ip.IsLoopback() && !ip.IsUnspecified() && item.Value != "10.0.2.2" {
+				if ip := net.ParseIP(item.Value); ip != nil && item.Value != "10.0.2.2" && !policyContext {
 					item.Role = "Multiple references; transport use unresolved"
 				}
 			}
@@ -563,6 +582,8 @@ func networkIndicatorLabels(lang Language, item NetworkIndicatorView) (string, s
 		return item.Kind, lang.pick(item.Role, "Адрес публичного DNS-резолвера")
 	case networkrefs.SDKDocumentationReferenceRole:
 		return item.Kind, lang.pick(item.Role, "Документация / диагностика SDK")
+	case networkrefs.FirebaseDynamicLinkRole:
+		return item.Kind, lang.pick(item.Role, "Ссылка Firebase Dynamic Links")
 	case networkrefs.NetworkBaseReferenceRole:
 		return item.Kind, lang.pick(item.Role, "Адрес сети / константа, похожая на версию")
 	case "Local address reference":

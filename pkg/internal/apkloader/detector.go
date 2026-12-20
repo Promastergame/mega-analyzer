@@ -1,10 +1,13 @@
 package apkloader
 
 import (
+	"archive/zip"
 	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"mega-analyzer/pkg/internal/gameformats"
 )
 
 // Magic byte sequences for supported formats.
@@ -16,6 +19,8 @@ var (
 	magicZIP  = []byte{'P', 'K', 0x03, 0x04}
 	magicEOCD = []byte{'P', 'K', 0x05, 0x06}
 	magicSpan = []byte{'P', 'K', 0x07, 0x08}
+	magicRPA  = []byte{'R', 'P', 'A', '-'} // Ren'Py archive: "RPA-3.0 ..."
+	magicICNS = []byte{'i', 'c', 'n', 's'} // Apple icon container
 )
 
 // cacheSystemDirs — known Android runtime directories.
@@ -57,6 +62,9 @@ func detectDirectory(path string) (InputType, error) {
 	if hasCacheArtifacts(path, 0) {
 		return InputTypeCacheFolder, nil
 	}
+	if gameformats.IsRenPyProjectDir(path) {
+		return InputTypeRenPyProject, nil
+	}
 	return InputTypeUnknown, &LoaderError{Op: "detect", Path: path, err: errNoSmali}
 }
 
@@ -80,7 +88,9 @@ func detectFile(path string) (InputType, error) {
 		strings.HasSuffix(lower, ".jar"),
 		strings.HasSuffix(lower, ".war"),
 		strings.HasSuffix(lower, ".ear"),
-		strings.HasSuffix(lower, ".aar"):
+		strings.HasSuffix(lower, ".aar"),
+		strings.HasSuffix(lower, ".mcpack"),
+		strings.HasSuffix(lower, ".mcaddon"):
 		return InputTypeArchiveFile, nil
 
 	case strings.HasSuffix(lower, ".dex"):
@@ -95,9 +105,44 @@ func detectFile(path string) (InputType, error) {
 	case strings.HasSuffix(lower, ".patch"),
 		strings.HasSuffix(lower, ".diff"):
 		return InputTypePatchFile, nil
+
+	case strings.HasSuffix(lower, ".rpa"):
+		return InputTypeRenPyArchive, nil
+
+	case strings.HasSuffix(lower, ".icns"):
+		return InputTypeICNSFile, nil
+	}
+
+	// A ZIP/APK container can hide behind unrelated leading bytes: a
+	// self-extracting stub, or a renamed download whose head belongs to
+	// another format (e.g. a ZIP saved as .mp4). archive/zip locates the
+	// end-of-central-directory from the tail and adjusts for any prefix,
+	// so let it decide — a genuine media file will not parse as a zip,
+	// and a non-zip costs only a tail seek, not a full scan.
+	if isZipContainer(path) {
+		return normalizeArchiveType(lower, InputTypeArchiveFile), nil
 	}
 
 	return InputTypeUnknown, &LoaderError{Op: "detect", Path: path, err: errUnknownFormat}
+}
+
+// isZipContainer reports whether path parses as a zip archive regardless of
+// what its first bytes are. zip.NewReader reads only the tail (EOCD search)
+// and the central directory, so this stays cheap on large non-zip files.
+func isZipContainer(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 22 { // smallest EOCD record
+		return false
+	}
+	if _, err := zip.NewReader(f, info.Size()); err != nil {
+		return false
+	}
+	return true
 }
 
 // detectByMagic identifies file type by magic bytes.
@@ -129,6 +174,10 @@ func detectByMagic(path string) (InputType, error) {
 		bytes.Equal(buf, magicEOCD),
 		bytes.Equal(buf, magicSpan):
 		return InputTypeArchiveFile, nil
+	case bytes.Equal(buf, magicRPA):
+		return InputTypeRenPyArchive, nil
+	case bytes.Equal(buf, magicICNS):
+		return InputTypeICNSFile, nil
 	}
 
 	return InputTypeUnknown, nil

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"mega-analyzer/pkg/internal/testutil"
 	"testing"
 
 	"mega-analyzer/pkg/internal/report"
@@ -60,7 +61,7 @@ func TestGeneratorRegistry_GenerateAll_NoDir(t *testing.T) {
 	buf := &bytes.Buffer{}
 	o := NewOutputWithWriter(NoColorTheme(), false, buf)
 	// Generate into a temp dir
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	err := r.GenerateAll(dir, o)
 	if err != nil {
 		t.Errorf("GenerateAll: %v", err)
@@ -72,14 +73,14 @@ func TestGeneratorRegistry_GenerateAll_WithOutput(t *testing.T) {
 	buf := &bytes.Buffer{}
 	o := NewOutputWithWriter(NoColorTheme(), false, buf)
 	r.DisableHTML()
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	r.GenerateAll(dir, o)
 	_ = buf.String()
 }
 
 func TestGeneratorRegistry_GenerateAll_NilOutput(t *testing.T) {
 	r := NewGeneratorRegistry(makeResult(), report.MarkdownOptions{})
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	// nil output should not panic
 	r.GenerateAll(dir, nil)
 }

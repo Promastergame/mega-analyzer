@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestSBOMSidecarRejectsBinaryMetadataAndRollsUpInventory(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	metadata := filepath.Join(target, "META-INF")
 	if err := os.MkdirAll(metadata, 0700); err != nil {
 		t.Fatal(err)

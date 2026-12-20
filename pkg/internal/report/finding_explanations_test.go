@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,7 +59,7 @@ func TestFindingBinaryEvidenceExportsAsUTF8WithoutChangingEvidence(t *testing.T)
 	if err := reporter.GenerateStream(&stream); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := reporter.Generate(dir); err != nil {
 		t.Fatal(err)
 	}

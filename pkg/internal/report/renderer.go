@@ -111,7 +111,11 @@ func (r *MarkdownRenderer) renderEvidenceGraph(graph *types.EvidenceGraph) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 func (r *MarkdownRenderer) renderHeader(meta MetaView) {
-	r.sb.WriteString("# 🔥 APK ANALYSIS REPORT\n\n")
+	if meta.BinaryTarget {
+		r.sb.WriteString("# 🔥 BINARY ANALYSIS REPORT\n\n")
+	} else {
+		r.sb.WriteString("# 🔥 APK ANALYSIS REPORT\n\n")
+	}
 	r.sb.WriteString("```\n")
 	r.sb.WriteString(fmt.Sprintf("  Target:   %s\n", meta.TargetName))
 	if meta.AppPackage != "" {
@@ -378,8 +382,13 @@ func (r *MarkdownRenderer) renderStats(st StatsView) {
 	r.sb.WriteString("## 📊 Statistics\n\n")
 
 	r.sb.WriteString("```yaml\n")
-	r.sb.WriteString(fmt.Sprintf("Files:     %d total | %d analyzed | %d application units | %d recognized library units\n",
-		st.TotalFiles, st.AnalyzedFiles, st.AppCodeFiles, st.LibraryCodeFiles))
+	if st.AppCodeFiles == 0 && st.LibraryCodeFiles == 0 && st.AnalyzedClasses == 0 {
+		r.sb.WriteString(fmt.Sprintf("Files:     %d total | %d analyzed\n",
+			st.TotalFiles, st.AnalyzedFiles))
+	} else {
+		r.sb.WriteString(fmt.Sprintf("Files:     %d total | %d analyzed | %d application units | %d recognized library units\n",
+			st.TotalFiles, st.AnalyzedFiles, st.AppCodeFiles, st.LibraryCodeFiles))
+	}
 	r.sb.WriteString(fmt.Sprintf("Coverage:  %d discovered | %d eligible | %d queued | %d parsed | %d parse failures | %d worker failures\n",
 		st.Discovered, st.Eligible, st.Queued, st.Parsed, st.ParseFailed, st.FilesFailed))
 	r.sb.WriteString(fmt.Sprintf("Skipped:   %d size | %d limit | %d unsupported | limit reached: %t\n",

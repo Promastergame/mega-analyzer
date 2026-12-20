@@ -18,6 +18,40 @@
       "ref": "Signature verification hooked via PackageManager proxy (attachBaseContext/initProxy)."
     },
     {
+      "id": "dex_signature_killer_hooks",
+      "title": "Signature Killer PackageManager and native-open hooks",
+      "severity": "high",
+      "pattern_type": "regex_and",
+      "patterns": [
+        "(?:killPM|killPackageManager)\\(",
+        "killOpen\\(",
+        "(?:java/lang/reflect/Proxy;->|Proxy\\.)newProxyInstance\\(",
+        "createFromParcel\\("
+      ],
+      "cwe": "CWE-347",
+      "owasp_mobile": "M8: Code Tampering",
+      "masvs": "MSTG-RESILIENCE-3",
+      "ref": "Correlated PackageManager proxy, signature deserialization and native-open hooks indicate signature-verification tampering; this does not establish malware."
+    },
+    {
+      "id": "dex_signature_killer_creator",
+      "title": "Signature Killer PackageInfo creator replacement",
+      "severity": "high",
+      "pattern_type": "regex_and",
+      "patterns": [
+        "(?:killPM|killPackageManager)\\(",
+        "killOpen\\(",
+        "Landroid/content/pm/PackageInfo;->CREATOR:Landroid/os/Parcelable\\$Creator;",
+        "Landroid/content/pm/Signature;-><init>\\(",
+        "Ljava/lang/reflect/Field;->set\\(",
+        "sPackageInfoCache|mCreators|sPairedCreators"
+      ],
+      "cwe": "CWE-347",
+      "owasp_mobile": "M8: Code Tampering",
+      "masvs": "MSTG-RESILIENCE-3",
+      "ref": "Signature construction, reflective PackageInfo.CREATOR replacement and creator-cache clearing identify signature-verification tampering; this does not establish malware."
+    },
+    {
       "id": "dex_signature_killer_asset",
       "title": "Embedded signature killer / origin APK asset",
       "severity": "critical",
@@ -68,10 +102,10 @@
       "severity": "high",
       "pattern_type": "regex_or",
       "patterns": [
-        "DexClassLoader",
-        "InMemoryDexClassLoader",
-        "PathClassLoader",
-        "loadDex\\("
+        "Ldalvik/system/(?:DexClassLoader|InMemoryDexClassLoader|PathClassLoader);-><init>\\s*\\(",
+        "Ldalvik/system/DexFile;->loadDex\\s*\\(",
+        "new\\s+(?:DexClassLoader|InMemoryDexClassLoader|PathClassLoader)\\s*\\(",
+        "DexFile\\.loadDex\\s*\\("
       ],
       "cwe": "CWE-494",
       "owasp_mobile": "M7: Client Code Quality",

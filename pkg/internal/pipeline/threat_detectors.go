@@ -473,6 +473,10 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 
 	const maxIPsPerFile = 8
 	matches := CompiledPatterns.IPv4.FindAllIndex(ctx.Content, maxIPsPerFile*2)
+	// FileScanWorker parses the class once into the detector context before it
+	// runs per-file detectors. The aggregate FileAnalysis receives SmaliClass
+	// later, so consulting analysis.SmaliClass here silently misses metadata.
+	metadataAddresses := networkrefs.SmaliMetadataAddressLines(ctx.Class)
 
 	emitted := 0
 	for _, m := range matches {
@@ -481,6 +485,13 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 		}
 
 		ip := string(ctx.Content[m[0]:m[1]])
+		line := lineAt(ctx.LineOffsets, m[0])
+		// Version-shaped quads (SDK_VERSION constants and their getters)
+		// are metadata, not endpoints — checked on the raw lines too,
+		// because a parsed class is present for ordinary smali files.
+		if isBuildVersionIPReference(ctx.Content, m[0], m[1]) || metadataAddresses[line] == ip {
+			continue
+		}
 		// The `\b` regex cannot tell an address from a longer dotted number:
 		// inside the OID 2.16.840.1.101.3.4.2.1 the fragment 1.101.3.4 is
 		// surrounded by dots, not by word boundaries. Reject any candidate
@@ -520,9 +531,6 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 			continue
 		}
 
-		line := lineAt(ctx.LineOffsets, m[0])
-		fs.Add(SignalHardcodedIPv4, line, "Hardcoded IPv4", ip)
-
 		// Контекст через AC (один проход вместо 4 × bytes.Contains)
 		ipContext := d.getIPContextAC(ctx, m[0])
 		if hasSocketAPI(analysis.SmaliClass) {
@@ -533,6 +541,14 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 		if port == "" {
 			port = nearbyPortForIP(ctx.Content, m[0], m[1])
 		}
+		// A bare quad in library (SDK) code with no socket/URL/port
+		// context is inventory noise — SDK version literals such as
+		// Amazon IAP's signed-payload "2.0.76.4" live exactly there.
+		// App-owned bare quads keep their inventory match.
+		if analysis.IsLibrary && ipContext == "" && port == "" {
+			continue
+		}
+		fs.Add(SignalHardcodedIPv4, line, "Hardcoded IPv4", ip)
 		desc := "Hardcoded IPv4"
 		if ipContext != "" {
 			desc = "Hardcoded IPv4" + ipContext
@@ -558,6 +574,83 @@ func (d *ThreatIndicatorsDetector) detectIPv4(ctx *FileDetectContext, fs *FileSi
 		analysis.Matches = append(analysis.Matches, match)
 		emitted++
 	}
+}
+
+// isBuildVersionIPReference recognizes a bare version field assignment. The
+// file name alone is insufficient: BuildConfig can also declare server IPs.
+func isBuildVersionIPReference(content []byte, start, end int) bool {
+	if start < 0 || end < start || end > len(content) {
+		return false
+	}
+	lineStart := bytes.LastIndexByte(content[:start], '\n') + 1
+	lineEnd := len(content)
+	if next := bytes.IndexByte(content[end:], '\n'); next >= 0 {
+		lineEnd = end + next
+	}
+	// Smali: a const-string confined to a version-named getter, or to a
+	// method that just read the SDK_VERSION field, is a version literal
+	// (e.g. Amazon IAP "2.0.76.4"), not a disclosed endpoint.
+	if line := strings.TrimSpace(string(content[lineStart:lineEnd])); strings.HasPrefix(line, "const-string") {
+		// The literal itself names the version before the quad
+		// ("... SDK Version 2.0.76.4, ...") or the previous line is
+		// its JSON/metadata key (const-string "sdkVersion").
+		prefixLower := strings.ToLower(string(content[lineStart:start]))
+		if strings.Contains(prefixLower, "version") || strings.Contains(prefixLower, "sdk_version") {
+			return true
+		}
+		if prev := strings.ToLower(string(content[:lineStart])); prev != "" {
+			prevLines := strings.Split(strings.TrimSuffix(prev, "\n"), "\n")
+			for i := len(prevLines) - 1; i >= 0 && i >= len(prevLines)-2; i-- {
+				trimmed := strings.TrimSpace(prevLines[i])
+				if trimmed == "" {
+					continue
+				}
+				if strings.Contains(trimmed, `"sdkversion"`) || strings.Contains(trimmed, `"sdk_version"`) || strings.Contains(trimmed, `"version"`) {
+					return true
+				}
+				break
+			}
+		}
+		methodStart := bytes.LastIndex(content[:start], []byte("\n.method"))
+		if methodStart >= 0 {
+			methodStart++
+		} else if bytes.HasPrefix(content[:start], []byte(".method")) {
+			methodStart = 0
+		}
+		if methodStart >= 0 {
+			headerEnd := bytes.IndexByte(content[methodStart:start], '\n')
+			if headerEnd > 0 {
+				header := string(content[methodStart : methodStart+headerEnd])
+				if paren := strings.Index(header, "("); paren > 0 {
+					if fields := strings.Fields(header[:paren]); len(fields) > 0 {
+						if networkrefs.IsDeclaredVersionAddress(fields[len(fields)-1], string(content[start:end])) {
+							return true
+						}
+					}
+				}
+			}
+			windowStart := start - 4000
+			if windowStart < methodStart+1 {
+				windowStart = methodStart + 1
+			}
+			if bytes.Contains(bytes.ToLower(content[windowStart:start]), []byte("sdk_version")) {
+				return true
+			}
+		}
+		return false
+	}
+	lhs, rhs, assignment := strings.Cut(string(content[lineStart:lineEnd]), "=")
+	if !assignment {
+		return false
+	}
+	tokens := strings.Fields(lhs)
+	if len(tokens) == 0 {
+		return false
+	}
+	name, _, _ := strings.Cut(tokens[len(tokens)-1], ":")
+	value := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rhs), ";"))
+	value = strings.Trim(value, `"`)
+	return value == string(content[start:end]) && networkrefs.IsDeclaredVersionAddress(name, value)
 }
 
 // nearbyPortForIP recovers a port literal that belongs to the same compact

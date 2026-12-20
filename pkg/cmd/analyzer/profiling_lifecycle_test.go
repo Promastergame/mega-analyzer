@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,7 @@ func TestAppRunProfilingCoversReports(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fail := tc.fail
-			root, out := t.TempDir(), filepath.Join(t.TempDir(), "new-output")
+			root, out := testutil.TempDir(t), filepath.Join(testutil.TempDir(t), "new-output")
 			input := root
 			if fail {
 				input = filepath.Join(root, "missing.apk")

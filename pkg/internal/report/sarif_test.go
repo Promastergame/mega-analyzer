@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +35,7 @@ func TestSARIFReporterGenerateIncludesRuleAndSDKRisk(t *testing.T) {
 		},
 	}
 
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := NewSARIFReporter(result).Generate(dir); err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}

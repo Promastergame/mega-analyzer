@@ -153,13 +153,15 @@ const (
 	StringFlagLooksBase64
 	StringFlagLooksKey
 	StringFlagLooksPath
+	StringFlagMetadataAddress
 )
 
-func (f StringConstFlags) IsEmpty() bool          { return f&StringFlagEmpty != 0 }
-func (f StringConstFlags) LooksLikeURL() bool     { return f&StringFlagLooksURL != 0 }
-func (f StringConstFlags) LooksLikePackage() bool { return f&StringFlagLooksPackage != 0 }
-func (f StringConstFlags) LooksLikeBase64() bool  { return f&StringFlagLooksBase64 != 0 }
-func (f StringConstFlags) LooksLikeKey() bool     { return f&StringFlagLooksKey != 0 }
+func (f StringConstFlags) IsEmpty() bool           { return f&StringFlagEmpty != 0 }
+func (f StringConstFlags) LooksLikeURL() bool      { return f&StringFlagLooksURL != 0 }
+func (f StringConstFlags) LooksLikePackage() bool  { return f&StringFlagLooksPackage != 0 }
+func (f StringConstFlags) LooksLikeBase64() bool   { return f&StringFlagLooksBase64 != 0 }
+func (f StringConstFlags) LooksLikeKey() bool      { return f&StringFlagLooksKey != 0 }
+func (f StringConstFlags) IsMetadataAddress() bool { return f&StringFlagMetadataAddress != 0 }
 
 // FieldAccess — доступ к полю.
 type FieldAccess struct {

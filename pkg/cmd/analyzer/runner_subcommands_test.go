@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"mega-analyzer/pkg/internal/testutil"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 )
 
 func TestApp_RunnerSubsystems(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 	app := NewApp()
 	app.opts = &CLIOptions{}
 	app.opts.Target = tempDir

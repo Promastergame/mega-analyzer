@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"mega-analyzer/pkg/internal/configs"
 	"mega-analyzer/pkg/internal/networkrefs"
@@ -251,6 +253,13 @@ func (d *EndpointDetector) scanScheme(
 ) {
 	data := ctx.ContentLower
 	offset := 0
+	// URLs inside JavaScript comments are provenance (JSDoc, copyright
+	// headers, commented-out code), not endpoints. They are retained as
+	// context references below instead of becoming network matches.
+	var jsCommentRanges [][2]int
+	if networkrefs.IsJavaScriptPath(analysis.Path) {
+		jsCommentRanges = networkrefs.JSCommentRanges(ctx.Content)
+	}
 
 	for {
 		idx := bytes.Index(data[offset:], se.pattern)
@@ -290,7 +299,32 @@ func (d *EndpointDetector) scanScheme(
 				}
 				resolverRole := networkrefs.WebResolverRole(host, schemeName, port, path)
 				contextRole := networkrefs.ReferenceOnlyNetworkRole(endpoint)
-				if host != "" && (resolverRole != "" || contextRole != "" || !d.shouldSkip(host, path)) {
+				contextOnlyRole := contextRole == networkrefs.SDKDocumentationReferenceRole ||
+					contextRole == networkrefs.FirebaseDynamicLinkRole
+				// The bounded documentation classifier owns these exact hosts.
+				// A query, custom port, or non-documentation path rejected by it
+				// must not fall through to the legacy whole-host skip list.
+				independentDocumentationEndpoint := contextRole == "" && networkrefs.IsDocumentationHost(host)
+				if host != "" && networkrefs.IsJSCommentOffset(jsCommentRanges, absIdx) {
+					line := lineAt(ctx.LineOffsets, absIdx)
+					key := "comment://" + endpoint
+					if _, dup := seen[key]; !dup {
+						seen[key] = struct{}{}
+						analysis.NetworkReferences = append(analysis.NetworkReferences, types.NetworkReference{
+							URL: endpoint, Line: line, Source: "Known network context",
+							Role:         networkrefs.CommentReferenceRole,
+							RoleEvidence: []string{fmt.Sprintf("%s:%d · URL inside JavaScript comment; not executable code", strings.ReplaceAll(analysis.Path, "\\", "/"), line)},
+						})
+					}
+				} else if host != "" && contextOnlyRole {
+					// Documentation, namespace URLs and plain Firebase share links
+					// are useful provenance, but are not endpoints. Keep them in
+					// the reference inventory without creating a Network finding
+					// that downstream IOC views can mistake for a destination.
+					analysis.NetworkReferences = append(analysis.NetworkReferences, types.NetworkReference{
+						URL: endpoint, Line: lineAt(ctx.LineOffsets, absIdx), Source: "Known network context", Role: contextRole,
+					})
+				} else if host != "" && (resolverRole != "" || contextRole != "" || independentDocumentationEndpoint || !d.shouldSkip(host, path)) {
 					epType := d.classifyEndpoint(host, schemeName, port, path, se.endpointType)
 					if resolverRole != "" {
 						epType = EndpointTypeResolver
@@ -654,6 +688,19 @@ func extractURLBytes(content []byte, start int) (string, int) {
 	}
 	end := start
 	for end < len(content) {
+		if content[end] >= 0x80 {
+			// CJK/fullwidth prose punctuation (e.g. ）) glued after a URL
+			// in a comment or string terminates it just like ASCII ')'.
+			r, size := utf8.DecodeRune(content[end:])
+			if r != utf8.RuneError && (unicode.In(r, unicode.Pe, unicode.Pf) || strings.ContainsRune("。、！？：；·…‥〜～", r)) {
+				break
+			}
+			if size <= 0 {
+				size = 1
+			}
+			end += size
+			continue
+		}
 		if isURLTerminator(content[end]) {
 			break
 		}
@@ -697,7 +744,7 @@ func normalizeEndpoint(raw string) string {
 		return ""
 	}
 	s := strings.TrimSpace(raw)
-	s = strings.TrimRight(s, ".,;:)]}>\"'!?")
+	s = networkrefs.TrimTrailingURLPunct(strings.TrimRight(s, ".,;:)]}>\"'!?"))
 	s = strings.ReplaceAll(s, "\\/", "/")
 	s = strings.ReplaceAll(s, "\\u0026", "&")
 	s = strings.ReplaceAll(s, "\\u003d", "=")

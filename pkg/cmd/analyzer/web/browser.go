@@ -3,15 +3,12 @@
 package web
 
 import (
-	"os"
 	"os/exec"
 	"runtime"
 )
 
-func shouldOpenWebUIBrowser() bool {
-	return os.Getenv("MEGA_ANALYZER_NO_BROWSER") == ""
-}
-
+// openBrowser is only invoked when a caller explicitly opted in via
+// Options.OpenBrowser; the --web command never opens a browser itself.
 func openBrowser(url string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {

@@ -28,6 +28,7 @@ func releaseMethodBodies(result *types.AnalysisResult, drop func(file *types.Fil
 		if file == nil || file.SmaliClass == nil || (drop != nil && !drop(file)) {
 			continue
 		}
+		networkrefs.MarkSmaliMetadataAddresses(file.SmaliClass)
 		methods := file.SmaliClass.Methods
 		for i := range methods {
 			methods[i].Body = nil

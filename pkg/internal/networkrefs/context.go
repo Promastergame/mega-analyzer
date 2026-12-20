@@ -53,13 +53,17 @@ func ReferenceContext(value string, sdk bool) (omit bool, role string) {
 	if host == "schemas.android.com" || host == "schemas.android.com:80" {
 		return true, "Android XML namespace"
 	}
+	// Keep well-known documentation and namespace URLs as explicit context
+	// references, including when they appear in app code. Query-bearing URLs,
+	// custom ports, and non-documentation paths retain endpoint evidence.
+	if role := documentationReferenceRole(host, parsedPath(parsed)); role != "" && noSensitiveDocumentationDecoration(parsed) {
+		return false, role
+	}
 	if sdk {
-		if role := sdkMetadataReference(host, parsed); role != "" {
+		if role := sdkMetadataReference(host, parsed); role != "" && noSensitiveURLDecoration(parsed) {
 			return true, role
 		}
 		switch host {
-		case "developer.android.com", "issuetracker.google.com", "youtrack.jetbrains.com":
-			return true, "SDK documentation reference"
 		case "bit.ly":
 			// Firestore ships this fixed documentation redirect in an SDK
 			// diagnostic. Other short URLs, and app-owned copies, retain their
@@ -96,6 +100,35 @@ func ReferenceContext(value string, sdk bool) (omit bool, role string) {
 	return false, ReferenceOnlyNetworkRole(value)
 }
 
+func parsedPath(parsed *url.URL) string {
+	if parsed == nil {
+		return ""
+	}
+	return parsed.EscapedPath()
+}
+
+func noSensitiveURLDecoration(parsed *url.URL) bool {
+	if parsed == nil {
+		return true
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.User != nil || parsed.Fragment != "" {
+		return false
+	}
+	if parsed.Scheme != "" && parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return false
+	}
+	return parsed.Port() == "" || parsed.Scheme == "http" && parsed.Port() == "80" || parsed.Scheme == "https" && parsed.Port() == "443"
+}
+
+func noSensitiveDocumentationDecoration(parsed *url.URL) bool {
+	if parsed == nil {
+		return true
+	}
+	copy := *parsed
+	copy.Fragment, copy.RawFragment = "", ""
+	return noSensitiveURLDecoration(&copy)
+}
+
 // sdkMetadataReference recognizes fixed namespace, documentation and example
 // constants shipped by media/XML SDKs. This is deliberately narrower than an
 // SDK host allowlist: arbitrary endpoints and downloadable releases stay in the
@@ -118,12 +151,8 @@ func sdkMetadataReference(host string, parsed *url.URL) string {
 		if urlPath == "" || yearNamespace || strings.HasPrefix(urlPath, "/xml/") || strings.HasPrefix(urlPath, "/ns/") || strings.HasPrefix(urlPath, "/tr/") {
 			return "XML namespace or specification reference"
 		}
-	case "ns.adobe.com", "schemas.microsoft.com", "xml.org", "xmlpull.org", "www.xmlpull.org":
+	case "schemas.microsoft.com", "xml.org", "xmlpull.org", "www.xmlpull.org":
 		return "XML namespace or specification reference"
-	case "aomedia.org":
-		if urlPath == "" || strings.HasPrefix(urlPath, "/emsg/") {
-			return "Media metadata namespace"
-		}
 	case "dashif.org":
 		if urlPath == "" || urlPath == "/thumbnail_tile" || strings.HasPrefix(urlPath, "/guidelines/") || strings.HasPrefix(urlPath, "/identifiers/") {
 			return "Media metadata namespace"
@@ -132,7 +161,7 @@ func sdkMetadataReference(host string, parsed *url.URL) string {
 		if urlPath == "" || strings.HasPrefix(urlPath, "/licenses/") || strings.HasPrefix(urlPath, "/xml/") {
 			return "SDK license or XML specification reference"
 		}
-	case "developer.apple.com", "manual.sensorsdata.cn":
+	case "manual.sensorsdata.cn":
 		return "SDK documentation reference"
 	case "en.wikipedia.org":
 		if urlPath == "" || strings.HasPrefix(urlPath, "/wiki/") {

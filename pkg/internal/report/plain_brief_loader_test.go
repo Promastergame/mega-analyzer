@@ -70,6 +70,31 @@ func TestPlainBriefNativeLoaderRequiresEvidenceInTheSameBinary(t *testing.T) {
 	}
 }
 
+// UnityPlayer references InMemoryDexClassLoader from libunity.so as part
+// of its plugin runtime; a lone loader-name string there must not take an
+// Overview slot.
+func TestPlainBriefSkipsLoneLoaderReferenceInUnityLibrary(t *testing.T) {
+	for _, file := range []string{"lib/arm64-v8a/libunity.so", "lib/arm64-v8a/libil2cpp.so"} {
+		items := []TypedFindingView{
+			{RuleID: "legacy.suspicious_native_payload.fixture", Severity: "info", EvidenceItems: []finding.Evidence{
+				finding.NewEvidence("native_string", "", "InMemoryDexClassLoader", finding.Location{File: file}),
+			}},
+		}
+		if sources := prioritizeBriefSources(items, nil, "en"); len(sources) != 0 {
+			t.Fatalf("lone loader reference in %s reached the overview: %+v", file, sources)
+		}
+	}
+	// The same reference in a non-engine library still earns its slot.
+	items := []TypedFindingView{
+		{RuleID: "legacy.suspicious_native_payload.fixture", Severity: "info", EvidenceItems: []finding.Evidence{
+			finding.NewEvidence("native_string", "", "InMemoryDexClassLoader", finding.Location{File: "lib/arm64-v8a/libmodmenu.so"}),
+		}},
+	}
+	if sources := prioritizeBriefSources(items, nil, "en"); len(sources) != 1 {
+		t.Fatalf("non-engine loader reference lost its overview slot: %+v", sources)
+	}
+}
+
 func TestPlainBriefInMemoryDEXReferenceKeepsCriticalPriority(t *testing.T) {
 	items := []TypedFindingView{
 		{RuleID: "legacy.dynamic_load.fixture", Severity: "info", EvidenceItems: []finding.Evidence{

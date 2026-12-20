@@ -128,6 +128,29 @@ func apkStageSigning(lang Language, info *types.APKSigningInfo) string {
 	return strings.Join(statuses, "; ")
 }
 
+// weakSigningNotes flags obsolete signature algorithms and undersized
+// keys (SHA1withRSA / MD5, RSA < 2048-bit) — the checks MobSF raises as
+// HIGH cert findings. Digest fingerprints above are identifiers, never
+// verification; these notes describe the signer's own cryptography.
+func weakSigningNotes(lang Language, cert types.APKCertificate) []string {
+	var notes []string
+	alg := cert.SignatureAlgorithm
+	upper := strings.ToUpper(alg)
+	if strings.Contains(upper, "SHA1") || strings.Contains(upper, "MD5") {
+		notes = append(notes, lang.pick("Weak signature algorithm: "+alg+" (SHA-1/MD5 signatures are forgeable; expect rejection on modern Android)",
+			"Слабый алгоритм подписи: "+alg+" (подписи на SHA-1/MD5 подделываемы и отклоняются современным Android)"))
+	}
+	if cert.KeySizeBits > 0 {
+		weak := (strings.EqualFold(cert.PublicKeyAlgorithm, "RSA") && cert.KeySizeBits < 2048) ||
+			(strings.EqualFold(cert.PublicKeyAlgorithm, "ECDSA") && cert.KeySizeBits < 256)
+		if weak {
+			notes = append(notes, lang.pick(fmt.Sprintf("Weak key: %s %d-bit (minimum expected: RSA 2048 / ECDSA 256)", cert.PublicKeyAlgorithm, cert.KeySizeBits),
+				fmt.Sprintf("Слабый ключ: %s %d бит (минимум: RSA 2048 / ECDSA 256)", cert.PublicKeyAlgorithm, cert.KeySizeBits)))
+		}
+	}
+	return notes
+}
+
 func publisherIdentityLimit(lang Language) string {
 	return lang.pick("Certificate subject text is supplied by the signer. A verified signature proves control of the key, not the named publisher's identity. Compare the certificate SHA-256 with a trusted publisher reference.",
 		"Имя в сертификате задаёт подписант. Проверенная подпись подтверждает владение ключом, но не принадлежность ключа указанному издателю. Для проверки издателя сравните SHA-256 сертификата с доверенным эталоном.")
@@ -154,6 +177,19 @@ func (r *HTMLReporter) buildAPKSigning(sb htmlWriter, info *types.APKSigningInfo
 				html.EscapeString(cert.SHA1), html.EscapeString(cert.SHA256), html.EscapeString(strings.Join(cert.Schemes, ", ")), html.EscapeString(apkGroupedIntegrity(lang, group)), apkPublisherEvidence(lang, cert))
 		}
 		sb.WriteString(`</tbody></table></div>`)
+		var weak []string
+		for _, group := range groupAPKSigningCertificates(info.Certificates) {
+			for _, note := range weakSigningNotes(lang, group.certificate) {
+				weak = append(weak, note)
+			}
+		}
+		if len(weak) > 0 {
+			fmt.Fprintf(sb, `<p><strong>%s</strong></p><ul>`, lang.pick("Weak signing material", "Слабый материал подписи"))
+			for _, note := range weak {
+				fmt.Fprintf(sb, `<li>%s</li>`, html.EscapeString(note))
+			}
+			sb.WriteString(`</ul>`)
+		}
 	}
 	if info.SigningBlockUnverified {
 		fmt.Fprintf(sb, `<p>%s</p>`, signingBlockUnverified(lang))
@@ -179,6 +215,9 @@ func (r *MarkdownRenderer) renderAPKSigning(info *types.APKSigningInfo) {
 		fmt.Fprintf(r.sb, "- %s · %s · %s – %s (UTC)\n  - %s: %s\n  - %s: %s\n  - SHA-1 `%s`\n  - SHA-256 `%s`\n",
 			codeRecoveryMD(cert.Subject), codeRecoveryMD(strings.Join(cert.Schemes, ", ")),
 			cert.NotBefore.UTC().Format(time.DateOnly), cert.NotAfter.UTC().Format(time.DateOnly), lang.pick("Signature integrity", "Целостность подписи"), apkGroupedIntegrity(lang, group), lang.pick("Publisher", "Издатель"), apkPublisherEvidence(lang, cert), codeRecoveryMD(cert.SHA1), codeRecoveryMD(cert.SHA256))
+		if notes := weakSigningNotes(lang, cert); len(notes) > 0 {
+			fmt.Fprintf(r.sb, "  - %s: %s\n", lang.pick("Weak signing material", "Слабый материал подписи"), codeRecoveryMD(strings.Join(notes, "; ")))
+		}
 	}
 	if info.SigningBlockUnverified {
 		fmt.Fprintf(r.sb, "\n%s\n", signingBlockUnverified(lang))

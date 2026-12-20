@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +76,7 @@ func TestUTF8FlagsBOMAndCyrillic(t *testing.T) {
 	}
 }
 func TestAdminCanonicalRestart(t *testing.T) {
-	cwd := filepath.Join(t.TempDir(), "Рабочая папка & данные")
+	cwd := filepath.Join(testutil.TempDir(t), "Рабочая папка & данные")
 	o := &CLIOptions{Web: true, Admin: true, WebPort: 7475}
 	child, e := NewCLIParser().Parse(adminRestartArgs(o, cwd))
 	if e != nil {
@@ -183,7 +184,7 @@ func TestAndroidAdminShellRoundTrip(t *testing.T) {
 	if e != nil {
 		t.Skip("no sh")
 	}
-	marker := filepath.Join(t.TempDir(), "must-not-exist")
+	marker := filepath.Join(testutil.TempDir(t), "must-not-exist")
 	want := []string{"папка с пробелом/🙂", "it's literal", "", "line1\nline2", "$(touch " + marker + ")", "; touch " + marker + ";", "a\\b"}
 	args := append([]string{"-test.run=^TestAdminArgHelper$", "--"}, want...)
 	command, e := androidAdminCommand(os.Args[0], args)

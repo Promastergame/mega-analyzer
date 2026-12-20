@@ -1,5 +1,10 @@
 package rules
 
+import (
+	"maps"
+	"slices"
+)
+
 // Aho-Corasick prefilter for condition matching.
 //
 // Non-exact conditions used to rescan the whole typed context slice for every
@@ -16,7 +21,7 @@ package rules
 
 const (
 	matchSub   uint8 = 1 << iota // occurrence satisfies a substring-mode condition
-	matchToken                    // boundary-valid occurrence satisfies a token-mode condition
+	matchToken                   // boundary-valid occurrence satisfies a token-mode condition
 )
 
 // acNode — узел автомата Ахо-Корасика. Переходы — плотный массив на 256 байт:
@@ -132,10 +137,27 @@ func (m *kindMatcher) add(value string, substring bool) {
 		sub:   substring,
 		token: !substring,
 	})
-	m.ac.addPattern(value, idx)
 }
 
 func (m *kindMatcher) finish() {
+	// Adjacent sorted patterns share their longest common prefix. Count
+	// distinct prefixes to allocate the dense nodes once, without growing
+	// and copying the entire trie. Keep original pattern IDs and order.
+	count := 1
+	prev := ""
+	for _, value := range slices.Sorted(maps.Keys(m.byVal)) {
+		i := 0
+		for i < len(prev) && i < len(value) && prev[i] == value[i] {
+			i++
+		}
+		count += len(value) - i
+		prev = value
+	}
+	m.ac.nodes = make([]acNode, 1, count)
+	m.ac.nodes[0] = newACNode()
+	for idx, pat := range m.pats {
+		m.ac.addPattern(pat.value, int32(idx))
+	}
 	m.ac.build()
 }
 

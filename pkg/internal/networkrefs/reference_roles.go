@@ -11,7 +11,31 @@ const (
 	PublicDNSResolverReferenceRole = "Public DNS resolver reference"
 	SDKDocumentationReferenceRole  = "SDK documentation reference"
 	NetworkBaseReferenceRole       = "Network / version-shaped address reference"
+	FirebaseDynamicLinkRole        = "Firebase Dynamic Link reference"
+	// CommentReferenceRole marks URLs found inside source comments: they
+	// are provenance (JSDoc, copyright headers, commented-out code), never
+	// executable network evidence.
+	CommentReferenceRole = "Code comment reference"
+	// PlaceholderReferenceRole marks IANA-reserved / documentation example
+	// domains that can never resolve to an application endpoint.
+	PlaceholderReferenceRole = "Placeholder / example domain reference"
 )
+
+// IsPlaceholderHost reports whether host is an exact placeholder domain
+// (example.com/.org/.net, foo.com, mydomain.com and their www forms).
+// Subdomains such as api.example.com are deliberately not covered: they
+// keep their independent endpoint classification.
+func IsPlaceholderHost(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+	case "example.com", "www.example.com",
+		"example.org", "www.example.org",
+		"example.net", "www.example.net",
+		"foo.com", "www.foo.com",
+		"mydomain.com", "www.mydomain.com":
+		return true
+	}
+	return false
+}
 
 // ReferenceOnlyNetworkRole distinguishes fixed infrastructure and ordinary web
 // references from independently actionable endpoint IOCs. These are exact
@@ -50,7 +74,7 @@ func ReferenceOnlyNetworkRole(value string) string {
 		privateAddress = ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
 	}
 	if explicit {
-		if u.User != nil || u.Fragment != "" ||
+		if u.User != nil ||
 			!((u.Scheme == "https" && (u.Port() == "" || u.Port() == "443")) || (u.Scheme == "http" && (u.Port() == "" || u.Port() == "80"))) {
 			return ""
 		}
@@ -74,6 +98,25 @@ func ReferenceOnlyNetworkRole(value string) string {
 		if ip := net.ParseIP(host).To4(); ip != nil && ip[1] == 0 && ip[2] == 0 && ip[3] == 0 {
 			return NetworkBaseReferenceRole
 		}
+	}
+	if noQuery && IsPlaceholderHost(host) {
+		return PlaceholderReferenceRole
+	}
+	if noQuery {
+		if role := documentationReferenceRole(host, path); role != "" {
+			return role
+		}
+	}
+	// Documentation anchors and XML feature identifiers are part of the
+	// reference. Other fragment-bearing URLs retain their independent context.
+	if explicit && u.Fragment != "" {
+		return ""
+	}
+	// Firebase Dynamic Links use customer-specific subdomains of page.link.
+	// A plain short-link path is a share/navigation reference; query parameters
+	// can carry the destination URL and remain actionable endpoint evidence.
+	if noQuery && strings.HasSuffix(host, ".page.link") && len(host) > len(".page.link") {
+		return FirebaseDynamicLinkRole
 	}
 	if ResolverRole(host) != "" && (root && noQuery || explicit && WebResolverRole(host, u.Scheme, u.Port(), path) != "" && noQuery) {
 		return PublicDNSResolverReferenceRole
@@ -102,6 +145,142 @@ func ReferenceOnlyNetworkRole(value string) string {
 		}
 	}
 	return ""
+}
+
+// IsDocumentationHost identifies the exact hosts covered by the bounded
+// documentation classifier, without treating every path as documentation.
+func IsDocumentationHost(host string) bool {
+	return documentationReferenceRole(strings.ToLower(strings.TrimSuffix(host, ".")), "") != ""
+}
+
+// documentationReferenceRole matches exact documentation/namespace hosts and
+// their conventional content paths. Arbitrary query-bearing URLs, custom
+// subdomains, and paths that look like service APIs are intentionally omitted.
+func documentationReferenceRole(host, path string) string {
+	path = strings.ToLower(path)
+	root := path == "" || path == "/"
+	switch host {
+	case "www.w3.org":
+		yearNamespace := len(path) >= 6 && path[0] == '/' && path[5] == '/' &&
+			(path[1:3] == "19" || path[1:3] == "20") && path[3] >= '0' && path[3] <= '9' && path[4] >= '0' && path[4] <= '9'
+		if root || strings.HasPrefix(path, "/xml/") || strings.HasPrefix(path, "/ns/") || strings.HasPrefix(path, "/tr/") || yearNamespace {
+			return SDKDocumentationReferenceRole
+		}
+	case "xmlpull.org", "www.xmlpull.org":
+		if root || hasPathPrefix(path, "/v1/doc/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "ns.adobe.com":
+		if root || strings.HasPrefix(path, "/xap/") || strings.HasPrefix(path, "/pdf/") || strings.HasPrefix(path, "/photoshop/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "developer.android.com":
+		if root || hasPathPrefix(path, "/guide/", "/reference/", "/training/", "/studio/", "/build/", "/distribute/", "/design/", "/topic/", "/jetpack/", "/privacy/", "/kotlin/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "developer.apple.com":
+		if root || hasPathPrefix(path, "/documentation/", "/library/", "/videos/", "/forums/", "/streaming/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "developers.google.com":
+		if root || hasPathPrefix(path, "/android/", "/identity/", "/workspace/", "/maps/", "/youtube/", "/admob/", "/firebase/", "/machine-learning/", "/web/", "/oauthplayground/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "youtrack.jetbrains.com":
+		if root || strings.HasPrefix(path, "/articles/") || youTrackIssuePath(path) {
+			return SDKDocumentationReferenceRole
+		}
+	case "issuetracker.google.com":
+		if root || googleIssueTrackerPath(path) {
+			return SDKDocumentationReferenceRole
+		}
+	case "support.google.com":
+		if root || hasPathPrefix(path, "/accounts/", "/android/", "/chrome/", "/googleplay/", "/mail/", "/photos/", "/youtube/", "/websearch/", "/dfp_premium/answer/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "aomedia.org":
+		if root || strings.HasPrefix(path, "/emsg/") || strings.HasPrefix(path, "/av1/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "tizen.org":
+		if root || hasPathPrefix(path, "/developer/", "/docs/", "/application/", "/api/") || path == "/system/model_name" || path == "/feature/platform.version" {
+			return SDKDocumentationReferenceRole
+		}
+	case "www.slf4j.org", "slf4j.org":
+		// LoggerFactory's "no binding" diagnostic links here
+		// (www.slf4j.org/codes.html#StaticLoggerBinder etc.).
+		if root || path == "/codes.html" {
+			return SDKDocumentationReferenceRole
+		}
+	case "www.amazon.com", "amazon.com":
+		// The Amazon IAP SDK's fixed "get the Amazon Appstore" intent
+		// link (amazon.com/gp/mas/get-appstore/android/ref=...).
+		if root || strings.HasPrefix(path, "/gp/mas/get-appstore/") {
+			return SDKDocumentationReferenceRole
+		}
+	case "www.pixijs.com", "pixijs.com":
+		// PixiJS's fixed console banner URL ("PixiJS x.x.x - http://
+		// www.pixijs.com/") is library branding printed to the console,
+		// not an application endpoint.
+		if root {
+			return SDKDocumentationReferenceRole
+		}
+	}
+	return ""
+}
+
+func hasPathPrefix(path string, prefixes ...string) bool {
+	for _, prefix := range prefixes {
+		if path == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func youTrackIssuePath(path string) bool {
+	if !strings.HasPrefix(path, "/issue/") {
+		return false
+	}
+	issue := strings.TrimPrefix(path, "/issue/")
+	key, _, _ := strings.Cut(issue, "/")
+	if len(key) < 4 {
+		return false
+	}
+	hyphen := strings.LastIndexByte(key, '-')
+	if hyphen < 1 || hyphen == len(key)-1 {
+		return false
+	}
+	for _, c := range key[:hyphen] {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	for _, c := range key[hyphen+1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func googleIssueTrackerPath(path string) bool {
+	if path == "/issues/new" {
+		return true
+	}
+	if !strings.HasPrefix(path, "/issues/") {
+		return false
+	}
+	id := strings.TrimPrefix(path, "/issues/")
+	if id == "" {
+		return false
+	}
+	for _, c := range id {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func diagnosticQuery(u *url.URL) bool {

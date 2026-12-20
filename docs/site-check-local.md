@@ -27,7 +27,10 @@ request are rejected. Browser cookies, headers and files are not forwarded;
 the service receives only the target URL in a JSON body.
 
 The ordinary `analyzer --web` server also serves these relay endpoints.
-Set `SITE_CHECK_BACKEND_URL=https://mega-analyzer.lol` before starting it.
+Set `SITE_CHECK_BACKEND_URL=https://mega-analyzer.netlify.app` before starting it.
+(The `.lol` custom domain is an alias for the same Netlify deployment, but
+some AV web filters block it on fresh-cheap-TLD reputation alone — the
+Netlify default origin is the canonical backend URL.)
 It uses the environment setting only (not `.backend.json`), rejects service
 redirects and forwards only the URL, with a 55-second timeout, three concurrent
 requests and a 6 MiB response limit. Its existing Host, Origin and token checks
@@ -42,7 +45,8 @@ in `.tmp/site-check-cloud-api`. It contains only serverless API functions and
 their dependency manifests; it contains no analyzer UI, WASM engine, private
 project history or user samples. This standalone staging folder is not deployed.
 The production functions are exported with the website and published through
-the existing Netlify project at `https://mega-analyzer.lol`. The local
+the existing Netlify project at `https://mega-analyzer.netlify.app`
+(alias: `https://mega-analyzer.lol`). The local
 `.backend.json` points to that HTTPS origin; restart after changing the setting.
 
 This separates the visitor's IP from the target site's requests. The service

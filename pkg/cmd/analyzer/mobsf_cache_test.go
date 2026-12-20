@@ -1,13 +1,14 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestMobSFCacheRoundTripAndContentInvalidation(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	apk := filepath.Join(dir, "app.apk")
 	out := filepath.Join(dir, "out")
 	if err := os.WriteFile(apk, []byte("apk-v1"), 0o600); err != nil {
@@ -40,7 +41,7 @@ func TestMobSFCacheRoundTripAndContentInvalidation(t *testing.T) {
 }
 
 func TestCleanOutputPreservesPersistentCache(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "custom-output")
+	out := filepath.Join(testutil.TempDir(t), "custom-output")
 	if err := os.MkdirAll(filepath.Join(out, ".cache", "mobsf"), 0o755); err != nil {
 		t.Fatal(err)
 	}

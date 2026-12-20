@@ -114,7 +114,18 @@ func (m *Metadata) inspectLoadConfig(cfg []byte, ptrSize uint64, validVA vaValid
 			previous = rva
 		}
 	}
-	m.CFValid, m.CFGStatus = true, "validated"
+	// CFValid means the load config instrumentation itself validated.
+	// CFG only arms when IMAGE_DLLCHARACTERISTICS_GUARD_CF is also set:
+	// MSVC's default template leaves instrumented GuardFlags and a check
+	// pointer in the load config of every plain /guard:cf-less binary, so
+	// reporting "validated" from the load config alone made the hardening
+	// table claim CFG enabled while the finding (correctly) said disabled.
+	m.CFValid = true
+	if m.DllCharacteristics&0x4000 != 0 {
+		m.CFGStatus = "validated"
+	} else {
+		m.CFGStatus = "not_configured"
+	}
 }
 
 func (m *Metadata) inspectTLS(data []byte, rva, size, ptrSize uint64, rvaRange rvaMapper, validVA vaValidator) {

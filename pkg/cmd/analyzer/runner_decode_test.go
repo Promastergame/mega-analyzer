@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestHandleDecodeUsesSharedDEXService(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	t.Setenv("PATH", dir)
 	t.Setenv("MEGA_STANDALONE", "")
 	dex, _, err := apkloader.AssembleSmaliText("Value.smali", `.class public Lexample/Value;
@@ -59,7 +60,7 @@ func TestHandleDecodeUsesSharedDEXService(t *testing.T) {
 }
 
 func TestHandleDecodeRejectsInvalidBackendBeforeCreatingOutput(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	input := filepath.Join(dir, "app.apk")
 	if err := os.WriteFile(input, []byte("PK\x03\x04"), 0o600); err != nil {
 		t.Fatal(err)

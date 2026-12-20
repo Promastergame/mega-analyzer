@@ -151,6 +151,9 @@ func appendFileRuleSources(ctx *rules.ConditionContext, fa *types.FileAnalysis) 
 		if w, ok := advertisingWebViewWitness(method, fa.Path, cls.Name); ok {
 			addRuleSource(ctx, "fact", advertisingLoadFact, w)
 		}
+		if w, ok := webViewLoginContextWitness(method, fa.Path, cls.Name); ok {
+			addRuleSource(ctx, "fact", webViewLoginContextFact, w)
+		}
 		if w, ok := fileNetworkUploadWitness(method, fa.Path, cls.Name); ok {
 			addRuleSource(ctx, "fact", "collection.file_to_network_write", w)
 		}

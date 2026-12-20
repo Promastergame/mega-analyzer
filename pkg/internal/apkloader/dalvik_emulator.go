@@ -184,21 +184,30 @@ func stringValue(v, op string, transformed bool) emuValue {
 }
 
 func combineOps(values ...emuValue) []string {
-	seen := make(map[string]struct{})
-	var out []string
-	for _, value := range values {
-		for _, op := range value.ops {
-			if _, ok := seen[op]; ok {
-				continue
+	// Keep the bounded history on the stack. All callers append one more op.
+	var history [16]string
+	out := history[:0]
+collect:
+	for i := range values {
+	nextOp:
+		for _, op := range values[i].ops {
+			for _, prev := range out {
+				if prev == op {
+					continue nextOp
+				}
 			}
-			seen[op] = struct{}{}
 			out = append(out, op)
-			if len(out) == 16 {
-				return out
+			if len(out) == len(history) {
+				break collect
 			}
 		}
 	}
-	return out
+	if len(out) == 0 {
+		return nil
+	}
+	result := make([]string, len(out), len(out)+1)
+	copy(result, out)
+	return result
 }
 
 type methodEligibility struct {

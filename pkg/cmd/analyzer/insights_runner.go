@@ -110,13 +110,18 @@ func (a *App) handleFirmware() error {
 		return fmt.Errorf("firmware analysis failed: %w", err)
 	}
 	report.Target = sidecarTarget(a.opts.Target, "", "")
-	if err := insights.WriteJSON(filepath.Join(dir, "firmware.json"), report); err != nil {
-		return err
+	if !a.opts.NoJSON {
+		if err := insights.WriteJSON(filepath.Join(dir, "firmware.json"), report); err != nil {
+			return err
+		}
 	}
-	if err := insights.WriteText(filepath.Join(dir, "FIRMWARE.md"), insights.RenderFirmwareMarkdown(report)); err != nil {
-		return err
+	if !a.opts.NoMarkdown {
+		mdPath := filepath.Join(dir, "FIRMWARE.md")
+		if err := insights.WriteText(mdPath, insights.RenderFirmwareMarkdown(report)); err != nil {
+			return err
+		}
+		a.output.Success("Firmware report written to %s", mdPath)
 	}
-	a.output.Success("Firmware report written to %s", filepath.Join(dir, "FIRMWARE.md"))
 	a.output.Info("Risk: %s (%d/100), files: %d", report.Risk, report.Score, report.FileCount)
 	return nil
 }

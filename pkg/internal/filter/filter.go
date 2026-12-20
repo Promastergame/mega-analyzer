@@ -324,6 +324,7 @@ var knownLibEntries = []knownLibEntry{
 	{prefix: "smali/org/apache/commons/collections/", category: "common"},
 	{prefix: "smali/org/apache/commons/math/", category: "common"},
 	{prefix: "smali/org/apache/commons/compress/", category: "common"},
+	{prefix: "smali/org/kamranzafar/jtar/", category: "common"}, // jtar tar archives (Ren'Py Android asset unpacker)
 	{prefix: "smali/org/apache/commons/pool/", category: "common"},
 	{prefix: "smali/org/apache/commons/dbcp/", category: "common"},
 	//
@@ -378,6 +379,7 @@ var knownLibEntries = []knownLibEntry{
 	// ═══════════════════════════════════════════════════════════════
 	{prefix: "smali/com/android/billingclient/", category: "billing_lib"},
 	{prefix: "smali/com/android/vending/billing/", category: "billing_lib"},
+	{prefix: "smali/com/amazon/device/iap/", category: "billing_lib"}, // Amazon In-App Purchasing SDK
 
 	// ═══════════════════════════════════════════════════════════════
 	// AD NETWORKS — библиотеки!

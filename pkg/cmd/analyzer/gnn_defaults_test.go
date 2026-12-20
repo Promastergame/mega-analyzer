@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +31,7 @@ func TestGNNCacheDiskLimitBytes(t *testing.T) {
 }
 
 func TestBundledGNNDiscoverySelectsSupportedJSON(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	binDir := filepath.Join(root, "bin")
 	rustDir := filepath.Join(root, "rust")
 	if err := os.MkdirAll(rustDir, 0755); err != nil {

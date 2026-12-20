@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"mega-analyzer/pkg/internal/apkloader"
+	"mega-analyzer/pkg/internal/testutil"
 	"mega-analyzer/pkg/internal/types"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestSASTSharedDEXBusWorksWithoutManifest(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	data, _, err := apkloader.AssembleSmaliText("Probe.smali", `.class public Lapp/Probe;
 .super Ljava/lang/Object;
 .method public static run(Landroid/content/Context;)V
@@ -56,7 +57,7 @@ return-void
 func TestMobSFSharedBusProgressWithOneProcessor(t *testing.T) {
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	for i := 0; i < 8; i++ {
 		name := filepath.Join(target, fmt.Sprintf("Class%d.smali", i))
 		if err := os.WriteFile(name, []byte(".class public Lapp/Probe;\n.super Ljava/lang/Object;"), 0600); err != nil {

@@ -61,7 +61,11 @@ func RenderMarkdown(r *Report) string {
 			max = len(matches)
 		}
 		for _, m := range matches[:max] {
-			fmt.Fprintf(&b, "| %s | `%s` | `%s` | %d | %s |\n", m.Severity, m.RuleID, m.File, m.Line, m.Title)
+			title := m.Title
+			if m.Description != "" {
+				title += " — " + m.Description
+			}
+			fmt.Fprintf(&b, "| %s | `%s` | `%s` | %d | %s |\n", m.Severity, m.RuleID, m.File, m.Line, title)
 		}
 		if len(matches) > 200 {
 			fmt.Fprintf(&b, "\n_(showing first 200 of %d matches)_\n", len(matches))

@@ -27,11 +27,23 @@ func collectHashReputation(ctx context.Context, result *types.AnalysisResult, ta
 		seen[digest] = true
 		result.Run.HashReputation = append(result.Run.HashReputation, types.HashReputation{Kind: kind, SHA256: digest, Status: "not_checked"})
 	}
-	switch strings.ToLower(filepath.Ext(target)) {
-	case ".apk":
-		add("APK", result.Run.ArtifactSHA256)
-	case ".dex":
-		add("DEX", result.Run.ArtifactSHA256)
+	if len(result.MachineCodeReports) > 0 {
+		kind := strings.ToUpper(result.MachineCodeReports[0].Format)
+		if kind == "" {
+			kind = "BINARY"
+		}
+		add(kind, result.Run.ArtifactSHA256)
+	} else {
+		switch strings.ToLower(filepath.Ext(target)) {
+		case ".apk":
+			add("APK", result.Run.ArtifactSHA256)
+		case ".dex":
+			add("DEX", result.Run.ArtifactSHA256)
+		case ".exe", ".dll", ".sys":
+			add("PE", result.Run.ArtifactSHA256)
+		case ".so", ".elf":
+			add("ELF", result.Run.ArtifactSHA256)
+		}
 	}
 	if result.CodeRecovery != nil {
 		for _, artifact := range result.CodeRecovery.Artifacts {

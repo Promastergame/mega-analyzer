@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -214,7 +215,7 @@ func TestCLIDecodeCommand(t *testing.T) {
 
 func TestRebuildIntegration(t *testing.T) {
 	// Create a temporary test directory structure
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 	sourceDir := filepath.Join(tempDir, "source")
 	outputAPK := filepath.Join(tempDir, "output.apk")
 

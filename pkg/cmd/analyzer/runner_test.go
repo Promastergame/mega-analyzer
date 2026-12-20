@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"testing"
 
 	"mega-analyzer/pkg/internal/config"
@@ -46,7 +47,7 @@ func TestAppRun_Commands(t *testing.T) {
 }
 
 func TestAppRun_WithEmptyDir(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	tests := []struct {
 		name    string
@@ -237,13 +238,13 @@ func TestApp_BuildConfig(t *testing.T) {
 			// point and anomaly analysis.
 			name: "quick profile survives flag defaults",
 			opts: &CLIOptions{
-				Profile:             ProfileQuick,
-				EnableDataFlow:      true,
-				CrackPointAnalysis:  true,
-				AnomalyDetection:    true,
-				EnableCallGraph:     true,
-				EnableCorrelations:  true,
-				Workers:             4,
+				Profile:            ProfileQuick,
+				EnableDataFlow:     true,
+				CrackPointAnalysis: true,
+				AnomalyDetection:   true,
+				EnableCallGraph:    true,
+				EnableCorrelations: true,
+				Workers:            4,
 			},
 			checkFn: func(t *testing.T, cfg *config.Config) {
 				if cfg.EnableDataFlow {
@@ -263,14 +264,14 @@ func TestApp_BuildConfig(t *testing.T) {
 		{
 			name: "explicit heavy-module flags override quick profile",
 			opts: &CLIOptions{
-				Profile:             ProfileQuick,
-				EnableDataFlow:      true,
-				DataFlowExplicit:    true,
-				CrackPointAnalysis:  true,
-				CrackPointExplicit:  true,
-				AnomalyDetection:    true,
-				AnomalyExplicit:     true,
-				Workers:             4,
+				Profile:            ProfileQuick,
+				EnableDataFlow:     true,
+				DataFlowExplicit:   true,
+				CrackPointAnalysis: true,
+				CrackPointExplicit: true,
+				AnomalyDetection:   true,
+				AnomalyExplicit:    true,
+				Workers:            4,
 			},
 			checkFn: func(t *testing.T, cfg *config.Config) {
 				if !cfg.EnableDataFlow {

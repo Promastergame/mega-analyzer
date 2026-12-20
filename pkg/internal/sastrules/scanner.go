@@ -318,6 +318,14 @@ func (e *Engine) scanFile(file string, data []byte) []Match {
 	return matches
 }
 
+const (
+	// sastScanLimit caps bytes scanned per file for regexp matching. Injected
+	// payloads, loaders, and secret leaks front-load near the start of files,
+	// so 2 MB covers the relevant region without backtracking-regex overhead
+	// on huge decompiled artifacts.
+	sastScanLimit = 2 * 1024 * 1024
+)
+
 func (e *Engine) scanFileContext(ctx context.Context, file string, data []byte) ([]Match, error) {
 	if e == nil || len(data) == 0 {
 		return nil, nil
@@ -325,12 +333,17 @@ func (e *Engine) scanFileContext(ctx context.Context, file string, data []byte) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Limit scan size to avoid backtracking-regexp overhead on large files.
+	scanData := data
+	if len(data) > sastScanLimit {
+		scanData = data[:sastScanLimit]
+	}
 	candidates := make([]bool, len(e.rules))
 	for _, idx := range e.unanchored {
 		candidates[idx] = true
 	}
 	if e.anchorAC != nil {
-		for _, anchorIdx := range e.anchorAC.SearchBytes(data) {
+		for _, anchorIdx := range e.anchorAC.SearchBytes(scanData) {
 			for _, ruleIdx := range e.anchorToRules[anchorIdx] {
 				candidates[ruleIdx] = true
 			}
@@ -349,7 +362,7 @@ func (e *Engine) scanFileContext(ctx context.Context, file string, data []byte) 
 			continue
 		}
 		r := &e.rules[ri]
-		loc, ok := r.firstMatch(data)
+		loc, ok := r.firstMatch(scanData)
 		if ok {
 			hits = append(hits, ruleHit{rule: r, loc: loc})
 		}
@@ -438,12 +451,57 @@ func findRealIP(re *regexp.Regexp, data []byte) []int {
 		if start < 0 {
 			start = 0
 		}
-		if versionCtxRe.Match(data[start:loc[1]]) {
+		if versionCtxRe.Match(data[start:loc[1]]) || inVersionDeclarationContext(data, loc[0], loc[1]) {
 			continue
 		}
 		return loc
 	}
 	return nil
+}
+
+// inVersionDeclarationContext reports whether the quad sits on a line, or
+// in a smali method/field declaration, that names it as a version — e.g.
+// `.field ... SDK_VERSION = "2.0.76.4"` or a const-string inside
+// getSDKVersion(). These are SDK version literals (Amazon IAP and alike),
+// not disclosed endpoints.
+func inVersionDeclarationContext(data []byte, start, end int) bool {
+	lineStart := bytes.LastIndexByte(data[:start], '\n') + 1
+	lineEnd := len(data)
+	if next := bytes.IndexByte(data[end:], '\n'); next >= 0 {
+		lineEnd = end + next
+	}
+	if versionCtxRe.Match(data[lineStart:lineEnd]) {
+		return true
+	}
+	for _, marker := range []string{"\n.method", "\n.field"} {
+		decl := bytes.LastIndex(data[:start], []byte(marker))
+		if decl < 0 {
+			if bytes.HasPrefix(data[:start], []byte(strings.TrimPrefix(marker, "\n"))) {
+				decl = 0
+			} else {
+				continue
+			}
+		} else {
+			decl++
+		}
+		declEnd := bytes.IndexByte(data[decl:start], '\n')
+		if declEnd <= 0 {
+			continue
+		}
+		if versionCtxRe.Match(data[decl : decl+declEnd]) {
+			return true
+		}
+		// A method that just read the SDK_VERSION field passes the
+		// same literal along as version metadata (bounded lookback).
+		windowStart := start - 4000
+		if windowStart < decl+1 {
+			windowStart = decl + 1
+		}
+		if windowStart >= 0 && bytes.Contains(bytes.ToLower(data[windowStart:start]), []byte("sdk_version")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Every match of the IPv4 rule contains four ASCII digit groups separated by
@@ -561,19 +619,20 @@ func makeMatchAt(r *compiledRule, file string, data []byte, offset int, offsets 
 	line, col, snippet := hitAtIndexed(data, offset, offsets)
 	sev := normalizeSeverity(r.src.Severity)
 	return Match{
-		RuleID:    r.src.ID,
-		RuleSet:   r.setName,
-		Title:     r.src.Title,
-		Severity:  sev,
-		File:      file,
-		Line:      line,
-		Column:    col,
-		Snippet:   snippet,
-		CVSS:      r.src.CVSS,
-		CWE:       r.src.CWE,
-		OWASP:     r.src.OWASPMobile,
-		MASVS:     r.src.MASVS,
-		Reference: r.src.Ref,
+		RuleID:      r.src.ID,
+		RuleSet:     r.setName,
+		Title:       r.src.Title,
+		Description: r.src.Description,
+		Severity:    sev,
+		File:        file,
+		Line:        line,
+		Column:      col,
+		Snippet:     snippet,
+		CVSS:        r.src.CVSS,
+		CWE:         r.src.CWE,
+		OWASP:       r.src.OWASPMobile,
+		MASVS:       r.src.MASVS,
+		Reference:   r.src.Ref,
 	}
 }
 
@@ -584,6 +643,9 @@ func makeMatchAt(r *compiledRule, file string, data []byte, offset int, offsets 
 func applyPrecisionGate(m *Match, data []byte, loc []int, file string) bool {
 	if len(loc) < 2 || loc[0] < 0 || loc[1] > len(data) || loc[1] <= loc[0] {
 		return true
+	}
+	if m.RuleID == "android_hardcoded" && isPlayBundleSplitMetadata(data) {
+		return false
 	}
 	matched := string(data[loc[0]:loc[1]])
 	start := loc[0] - 120

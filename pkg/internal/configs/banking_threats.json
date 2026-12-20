@@ -1268,11 +1268,12 @@
     },
     {
       "id": "bank_call_fake_ivr",
-      "name": "Fake incoming-call screen with IVR playback",
-      "description": "A fake-call/IVR hypothesis requires call-state handling plus audio playback and a UI surface. MediaPlayer, call permissions, or overlay permission by themselves do not match.",
+      "name": "Telephony, playback and UI capabilities",
+      "description": "Call-related permissions and references to playback, telephony or UI APIs appear together. Establishing call impersonation requires a linked call-state, deceptive UI and playback sequence.",
       "category": "malware",
-      "severity": "high",
-      "score": 82,
+      "finding_kind": "inventory",
+      "severity": "info",
+      "score": 0,
       "enabled": true,
       "logic": "threshold",
       "conditions": [

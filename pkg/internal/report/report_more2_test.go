@@ -1,6 +1,7 @@
 package report
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"strings"
 	"testing"
@@ -164,7 +165,7 @@ func TestHTMLReporter_Generate_TempDir(t *testing.T) {
 		},
 	}
 
-	outDir := t.TempDir()
+	outDir := testutil.TempDir(t)
 	reporter := NewHTMLReporter(result)
 	if err := reporter.Generate(outDir); err != nil {
 		t.Fatalf("Generate failed: %v", err)
@@ -213,7 +214,7 @@ func TestSARIFReporter_Build_WithRuleMatches(t *testing.T) {
 
 func TestSARIFReporter_Generate_TempDir(t *testing.T) {
 	result := types.NewAnalysisResult("/tmp")
-	outDir := t.TempDir()
+	outDir := testutil.TempDir(t)
 	reporter := NewSARIFReporter(result)
 	if err := reporter.Generate(outDir); err != nil {
 		t.Fatalf("SARIF Generate failed: %v", err)

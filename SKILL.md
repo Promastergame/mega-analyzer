@@ -1,6 +1,6 @@
 ---
 name: mega-analyzer-web
-description: Собрать и обновить mega-analyzer.lol из текущего Go-анализатора через WASM, отдельный GitHub-репозиторий и Netlify. Использовать для сайта Mega Analyzer и диагностики его сборки.
+description: Собрать и обновить сайт Mega Analyzer (mega-analyzer.netlify.app) из текущего Go-анализатора через WASM, отдельный GitHub-репозиторий и Netlify. Использовать для сайта Mega Analyzer и диагностики его сборки.
 ---
 
 # Mega Analyzer → сайт
@@ -11,7 +11,7 @@ description: Собрать и обновить mega-analyzer.lol из теку�
 - Основной Windows CLI: `bin/analyzer.exe`; параметры его сборки проверять командой `go version -m bin/analyzer.exe`.
 - Статический сайт: `F:/PROJECTS/mega-analyzer-site`, GitHub `Promastergame/mega-analyzer-site`, ветка `main`.
 - Netlify автоматически публикует этот репозиторий: `publish = "."`, без команды сборки.
-- Сайт: https://mega-analyzer.lol; резервный адрес: https://mega-analyzer.netlify.app.
+- Сайт: https://mega-analyzer.netlify.app; алиас: https://mega-analyzer.lol (тот же Netlify-проект; `.lol` флагается отдельными AV по репутации свежего дешёвого TLD — канонической всегда считать netlify-адрес).
 - Панель проекта: https://app.netlify.com/projects/mega-analyzer/overview.
 
 Сайт использует существующий `analyzer --web`: assets в `pkg/cmd/analyzer/web/assets`, браузерный адаптер в `web/wasm`, Go entry point в `pkg/cmd/analyzer/main_wasm.go`. Не подменять его старым движком из `dist/browser`.

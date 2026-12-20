@@ -276,6 +276,18 @@ func (p *Pipeline) recoverEmbeddedCode(ctx context.Context) {
 	if len(highEntropy) > 0 {
 		p.codeRecoverySummary().HighEntropyAssets = highEntropy
 	}
+	// Media-named Ren'Py asset archives (assets/private.mp3 tar/zip) are
+	// classified by container magic and listed by entries; recording them
+	// here both labels the layout in the report and drops any budget issue
+	// readEmbeddedAssets raised before the classification was available.
+	knownArchives := discoverKnownAssetArchives(root, p.result)
+	knownArchiveSources := make(map[string]bool)
+	if len(knownArchives) > 0 {
+		p.codeRecoverySummary().KnownAssetArchives = knownArchives
+		for _, archive := range knownArchives {
+			knownArchiveSources[archive.Path] = true
+		}
+	}
 	signers := readEmbeddedSigners(root)
 	for _, source := range sources {
 		data, err := readEmbeddedCodeFile(source, embeddedCodeMaxBytes)
@@ -292,6 +304,9 @@ func (p *Pipeline) recoverEmbeddedCode(ctx context.Context) {
 		queue = append(queue, embeddedCodeWork{payload: embeddedCodePayload{data: data, kind: "dex", source: filepath.ToSlash(rel)}, original: true, scan: false, assets: assets, signers: signers})
 	}
 	for _, issue := range assetIssues {
+		if knownArchiveSources[filepath.ToSlash(issue.Source)] {
+			continue
+		}
 		p.recordCodeRecoveryIssue(issue.Source, issue.Reason, strings.Contains(issue.Reason, "budget"))
 	}
 	queue = append(queue, p.discoverEmbeddedAssetWork(assets, signers, "", "", 1)...)

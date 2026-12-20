@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ func TestResourceBuilderFingerprintSurvivesIdentityAndCountRotation(t *testing.T
 	if a.ResourceBuilderSHA256 == "" || a.ResourceBuilderSHA256 != b.ResourceBuilderSHA256 || a.SHA256 == b.SHA256 {
 		t.Fatalf("resource similarity lost or certificate identity conflated: %+v %+v", a, b)
 	}
-	base := t.TempDir()
+	base := testutil.TempDir(t)
 	oldDir, newDir := filepath.Join(base, "old"), filepath.Join(base, "new")
 	for _, dir := range []string{oldDir, newDir} {
 		if err := os.Mkdir(dir, 0700); err != nil {

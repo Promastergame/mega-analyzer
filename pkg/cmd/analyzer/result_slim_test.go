@@ -2,6 +2,7 @@ package main
 
 import (
 	"io/fs"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,9 +10,39 @@ import (
 	"testing"
 	"time"
 
+	"mega-analyzer/pkg/internal/parser"
 	"mega-analyzer/pkg/internal/report"
 	"mega-analyzer/pkg/internal/types"
 )
+
+func TestReleaseMethodBodiesPreservesVersionAddressClassification(t *testing.T) {
+	const code = `.class public Lsdk/Version;
+.super Ljava/lang/Object;
+.method public getSdkVersion()Ljava/lang/String;
+.registers 1
+const-string v0, "7.3.0.5"
+return-object v0
+.end method
+.method public connect()V
+.registers 1
+const-string v0, "203.0.113.42"
+invoke-static {v0}, Ljava/net/InetAddress;->getByName(Ljava/lang/String;)Ljava/net/InetAddress;
+return-void
+.end method`
+	class, err := parser.NewSmaliParser(code).Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := types.NewAnalysisResult("fixture.apk")
+	r.Files["Version.smali"] = &types.FileAnalysis{Path: "Version.smali", SmaliClass: class}
+	releaseMethodBodies(r, nil)
+	if len(class.Methods[0].Instructions) != 0 || !class.Methods[0].StringConsts[0].Flags.IsMetadataAddress() {
+		t.Fatal("version classification was lost while slimming instructions")
+	}
+	if class.Methods[1].StringConsts[0].Flags.IsMetadataAddress() {
+		t.Fatal("a concrete address was classified as version metadata")
+	}
+}
 
 func releasedBodiesFixture() *types.AnalysisResult {
 	result := types.NewAnalysisResult("/tmp/released.apk")
@@ -111,7 +142,7 @@ func TestReportsDoNotReadReleasedMethodBodies(t *testing.T) {
 		return registry.GenerateAll(dir, nil)
 	}
 
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	before := exportReportSet(t, filepath.Join(root, "before"), defaultSet)
 	if len(before) < 4 {
 		t.Fatalf("report set is incomplete: %v", before)

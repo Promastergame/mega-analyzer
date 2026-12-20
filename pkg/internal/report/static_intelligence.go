@@ -175,8 +175,19 @@ func buildStaticIntelligence(r *types.AnalysisResult, hosts []NetworkIndicatorVi
 			v.IOCs = append(v.IOCs, x)
 		}
 	}
+	outerRole := "apk"
+	if len(r.MachineCodeReports) > 0 && r.AppPackage == "" {
+		outerRole = "binary"
+		if format := strings.ToLower(r.MachineCodeReports[0].Format); format != "" {
+			outerRole = format
+		}
+	}
 	for _, s := range v.Stages {
-		add(IOC{Type: "sha256", Value: s.SHA256, Stage: s.ID, Role: "apk", Source: s.Source})
+		role := outerRole
+		if s.ID != "outer" {
+			role = "apk"
+		}
+		add(IOC{Type: "sha256", Value: s.SHA256, Stage: s.ID, Role: role, Source: s.Source})
 		add(IOC{Type: "android-package", Value: s.Package, Stage: s.ID, Source: s.Source})
 		if s.APKSigning != nil {
 			source := "APK signing certificate"
@@ -367,6 +378,16 @@ func buildStaticIntelligence(r *types.AnalysisResult, hosts []NetworkIndicatorVi
 	slices.SortFunc(v.IOCs, func(a, b IOC) int {
 		return strings.Compare(a.Type+"\x00"+a.Value+"\x00"+a.Stage, b.Type+"\x00"+b.Value+"\x00"+b.Stage)
 	})
+	// One path separator style in output: Windows extraction paths must
+	// not mix assets\www\js\… and assets/www/js/… in adjacent rows.
+	for _, rows := range [][]IOC{v.IOCs, v.References} {
+		for i := range rows {
+			rows[i].Source = normalizePath(rows[i].Source)
+			for j := range rows[i].RoleEvidence {
+				rows[i].RoleEvidence[j] = normalizePath(rows[i].RoleEvidence[j])
+			}
+		}
+	}
 	v.Fingerprint = buildCampaignFingerprint(r)
 	return v
 }
@@ -378,7 +399,7 @@ func isIconServiceRoot(endpoint string) bool {
 
 func isNonTransportReferenceRole(role string) bool {
 	switch role {
-	case "Static asset reference", "Generic web reference", "Local address reference", "Web reference from configuration", "Decoy / Lure Target", "Store / Reference", networkrefs.IMAServiceReferenceRole, networkrefs.LocalEmulatorAddressRole, networkrefs.ExternalIPLookupRole, networkrefs.PublicDNSResolverReferenceRole, networkrefs.SDKDocumentationReferenceRole, networkrefs.NetworkBaseReferenceRole:
+	case "Static asset reference", "Generic web reference", "Local address reference", "Web reference from configuration", "Decoy / Lure Target", "Store / Reference", networkrefs.IMAServiceReferenceRole, networkrefs.LocalEmulatorAddressRole, networkrefs.ExternalIPLookupRole, networkrefs.PublicDNSResolverReferenceRole, networkrefs.SDKDocumentationReferenceRole, networkrefs.NetworkBaseReferenceRole, networkrefs.FirebaseDynamicLinkRole, networkrefs.CommentReferenceRole, networkrefs.PlaceholderReferenceRole:
 		return true
 	}
 	return false
@@ -398,7 +419,7 @@ func capabilityLabels(text string) [5][]string {
 		{[]string{"sms_relay", "sms_forward", "2fa_sms", "sms_collection", "sms_access"}, 2, "SMS collection / relay · T1636.004"},
 		{[]string{"ussd", "call_forward"}, 2, "USSD / call forwarding"},
 		{[]string{"c2_", "_c2", "exfil", "telegram", "stage_endpoints", "sms_forward", "sms_relay"}, 3, "Command channel / data transfer"},
-		{[]string{"anti_debug", "anti_vm", "evasion", "encrypted_asset", "encrypted_dropper", "axml", "archive.extraction_anomalies", "archive_layout", "packed_stub", "vpn_blackhole"}, 4, "Evasion / concealment"},
+		{[]string{"anti_debug", "anti_vm", "evasion", "encrypted_asset", "encrypted_dropper", "axml", "archive.extraction_anomalies", "archive_layout", "packed_stub", "packer", "pe-section-entropy", "pe-large-overlay", "elf_trailing_overlay", "vpn_blackhole"}, 4, "Evasion / concealment"},
 		{[]string{"archive.manifest_entry_recovered", "empty_dex_padding"}, 4, "Archive anti-parser indicators"},
 		{[]string{"firebase.sensitive_data_channel"}, 3, "Possible Firebase data transfer"},
 		{[]string{"collection.device_sim_profile"}, 2, "Device / SIM profiling"},

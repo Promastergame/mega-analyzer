@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,7 +20,7 @@ import (
 func TestWebUI_WithMockADB(t *testing.T) {
 	t.Setenv("MEGA_ANALYZER_NO_BROWSER", "1")
 
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	// 1. Write and compile mock adb source code
 	mockAdbSrc := filepath.Join(tempDir, "mock_adb.go")

@@ -509,7 +509,7 @@ If Mega-Analyzer turned out to be useful, you can send a voluntary
 
 | | |
 | :--- | :--- |
-| **Version** | v1.0.0-beta.1 |
+| **Version** | v1.0.0-beta.5 |
 | **Author** | [@Promastergame](https://github.com/Promastergame). Designed and written by one developer with AI assistance |
 | **License** | [BSD](LICENSE) OR [GPLv2](COPYING) |
 

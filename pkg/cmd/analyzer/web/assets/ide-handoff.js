@@ -1,10 +1,15 @@
 (function (window) {
   "use strict";
   var ANALYZER_ORIGIN = "https://mega-analyzer.lol";
+  // Same deployment on the Netlify default origin. The .lol domain is
+  // blocked by some AV web filters on reputation alone (fresh cheap
+  // TLD), so the analyzer must work identically from either origin.
+  var ANALYZER_ORIGIN_NETLIFY = "https://mega-analyzer.netlify.app";
   var IDE_ORIGIN = "https://ide.mega-analyzer.lol";
   var local = window.location.origin === "http://127.0.0.1:18746";
+  var isDeployedAnalyzer = window.location.origin === ANALYZER_ORIGIN || window.location.origin === ANALYZER_ORIGIN_NETLIFY;
 
-  if (window.location.origin !== ANALYZER_ORIGIN && !local) return;
+  if (!isDeployedAnalyzer && !local) return;
 
   function ticket() {
     var bytes = new Uint8Array(16);
@@ -62,7 +67,7 @@
   function openDecodedInIDE(id, baseName, button, status) {
     if (button.disabled) return;
     var ru = uiLang === "ru";
-    if (local || window.location.origin === ANALYZER_ORIGIN) {
+    if (local || isDeployedAnalyzer) {
       void openLocalProject(id, baseName, button, status, ru);
       return;
     }

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ func TestSidecarTargetArtifactIdentity(t *testing.T) {
 }
 
 func TestMediumSidecarsPersistSafeTarget(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	app := NewApp()
 	app.opts = &CLIOptions{EnableSBOM: true, EnablePermMap: true, EnableNIAP: true}
 	app.output = NewOutputWithWriter(Theme{}, true, io.Discard)
@@ -69,7 +70,7 @@ func TestMobSFSidecarsPersistSafeTargetOnFreshAndCachedRuns(t *testing.T) {
 			name = "cached"
 		}
 		t.Run(name, func(t *testing.T) {
-			target, output := t.TempDir(), t.TempDir()
+			target, output := testutil.TempDir(t), testutil.TempDir(t)
 			if err := os.WriteFile(filepath.Join(target, "AndroidManifest.xml"), []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.app"><uses-sdk android:targetSdkVersion="35"/><application/></manifest>`), 0600); err != nil {
 				t.Fatal(err)
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,7 +48,7 @@ func writeFridaFixture(t *testing.T, dir, name, body string) {
 }
 
 func TestFridaHostProcessesListsLocal(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	rows := "echo PID  Name\necho ---  ----\necho 1234 TgWsProxy_windows.exe\necho 5678 explorer.exe"
 	if runtime.GOOS == "windows" {
 		rows = "echo PID  Name\r\necho ---  ----\r\necho 1234 TgWsProxy_windows.exe\r\necho 5678 explorer.exe"
@@ -71,7 +72,7 @@ func TestFridaHostProcessesListsLocal(t *testing.T) {
 }
 
 func TestFridaHostStartChecksCLI(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	t.Setenv("PATH", dir)
 
 	w := httptest.NewRecorder()

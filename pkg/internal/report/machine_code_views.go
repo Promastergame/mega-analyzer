@@ -15,6 +15,16 @@ import (
 // is counted in MachineCodeDotNetView.CallSitesMore.
 const maxViewCallSites = 50
 
+// signatureStatusLabel maps the machine-readable peinspect status to the
+// human label: an absent embedded signature is "unsigned" (Windows reports
+// NotSigned), while "invalid" is reserved for a present-but-broken blob.
+func signatureStatusLabel(status string) string {
+	if status == "absent" {
+		return "unsigned"
+	}
+	return status
+}
+
 func buildMachineCodePEView(pe *peinspect.Metadata) *MachineCodePEView {
 	if pe == nil {
 		return nil
@@ -35,7 +45,7 @@ func buildMachineCodePEView(pe *peinspect.Metadata) *MachineCodePEView {
 		})
 	}
 	sig := pe.Signature
-	v.Signature = fmt.Sprintf("%s / integrity %s", dash(sig.Status), dash(sig.Integrity))
+	v.Signature = fmt.Sprintf("%s / integrity %s", dash(signatureStatusLabel(sig.Status)), dash(sig.Integrity))
 	if sig.Signer != "" {
 		v.Signature += " by " + sig.Signer
 	}

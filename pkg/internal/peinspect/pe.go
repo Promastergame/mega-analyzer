@@ -70,6 +70,14 @@ type Metadata struct {
 	Diagnostics          []string      `json:"diagnostics,omitempty"`
 }
 
+// CFGEnabled reports whether Control Flow Guard is actually armed for this
+// image: the load config instrumentation validated (CFValid) AND the
+// IMAGE_DLLCHARACTERISTICS_GUARD_CF bit is set. Either signal alone is
+// not sufficient — default MSVC builds carry the former without the latter.
+func (m *Metadata) CFGEnabled() bool {
+	return m != nil && m.CFValid && m.DllCharacteristics&0x4000 != 0
+}
+
 type section struct {
 	va, virtualSize, raw, rawSize uint64
 	characteristics               uint32
@@ -205,12 +213,17 @@ func Inspect(data []byte) (*Metadata, error) {
 		}
 		m.Sections = append(m.Sections, SectionView{VA: s.va, VirtualSize: s.virtualSize, Raw: s.raw, RawSize: s.rawSize, Characteristics: s.characteristics, Permissions: sectionPermissions(s.characteristics), Entropy: entropy})
 	}
-	// Attach names.
+	// Attach names. Protectors (Enigma etc.) zero the name field; render a
+	// positional placeholder instead of an empty string that breaks every
+	// downstream format string (`section `` ...`).
 	for i := range m.Sections {
 		at := secAt + uint64(i)*40
 		name := string(data[at : at+8])
 		for len(name) > 0 && name[len(name)-1] == 0 {
 			name = name[:len(name)-1]
+		}
+		if name == "" {
+			name = fmt.Sprintf("<unnamed #%d @ %#x>", i, sections[i].va)
 		}
 		m.Sections[i].Name = name
 		if m.EntryPointRVA >= m.Sections[i].VA && m.EntryPointRVA < m.Sections[i].VA+max(sections[i].virtualSize, sections[i].rawSize) {
@@ -232,22 +245,29 @@ func Inspect(data []byte) (*Metadata, error) {
 		m.inspectRelocations(data, rva, size, rvaRange, validVA)
 	}
 	if rva, size := directory(10); rva != 0 || size != 0 {
+		// A malformed load-config directory (packed stubs point it at
+		// garbage) must not fail the whole parse: CFG/GS posture simply
+		// stays unknown and the diagnostic records the degradation.
 		off, ok := rvaRange(rva, size)
 		if !ok || size < 4 {
-			return nil, fmt.Errorf("invalid load config directory")
+			m.Diagnostics = append(m.Diagnostics, "load config directory malformed; skipped")
+		} else if structSize := u32(off); structSize < 4 || structSize > size {
+			m.Diagnostics = append(m.Diagnostics, "load config directory malformed; skipped")
+		} else {
+			m.LoadConfigPresent = true
+			m.inspectLoadConfig(data[off:off+structSize], ptrSize, validVA, rvaRange, data)
 		}
-		structSize := u32(off)
-		if structSize < 4 || structSize > size {
-			return nil, fmt.Errorf("invalid load config structure size")
-		}
-		m.LoadConfigPresent = true
-		m.inspectLoadConfig(data[off:off+structSize], ptrSize, validVA, rvaRange, data)
 	}
 	if rva, size := directory(9); rva != 0 || size != 0 {
 		m.inspectTLS(data, rva, size, ptrSize, rvaRange, validVA)
 	}
 	m.Signature = Signature{Status: "absent", Kind: "none", Integrity: "unknown", Trust: "unknown"}
-	if off, size := directory(4); off != 0 || size != 0 {
+	// A missing signature is "absent" (unsigned), never "invalid": invalid
+	// is reserved for a certificate blob that is actually present but
+	// broken. Directory entries that name no bytes at all — an empty
+	// (size 0) entry, a zero offset, or an offset beyond end-of-file —
+	// carry no signature to validate.
+	if off, size := directory(4); off != 0 && size != 0 && off < uint64(len(data)) {
 		m.Signature.Status = "invalid"
 		m.Signature.Kind = "embedded"
 		m.Signature.Note = "certificate directory present but failed structural validation"
@@ -281,6 +301,12 @@ func Inspect(data []byte) (*Metadata, error) {
 				}
 				m.Signature.Note = note
 			}
+		}
+	} else if off, size := directory(4); off != 0 || size != 0 {
+		if off >= uint64(len(data)) {
+			m.Signature.Note = "certificate directory points outside the file; no embedded signature present"
+		} else {
+			m.Signature.Note = "certificate directory is empty; no embedded signature"
 		}
 	}
 	return m, nil

@@ -250,11 +250,49 @@ func embeddedAPKHasCode(data []byte) bool {
 	return err == nil
 }
 
+const embeddedAssetMaxFiles = 256
+
+// isUnityGameAsset reports Unity serialized game data (scenes, textures,
+// shared assets) that the embedded-code recovery walk must skip silently:
+// these are megabytes of game content, not candidate code containers, and
+// counting them against the recovery budget only manufactures a spurious
+// "partial coverage" issue on every Unity title.
+func isUnityGameAsset(name string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(name, "\\", "/"))
+	if strings.Contains(lower, "assets/bin/data/") {
+		return true
+	}
+	base := path.Base(lower)
+	if strings.HasSuffix(base, ".unity3d") || base == "resources.resource" {
+		return true
+	}
+	for _, prefix := range []string{"sharedassets", "level"} {
+		if !strings.HasPrefix(base, prefix) {
+			continue
+		}
+		rest := base[len(prefix):]
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if digits == 0 {
+			continue
+		}
+		switch rest[digits:] {
+		case "", ".assets", ".assets.ress", ".ress", ".resS":
+			return true
+		}
+	}
+	return false
+}
+
 func readEmbeddedAssets(root string) (map[string][]byte, []types.HighEntropyAsset, []types.CodeRecoveryIssue) {
 	assets := make(map[string][]byte)
 	var highEntropy []types.HighEntropyAsset
 	var issues []types.CodeRecoveryIssue
 	total, files := 0, 0
+	mediaProbeBudget := int64(embeddedAssetTotalMaxBytes)
+	renpyEvidence := renPyRuntimeEvidenceOnDisk(root)
 	_ = walkRecoveryAssets(filepath.Join(root, "assets"), func(filePath string, entry os.DirEntry, err error) error {
 		rel, _ := filepath.Rel(root, filePath)
 		name := filepath.ToSlash(rel)
@@ -272,11 +310,9 @@ func readEmbeddedAssets(root string) (map[string][]byte, []types.HighEntropyAsse
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		if files >= 64 {
-			issue("embedded asset inventory budget exceeded; additional assets were not inspected")
-			return filepath.SkipAll
+		if isUnityGameAsset(name) {
+			return nil
 		}
-		files++
 		original, statErr := entry.Info()
 		if statErr != nil || !original.Mode().IsRegular() {
 			issue("embedded asset is unavailable or is not a regular file")
@@ -294,11 +330,47 @@ func readEmbeddedAssets(root string) (map[string][]byte, []types.HighEntropyAsse
 			return nil
 		}
 		size := info.Size()
+		ext := mediaExtensionOf(name)
+		if size <= mediaProbeBudget {
+			// Ordinary media (audio effects, images — including WebP data
+			// under .png names — encrypted RPG Maker media) is not a code
+			// candidate: skip it before it can consume the recovery
+			// inventory below and manufacture partial coverage. Keep the
+			// full signature check bounded even for many media files that
+			// contain executable-looking bytes and fail the media gate.
+			var head [16]byte
+			headLen := min(int64(len(head)), size)
+			n, _ := file.ReadAt(head[:headLen], 0)
+			if mediaFormatOf(head[:n]) != "" {
+				mediaProbeBudget -= size
+				if ordinaryMediaResource(file, size, ext) {
+					return nil
+				}
+			}
+		}
+		// Legacy Ren'Py Android assets (assets/private.mp3) are tar/zip
+		// game archives under a media name. When container magic, the
+		// bounded entry listing and Ren'Py runtime/game-data evidence
+		// classify the file, record it as a known asset archive (the
+		// caller re-derives the record) instead of letting its size
+		// manufacture a spurious partial-coverage budget issue.
+		if isKnownAssetArchiveCandidate(name, renpyEvidence) {
+			if _, known := classifyKnownAssetArchive(name, file, size, renpyEvidence); known {
+				return nil
+			}
+		}
+		// Mixed animation bundles routinely contain more than 64 small JSON,
+		// PNG and JPEG resources. Read and carve them under the unchanged
+		// aggregate byte cap instead of declaring partial coverage early.
+		if files >= embeddedAssetMaxFiles {
+			issue("embedded asset inventory budget exceeded; additional assets were not inspected")
+			return filepath.SkipAll
+		}
+		files++
 		// Extensionless assets of 128 bytes and up get entropy-sampled. The
 		// old 1 MiB threshold was itself the evasion lane: payload-sharding
 		// droppers cut an encrypted payload into chunks far below it
 		// (observed: 262 KB + 8 blocks of 213–1794 bytes).
-		ext := strings.ToLower(path.Ext(name))
 		pseudoBinary := size >= 50<<10 && (ext == ".bin" || ext == ".onnx" || ext == ".tflite" || ext == ".dat" || ext == ".db" || ext == ".pak")
 		if size >= 128 && (ext == "" || pseudoBinary) {
 			if sample, ok := sampleHighEntropyAsset(file, name, size); ok {

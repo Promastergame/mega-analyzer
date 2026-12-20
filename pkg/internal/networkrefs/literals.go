@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var literalURLPattern = regexp.MustCompile(`(?i)(?:https?|wss?|mqtts?|grpcs?)://[^\s<>"'()\\]+`)
@@ -18,7 +20,7 @@ func LiteralURLs(value string) []string {
 		if IsXMLMetadataURL([]byte(value), loc[0]) {
 			continue
 		}
-		candidate := strings.TrimRight(value[loc[0]:loc[1]], ".,;")
+		candidate := TrimTrailingURLPunct(strings.TrimRight(value[loc[0]:loc[1]], ".,;"))
 		parsed, err := url.Parse(candidate)
 		if err != nil {
 			continue
@@ -30,6 +32,23 @@ func LiteralURLs(value string) []string {
 		values = append(values, candidate)
 	}
 	return values
+}
+
+// TrimTrailingURLPunct drops trailing punctuation runes (including
+// fullwidth forms such as ） that CJK comments glue onto URLs) so a URL in
+// prose is not reported with the sentence's closing bracket attached.
+func TrimTrailingURLPunct(value string) string {
+	for len(value) > 0 {
+		r, size := utf8.DecodeLastRuneInString(value)
+		if r == utf8.RuneError {
+			break
+		}
+		if !unicode.In(r, unicode.Pe, unicode.Pf) && !strings.ContainsRune("。、！？：；·…‥〜～", r) {
+			break
+		}
+		value = value[:len(value)-size]
+	}
+	return value
 }
 
 // An explicit URL in parsed code has more context than a bare dotted token.

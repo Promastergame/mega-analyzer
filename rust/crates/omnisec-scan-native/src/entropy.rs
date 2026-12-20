@@ -183,7 +183,7 @@ pub fn scan_pe(bytes: &[u8], pe: &omnisec_loader_pe::peparse::PeFile, out: &mut 
     // IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE
     const CODE_OR_EXEC: u32 = 0x0000_0020 | 0x2000_0000;
 
-    for sec in &pe.sections {
+    for (idx, sec) in pe.sections.iter().enumerate() {
         let characteristics = sec.characteristics;
         // Skip sections that carry neither code nor the executable flag.
         if characteristics & CODE_OR_EXEC == 0 {
@@ -200,9 +200,7 @@ pub fn scan_pe(bytes: &[u8], pe: &omnisec_loader_pe::peparse::PeFile, out: &mut 
             continue;
         }
         let entropy = shannon(&bytes[off..end]);
-        let name = String::from_utf8_lossy(&sec.name)
-            .trim_end_matches('\0')
-            .to_string();
+        let name = crate::packers::pe_section_display_name(sec, idx);
         if entropy < HIGH_THRESHOLD {
             scan_windows(&bytes[off..end], off, &name, "PE", out);
             continue;

@@ -287,6 +287,33 @@ func (opts *CLIOptions) Validate() error {
 		opts.Timeout = 10
 	}
 
+	// A flat default budget does not fit every input: extraction alone
+	// can eat 300s on a very large bundle (e.g. a 159 MB AAB), leaving
+	// the scan itself starved. When the user did not set -timeout
+	// explicitly, raise — never lower — the floor by profile depth and
+	// by target file size. An explicit -timeout always wins.
+	if !opts.TimeoutExplicit && opts.Timeout > 0 {
+		floor := 0
+		switch opts.Profile {
+		case ProfileDeep:
+			floor = 900
+		case ProfileParanoid:
+			floor = 1800
+		}
+		if info, err := os.Stat(opts.Target); err == nil && info.Mode().IsRegular() {
+			// ~8s per MiB of input, rounded up.
+			if bySize := int((info.Size() + (1 << 20) - 1) / (1 << 20) * 8); bySize > floor {
+				floor = bySize
+			}
+		}
+		if floor > 3600 {
+			floor = 3600
+		}
+		if opts.Timeout < floor {
+			opts.Timeout = floor
+		}
+	}
+
 	if opts.MaxFiles < 0 {
 		return fmt.Errorf("max-files must be >= 0 (0 means unlimited)")
 	}

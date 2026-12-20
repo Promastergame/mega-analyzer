@@ -41,9 +41,13 @@ func TestVMwareDesktopModeValidation(t *testing.T) {
 	s.vmwareDiscover = func() []vmEntry { return []vmEntry{vm} }
 	for _, mode := range []string{"background", "interactive"} {
 		flags, err := validateSandboxRequest(vm.ID, "yes", "fixture.exe", "windows", []string{"-sandbox-desktop", mode})
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		req, err := s.vmwareExecutionRequest(vm.ID, "guest-user", "test-only", "fixture.exe", flags)
-		if err != nil || req.Interactive != (mode == "interactive") { t.Fatalf("desktop mode lost: %s, %v", mode, err) }
+		if err != nil || req.Interactive != (mode == "interactive") {
+			t.Fatalf("desktop mode lost: %s, %v", mode, err)
+		}
 	}
 	if _, err := validateSandboxRequest(vm.ID, "yes", "fixture.exe", "windows", []string{"-sandbox-desktop", "invalid"}); err == nil {
 		t.Fatal("invalid desktop mode accepted")

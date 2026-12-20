@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +35,7 @@ func TestUploadBudgetCapsAndRelease(t *testing.T) {
 	}
 	releaseUpload(100)
 
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	before := uploadInflightBytes.Load()
 	// saveUpload is pure disk I/O: the request body is already budgeted by
 	// readScanUpload's budgetReader upstream, so it must not touch the gauge

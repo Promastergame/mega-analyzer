@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,7 +56,7 @@ func TestNiapFindingMapping(t *testing.T) {
 }
 
 func TestNIAPExportsOnlyLocatedObservedFailures(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	source := filepath.Join(target, "smali", "app", "TLS.smali")
 	if err := os.MkdirAll(filepath.Dir(source), 0700); err != nil {
 		t.Fatal(err)

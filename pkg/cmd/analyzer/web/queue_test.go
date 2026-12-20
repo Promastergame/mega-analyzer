@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -28,7 +29,7 @@ func TestQueueBoundsExecutionAndCancelsWaitingJob(t *testing.T) {
 	}
 	awaitQueueSignal(t, started)
 	defer close(release)
-	tmp := t.TempDir()
+	tmp := testutil.TempDir(t)
 	second := newScanJob("second", tmp, "")
 	var secondRan atomic.Bool
 	if !q.reserve() {

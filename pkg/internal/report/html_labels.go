@@ -66,7 +66,7 @@ var reportLabels = map[string]string{
 	"A matching APK signing certificate key was not available.":                                                  "Не найден подходящий ключ сертификата подписи APK.",
 	"The key factory could not be evaluated with concrete inputs.":                                               "Не удалось вычислить ключ по доступным данным.",
 	"The embedded payload did not pass format or checksum validation.":                                           "Ошибка при проверке формата или контрольной суммы.",
-	"This source could not be fully recovered or scanned. Details are in the JSON export (-json-export=full).":                         "Источник удалось проверить лишь частично. Подробности в JSON-выгрузке (-json-export=full).",
+	"This source could not be fully recovered or scanned. Details are in the JSON export (-json-export=full).":   "Источник удалось проверить лишь частично. Подробности в JSON-выгрузке (-json-export=full).",
 	"REVIEW": "Нужна ручная проверка", "UNKNOWN": "Недостаточно данных",
 	"INCONCLUSIVE": "Проверка не завершена", "CRITICAL": "Критический риск", "HIGH": "Высокий риск",
 	"MEDIUM": "Средний риск", "LOW": "Низкий риск", "NONE": "Явных рисков не выявлено",

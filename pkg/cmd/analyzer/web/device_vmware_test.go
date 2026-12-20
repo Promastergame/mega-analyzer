@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,7 +19,7 @@ func vmFixture(t *testing.T, dir, name string) string {
 	return p
 }
 func TestSandboxReliabilityVMwareRejectsHeadingsAndMissingFiles(t *testing.T) {
-	d := t.TempDir()
+	d := testutil.TempDir(t)
 	missing := filepath.Join(d, "deleted.vmx")
 	text := "Total running VMs: 0\nВсего запущенных виртуальных машин: 0\nVMware Workstation 17\nWarning: configuration unavailable\n" + missing
 	got := collectVMwareVMs(text, nil, nil)
@@ -32,7 +33,7 @@ func TestSandboxReliabilityVMwareRejectsHeadingsAndMissingFiles(t *testing.T) {
 	}
 }
 func TestSandboxReliabilityVMwareRequiresRealDefinition(t *testing.T) {
-	d := t.TempDir()
+	d := testutil.TempDir(t)
 	junk := filepath.Join(d, "junk.vmx")
 	os.WriteFile(junk, []byte("displayName = \"not a VM\""), 0600)
 	folder := filepath.Join(d, "folder.vmx")
@@ -43,7 +44,7 @@ func TestSandboxReliabilityVMwareRequiresRealDefinition(t *testing.T) {
 	}
 }
 func TestSandboxReliabilityVMwareDeduplicatesRealGuests(t *testing.T) {
-	d := t.TempDir()
+	d := testutil.TempDir(t)
 	vm := vmFixture(t, d, "machine")
 	inv := filepath.Join(d, "inventory.vmls")
 	os.WriteFile(inv, []byte("index0.filename = \""+vm+"\"\nindex1.filename = \""+vm+"\"\n"), 0600)
@@ -57,7 +58,7 @@ func TestSandboxReliabilityVMwareDeduplicatesRealGuests(t *testing.T) {
 	}
 }
 func TestSandboxReliabilityReportAssociation(t *testing.T) {
-	j := newScanJob("job", "", t.TempDir())
+	j := newScanJob("job", "", testutil.TempDir(t))
 	j.broadcast(`{"type":"report","details":"20260905_123456_12345678"}`)
 	if j.sandboxSession != "20260905_123456_12345678" {
 		t.Fatalf("session = %q", j.sandboxSession)
@@ -73,7 +74,7 @@ func TestSandboxReliabilityReportAssociation(t *testing.T) {
 }
 
 func TestSandboxReliabilityNoStaleReport(t *testing.T) {
-	out := t.TempDir()
+	out := testutil.TempDir(t)
 	for _, id := range []string{"older_session", "current_session"} {
 		dir := filepath.Join(out, "sandbox", id)
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -104,7 +105,7 @@ func TestSandboxReliabilityNoStaleReport(t *testing.T) {
 }
 
 func TestVMwareInventoryConfigKeyMarksRegistered(t *testing.T) {
-	d := t.TempDir()
+	d := testutil.TempDir(t)
 	vm := vmFixture(t, d, "machine")
 	// Real VMware Workstation libraries list guests as vmlistN.config.
 	inv := filepath.Join(d, "inventory.vmls")
@@ -116,7 +117,7 @@ func TestVMwareInventoryConfigKeyMarksRegistered(t *testing.T) {
 }
 
 func TestVMwareStrayConfigFileIsNotRegistered(t *testing.T) {
-	d := t.TempDir()
+	d := testutil.TempDir(t)
 	vmFixture(t, d, "leftover")
 	got := collectVMwareVMs("", nil, []string{d})
 	if len(got) != 1 || got[0].Registered {

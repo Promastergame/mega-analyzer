@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,7 @@ func TestEvidenceDiagnosticsExportAndEscapeUntrustedCode(t *testing.T) {
 	if strings.Contains(md, foreign) || !strings.Contains(md, "## GNN coverage") || !strings.Contains(md, "## Static source evidence") {
 		t.Fatal("Markdown lost coverage or escaped source")
 	}
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := NewJSONReporter(r).Generate(dir); err != nil {
 		t.Fatal(err)
 	}

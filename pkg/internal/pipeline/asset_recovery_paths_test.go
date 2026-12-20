@@ -101,7 +101,7 @@ func TestEmbeddedAssetInventoryPrioritizesCodeAndOpaqueContainers(t *testing.T) 
 	if err := os.MkdirAll(filepath.Join(assets, "zz-nested"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 65; i++ {
+	for i := 0; i <= embeddedAssetMaxFiles; i++ {
 		if err := os.WriteFile(filepath.Join(assets, fmt.Sprintf("a%03d.png", i)), []byte("\x89PNG normal SDK image"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func TestEmbeddedAssetInventoryPrioritizesCodeAndOpaqueContainers(t *testing.T) 
 		}
 	}
 	loaded, _, issues := readEmbeddedAssets(root)
-	if len(loaded) != 64 || loaded["assets/zz-nested/stage2.bin"] == nil || !bytes.Equal(loaded["assets/zz-disguised.png"], code) || len(issues) != 1 {
+	if len(loaded) != embeddedAssetMaxFiles || loaded["assets/zz-nested/stage2.bin"] == nil || !bytes.Equal(loaded["assets/zz-disguised.png"], code) || len(issues) != 1 {
 		t.Fatalf("important assets starved by SDK media: loaded=%d, issues=%+v", len(loaded), issues)
 	}
 }

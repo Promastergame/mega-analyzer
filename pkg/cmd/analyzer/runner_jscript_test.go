@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,8 +13,8 @@ import (
 )
 
 func TestSourceOnlyJScriptBypassesGeneralPipeline(t *testing.T) {
-	t.Setenv("OMNISEC_SCRIPT_ENGINE", filepath.Join(t.TempDir(), "absent-engine.exe"))
-	input := filepath.Join(t.TempDir(), "source.js.txt")
+	t.Setenv("OMNISEC_SCRIPT_ENGINE", filepath.Join(testutil.TempDir(t), "absent-engine.exe"))
+	input := filepath.Join(testutil.TempDir(t), "source.js.txt")
 	source := []byte(`var shell=new ActiveXObject("WScript.Shell");shell.Run("example",0);`)
 	if err := os.WriteFile(input, source, 0600); err != nil {
 		t.Fatal(err)
@@ -26,7 +27,7 @@ func TestSourceOnlyJScriptBypassesGeneralPipeline(t *testing.T) {
 	defer os.RemoveAll(prepared)
 	// A target that does not exist proves no generic directory discovery or
 	// container analysis is attempted after the source scan has completed.
-	target := filepath.Join(t.TempDir(), "not-a-directory")
+	target := filepath.Join(testutil.TempDir(t), "not-a-directory")
 	result, elapsed, err := app.runAnalysis(context.Background(), config.DefaultConfig(), target)
 	if err != nil || result == nil || elapsed != 0 || len(result.Files) != 0 || result.CodeRecovery != nil || result.GNNDiagnostics != nil || result.Stats.TotalFiles != 0 {
 		t.Fatalf("source-only analysis entered generic pipeline: result=%+v elapsed=%s err=%v", result, elapsed, err)
@@ -46,7 +47,7 @@ func TestSourceOnlyJScriptBypassesGeneralPipeline(t *testing.T) {
 		t.Fatalf("source-only analysis ignored cancellation: %v", err)
 	}
 	app.opts.SaveDecoded = true
-	out := t.TempDir()
+	out := testutil.TempDir(t)
 	if err := app.runStaticOutputs(context.Background(), target, out); err != nil || len(app.staticOutputs) != 1 || app.staticOutputs[0].Status != "scan_only" {
 		t.Fatalf("source-only scope entered APK decoder: %+v %v", app.staticOutputs, err)
 	}

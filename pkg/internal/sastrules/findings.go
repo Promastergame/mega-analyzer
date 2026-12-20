@@ -7,6 +7,14 @@ import (
 	"strings"
 )
 
+// RulesVersion tags the embedded rule sets plus the precision/observation
+// gates (scanner.go, sdk_context.go). Bump whenever a pattern or a gate
+// changes finding semantics (e.g. dex_dynamic_code_load no longer matching
+// a bare PathClassLoader reference on the .super line, loader-subclass
+// constructors demoted to observations), so the MobSF sidecar cache -
+// keyed partly on this - cannot replay stale verdicts.
+const RulesVersion = "2026-12-10"
+
 // APIInventorySetName is the embedded rule set that catalogues Android
 // API usage (MobSF "android_apis"). Its hits are an inventory of what
 // the app can do, not vulnerabilities, so they must never flood the

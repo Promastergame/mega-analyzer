@@ -235,6 +235,66 @@ func TestAnalyticsDetector(t *testing.T) {
 			wantCategory: types.CategoryAnalytics,
 			wantMatch:    false,
 		},
+		{
+			// jtar's TarEntry.setUserId writes the POSIX owner UID into
+			// the tar header — method-name coincidence, not tracking.
+			name: "NO false positive - jtar TarEntry setUserId",
+			path: "smali/org/kamranzafar/jtar/TarEntry.smali",
+			content: `
+.class public Lorg/kamranzafar/jtar/TarEntry;
+.field public userId:I
+.field public groupId:I
+.method public setUserId(I)V
+    .locals 0
+    iput p1, p0, Lorg/kamranzafar/jtar/TarEntry;->userId:I
+    return-void
+.end method
+.method public initFromHeader()V
+    .locals 1
+    invoke-virtual {p0, v0}, Lorg/kamranzafar/jtar/TarEntry;->setUserId(I)V
+    return-void
+.end method
+`,
+			fileType:     types.FileTypeSmali,
+			wantCategory: types.CategoryAnalytics,
+			wantMatch:    false,
+		},
+		{
+			name: "NO false positive - commons-compress TarArchiveEntry setUserId",
+			path: "smali/org/apache/commons/compress/archivers/tar/TarArchiveEntry.smali",
+			content: `
+.class public Lorg/apache/commons/compress/archivers/tar/TarArchiveEntry;
+.field private userId:I
+.field private groupId:I
+.method public setUserId(I)V
+    .locals 0
+    return-void
+.end method
+.method private apply()V
+    .locals 1
+    invoke-virtual {p0, v0}, Lorg/apache/commons/compress/archivers/tar/TarArchiveEntry;->setUserId(I)V
+    return-void
+.end method
+`,
+			fileType:     types.FileTypeSmali,
+			wantCategory: types.CategoryAnalytics,
+			wantMatch:    false,
+		},
+		{
+			name: "genuine analytics setUserId call still detected",
+			path: "smali/com/example/GameActivity.smali",
+			content: `
+.class public Lcom/example/GameActivity;
+.method private track()V
+    .locals 1
+    invoke-virtual {p0, p1}, Lcom/google/firebase/analytics/FirebaseAnalytics;->setUserId(Ljava/lang/String;)V
+    return-void
+.end method
+`,
+			fileType:     types.FileTypeSmali,
+			wantCategory: types.CategoryAnalytics,
+			wantMatch:    true,
+		},
 	}
 
 	for _, tc := range tests {

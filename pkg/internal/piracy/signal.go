@@ -74,6 +74,11 @@ type CombinationKey struct {
 // Предопределённые комбинации — единственное место объявления ключей.
 var (
 	ComboWatermarkCrack   = CombinationKey{SignalWatermark, SignalCrack}
+	// A signature-killer/tampering hook together with an attributed repack
+	// source is strong independent corroboration of a modified APK. Keep this
+	// distinct from the generic crack+behavior boost so a lone crack token or
+	// a library URL cannot reach high risk by itself.
+	ComboCrackSource      = CombinationKey{SignalCrack, SignalSource}
 	ComboCrackToolBehav   = CombinationKey{SignalCrackTool, SignalBehavior}
 	ComboSourceWatermark  = CombinationKey{SignalSource, SignalWatermark}
 	ComboMalwareAny       = CombinationKey{First: SignalMalware} // wildcard

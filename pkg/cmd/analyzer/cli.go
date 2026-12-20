@@ -103,6 +103,7 @@ type CLIOptions struct {
 	TUISearch    string // initial flag search query
 	JSON         bool
 	NoHTML       bool
+	NoMarkdown   bool
 	// NoJSON is accepted for compatibility: analysis.json is not written
 	// unless JSONExport / JSONCompact opt in.
 	NoJSON      bool

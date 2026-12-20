@@ -460,12 +460,82 @@ func readAssetFile(root, name string) ([]byte, string) {
 
 // ─── probe & full decryption ─────────────────────────────────────────────────
 
+// cbcHeaderSizes lists the leading header lengths that leave data aligned to
+// the AES block size, shortest first. 0 is the IV-first layout. Loaders
+// prefix the IV with a header (magic, version, plaintext length), so for the
+// ciphertext after the IV to end on a block boundary the header must satisfy
+// header ≡ len(data) (mod 16); observed: an 8-byte header before the IV in
+// assets/config.db of a banking dropper.
+func cbcHeaderSizes(n int) []int {
+	if n <= 2*aes.BlockSize {
+		return nil
+	}
+	rem := n % aes.BlockSize
+	sizes := make([]int, 0, 3)
+	for header := rem; header <= rem+2*aes.BlockSize && n-header >= 2*aes.BlockSize; header += aes.BlockSize {
+		sizes = append(sizes, header)
+	}
+	return sizes
+}
+
+// cbcFirstBlockMagics are the leading bytes of the containers
+// decryptedContainerKind validates at offset 0. Decrypting one block and
+// matching them screens a key candidate at a tiny fraction of the cost of a
+// full-asset decrypt, which keeps pairwise key search affordable.
+var cbcFirstBlockMagics = [][]byte{[]byte("PK\x03\x04"), []byte("dex\n"), []byte("\x7fELF"), []byte("MDX1")}
+
+// cbcMagicAt reports whether a container magic starts within the first
+// decrypted blocks, behind a header of at most 12 bytes (a length or type
+// word before the container is common).
+func cbcMagicAt(plain []byte) bool {
+	for _, magic := range cbcFirstBlockMagics {
+		for off := 0; off <= 12 && off+len(magic) <= len(plain); off++ {
+			if bytes.HasPrefix(plain[off:], magic) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cbcScreen decrypts only the first two blocks under every admissible header
+// layout and reports whether a container magic appears. A miss rules the key
+// out; a hit still goes through probeAndDecrypt for full validation.
+func cbcScreen(block cipher.Block, data []byte, xorKey []byte) bool {
+	for _, header := range cbcHeaderSizes(len(data)) {
+		iv := data[header : header+aes.BlockSize]
+		ciphertext := data[header+aes.BlockSize:]
+		n := min(len(ciphertext), 2*aes.BlockSize)
+		plain := make([]byte, n)
+		copy(plain, ciphertext[:n])
+		if len(xorKey) > 0 {
+			for i := range plain {
+				plain[i] ^= xorKey[(i+header+aes.BlockSize)%len(xorKey)]
+			}
+		}
+		prev := iv
+		for off := 0; off < n; off += aes.BlockSize {
+			block.Decrypt(plain[off:off+aes.BlockSize], plain[off:off+aes.BlockSize])
+			for i := 0; i < aes.BlockSize; i++ {
+				plain[off+i] ^= prev[i]
+			}
+			prev = ciphertext[off : off+aes.BlockSize]
+		}
+		if cbcMagicAt(plain) {
+			return true
+		}
+	}
+	return false
+}
+
 // probeAndDecrypt only accepts block-aligned CBC streams with the declared
-// padding, followed by independent executable-image validation. The whole
-// bounded plaintext is searched, including containers whose DEX starts after
-// a custom header or beyond the old 4 KiB probe window.
+// padding, followed by independent executable-image validation. The IV may
+// sit behind a header (see cbcHeaderSizes); every admissible layout is tried.
+// The whole bounded plaintext is searched, including containers whose DEX
+// starts after a custom header or beyond the old 4 KiB probe window.
 func probeAndDecrypt(key []byte, mode string, data []byte, xorKey []byte) ([]byte, string, string) {
-	if len(data) <= aes.BlockSize || len(data) > decryptorMaxAssetBytes || (len(data)-aes.BlockSize)%aes.BlockSize != 0 {
+	headers := cbcHeaderSizes(len(data))
+	if len(headers) == 0 || len(data) > decryptorMaxAssetBytes {
 		return nil, "", "invalid CBC ciphertext length or asset byte budget exceeded"
 	}
 	switch mode {
@@ -477,29 +547,55 @@ func probeAndDecrypt(key []byte, mode string, data []byte, xorKey []byte) ([]byt
 	if err != nil {
 		return nil, "", "invalid AES key length"
 	}
-	ciphertext := data[aes.BlockSize:]
-	if len(xorKey) > 0 {
-		ciphertext = append([]byte(nil), ciphertext...)
-		for i := range ciphertext {
-			ciphertext[i] ^= xorKey[(i+aes.BlockSize)%len(xorKey)]
-		}
-	}
-	plain := make([]byte, len(ciphertext))
-	cipher.NewCBCDecrypter(block, data[:aes.BlockSize]).CryptBlocks(plain, ciphertext)
-	if mode != "AES/CBC/NoPadding" {
-		padding := int(plain[len(plain)-1])
-		if padding < 1 || padding > aes.BlockSize || padding > len(plain) {
-			return nil, "", "invalid PKCS#7 padding"
-		}
-		for _, value := range plain[len(plain)-padding:] {
-			if int(value) != padding {
-				return nil, "", "invalid PKCS#7 padding"
+	// A wrong header guess only corrupts the first plaintext block (CBC), so
+	// carving can still validate a container behind that garbage. Such a
+	// result is kept as a fallback; a container that starts at offset 0 under
+	// another header is the real layout and wins.
+	var fallbackPlain []byte
+	var fallbackKind string
+	for _, header := range headers {
+		iv := data[header : header+aes.BlockSize]
+		ciphertext := data[header+aes.BlockSize:]
+		if len(xorKey) > 0 {
+			ciphertext = append([]byte(nil), ciphertext...)
+			for i := range ciphertext {
+				ciphertext[i] ^= xorKey[(i+header+aes.BlockSize)%len(xorKey)]
 			}
 		}
-		plain = plain[:len(plain)-padding]
+		plain := make([]byte, len(ciphertext))
+		cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, ciphertext)
+		if mode != "AES/CBC/NoPadding" {
+			padding := int(plain[len(plain)-1])
+			if padding < 1 || padding > aes.BlockSize || padding > len(plain) {
+				continue
+			}
+			valid := true
+			for _, value := range plain[len(plain)-padding:] {
+				if int(value) != padding {
+					valid = false
+					break
+				}
+			}
+			if !valid {
+				continue
+			}
+			plain = plain[:len(plain)-padding]
+		}
+		kind := decryptedContainerKind(plain)
+		if kind == "" {
+			continue
+		}
+		for _, magic := range cbcFirstBlockMagics {
+			if bytes.HasPrefix(plain, magic) {
+				return plain, kind, ""
+			}
+		}
+		if fallbackPlain == nil {
+			fallbackPlain, fallbackKind = plain, kind
+		}
 	}
-	if kind := decryptedContainerKind(plain); kind != "" {
-		return plain, kind, ""
+	if fallbackPlain != nil {
+		return fallbackPlain, fallbackKind, ""
 	}
 	return nil, "", "plaintext contains no independently validated executable container"
 }

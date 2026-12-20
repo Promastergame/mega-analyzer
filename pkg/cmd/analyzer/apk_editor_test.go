@@ -1,6 +1,7 @@
 package main
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,7 +10,7 @@ import (
 
 func TestFindAPKEditorBinary(t *testing.T) {
 	// Create a temporary mock directory structure
-	tmpDir := t.TempDir()
+	tmpDir := testutil.TempDir(t)
 	binDir := filepath.Join(tmpDir, "bin")
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		t.Fatalf("Failed to create bin dir: %v", err)

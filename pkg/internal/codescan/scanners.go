@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"mega-analyzer/pkg/internal/networkrefs"
 	"mega-analyzer/pkg/internal/secrets"
 )
 
@@ -33,7 +34,7 @@ var (
 	reJSWebSocket     = regexp.MustCompile(`new\s+WebSocket\s*\(\s*['"]wss?://`)
 	reJSCrypto        = regexp.MustCompile(`createCipher\s*\(\s*['"]des|createCipher\s*\(\s*['"]rc4|MD5|SHA-?1\b`)
 	reJSDangerSet     = regexp.MustCompile(`dangerouslySetInnerHTML`)
-	reJSChild         = regexp.MustCompile(`child_process|spawn\s*\(|exec\s*\(`)
+	reJSChild         = regexp.MustCompile(`\bchild_process\b|\bexecSync\s*\(|\bexecFile(?:Sync)?\s*\(|\bspawnSync\s*\(|\b(?:exec|spawn)\s*\(`)
 	// WebView / hybrid-app sinks. setAllowUniversalAccessFromFileURLs and
 	// setAllowFileAccessFromFileURLs let remote pages read local files (a
 	// classic Android WebView exfil chain). injectedJavaScript / evaluateJavascript
@@ -61,6 +62,11 @@ func isRNAppBundle(lowerPath string) bool {
 }
 
 func scanJSLike(filePath string, text string) []Finding {
+	// Comments are not code: JSDoc/license text in stock libraries
+	// (cordova.js above all) mentions addJavascriptInterface, exec() and
+	// friends as prose. Blank comments with offsets preserved so real
+	// code matches keep their line/column.
+	text = string(networkrefs.StripJSComments([]byte(text)))
 	var out []Finding
 	rules := []reFinder{
 		{reJSEval, "js/eval", "eval() call", SevHigh, "eval", "Direct eval is a code-injection sink."},
@@ -93,10 +99,24 @@ func scanJSLike(filePath string, text string) []Finding {
 	}
 
 	lowerPath := strings.ToLower(filePath)
+	baseName := lowerPath
+	if idx := strings.LastIndex(lowerPath, "/"); idx >= 0 {
+		baseName = lowerPath[idx+1:]
+	}
+	// Stock hybrid/engine libraries ship verbatim in thousands of apps;
+	// their internal sinks (cordova's module-loader eval, its exec
+	// bridge) are framework behaviour, not app findings.
+	stockLib := baseName == "cordova.js" ||
+		(strings.HasPrefix(baseName, "pixi") && strings.HasSuffix(baseName, ".js")) ||
+		baseName == "rpg_core.js" || baseName == "rpg_managers.js" ||
+		baseName == "rpg_objects.js" || baseName == "rpg_scenes.js" ||
+		baseName == "rpg_sprites.js" || baseName == "rpg_windows.js" ||
+		baseName == "rpg_main.js"
 	// A React Native *application* bundle is the app's own code — never treat it
 	// as framework noise. Only genuine vendor/framework chunks are suppressed.
 	isFramework := !isRNAppBundle(lowerPath) &&
-		(strings.Contains(lowerPath, "react") ||
+		(stockLib ||
+			strings.Contains(lowerPath, "react") ||
 			strings.Contains(lowerPath, "core-js") ||
 			strings.Contains(lowerPath, "polyfill") ||
 			strings.Contains(lowerPath, "webpack") ||
@@ -110,6 +130,11 @@ func scanJSLike(filePath string, text string) []Finding {
 		for _, f := range findings {
 			// Skip/suppress rules inside frameworks
 			if isFramework {
+				if baseName == "cordova.js" && f.ID == "js/eval" {
+					// Cordova's stock module loader evals module factories
+					// by design; reporting it per app is pure noise.
+					continue
+				}
 				if f.ID == "js/react-danger" {
 					f.Severity = SevInfo
 				} else if f.ID == "js/inner-html" || f.ID == "js/outer-html" || f.ID == "js/insert-adj" {
@@ -139,6 +164,28 @@ func scanJSLike(filePath string, text string) []Finding {
 
 				if isParamName {
 					continue // skip parameter name false positives
+				}
+
+				// Cordova's own exec bridge and RegExp victims: method
+				// calls (.exec() on a RegExp, nativeApiProvider.get().exec())
+				// and quoted mentions ('exec() called without…') are not
+				// process execution. The cordova.exec rule covers the
+				// real bridge surface.
+				if strings.Contains(snipLower, ".exec(") && !strings.Contains(snipLower, "child_process") {
+					continue
+				}
+				if strings.Contains(f.Snippet, "'exec()") || strings.Contains(f.Snippet, "\"exec()") {
+					continue
+				}
+				// A bare exec()/spawn() with no child_process import in
+				// hybrid-app JS is the framework's own bridge function
+				// (cordova.js defines and calls its internal exec), not
+				// Node process execution. Unambiguous process APIs
+				// (execSync/execFile/spawnSync) stay as low findings.
+				if !hasChildProcessImport && !strings.Contains(snipLower, "child_process") &&
+					!strings.Contains(snipLower, "execsync") && !strings.Contains(snipLower, "execfile") &&
+					!strings.Contains(snipLower, "spawnsync") {
+					continue
 				}
 
 				if !hasChildProcessImport {

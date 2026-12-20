@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"mega-analyzer/pkg/internal/svgscan"
+	"sort"
 	"strings"
 )
 
@@ -197,8 +198,14 @@ func writeArtifactCard(sb htmlWriter, item ArtifactItem, allowExport, noBlur boo
 		if blur {
 			class += " is-blurred"
 		}
-		sb.WriteString(fmt.Sprintf(`<img loading="lazy" decoding="async" class="%s" src="%s" alt="%s">`,
-			class, html.EscapeString(imgSrc), html.EscapeString(item.Path)))
+		onerr := ""
+		if item.Game != nil && item.Game.Format == "icns" {
+			// JP2 previews do not render in every browser; hide the
+			// broken-image glyph and let the entry table speak.
+			onerr = ` onerror="this.remove()"`
+		}
+		sb.WriteString(fmt.Sprintf(`<img loading="lazy" decoding="async" class="%s" src="%s" alt="%s"%s>`,
+			class, html.EscapeString(imgSrc), html.EscapeString(item.Path), onerr))
 		if blur {
 			sb.WriteString(`<button type="button" class="art-reveal" aria-expanded="false" aria-label="Показать или скрыть превью">Показать</button>`)
 		}
@@ -317,6 +324,11 @@ func writeArtifactCard(sb htmlWriter, item ArtifactItem, allowExport, noBlur boo
 		writeNativeDeepView(sb, item)
 	}
 
+	// Game-container deep-view: Ren'Py .rpa index / Apple .icns contents.
+	if item.Game != nil {
+		writeGameDeepView(sb, item)
+	}
+
 	sb.WriteString(`</article>`)
 }
 
@@ -367,6 +379,63 @@ func writeNativeDeepView(sb htmlWriter, item ArtifactItem) {
 	}
 	sb.WriteString(`</div>`)
 	sb.WriteString(`</details>`)
+}
+
+func writeGameDeepView(sb htmlWriter, item ArtifactItem) {
+	g := item.Game
+	if g == nil {
+		return
+	}
+	title := "Game container"
+	switch g.Format {
+	case "renpy-rpa":
+		title = "Ren'Py archive (.rpa)"
+	case "icns":
+		title = "Apple icon (.icns)"
+	}
+	sb.WriteString(`<details class="art-native art-game">`)
+	sb.WriteString(fmt.Sprintf(`<summary>%s</summary>`, html.EscapeString(title)))
+	sb.WriteString(`<div class="art-native-body">`)
+	if g.Format == "renpy-rpa" {
+		if g.Banner != "" {
+			sb.WriteString(fmt.Sprintf(`<p><strong>Banner:</strong> %s</p>`, html.EscapeString(g.Banner)))
+		}
+		sb.WriteString(fmt.Sprintf(`<p><strong>RPA version:</strong> %s · <strong>index offset:</strong> 0x%x · <strong>key:</strong> 0x%08x</p>`,
+			html.EscapeString(g.Version), g.IndexOffset, g.Key))
+		sb.WriteString(fmt.Sprintf(`<p><strong>Files in index:</strong> %d</p>`, g.TotalFiles))
+		if len(g.ByExtension) > 0 {
+			exts := make([]string, 0, len(g.ByExtension))
+			for e := range g.ByExtension {
+				exts = append(exts, e)
+			}
+			sort.Strings(exts)
+			parts := make([]string, 0, len(exts))
+			for _, e := range exts {
+				parts = append(parts, fmt.Sprintf("%s×%d", e, g.ByExtension[e]))
+			}
+			sb.WriteString(fmt.Sprintf(`<p><strong>By extension:</strong> %s</p>`, html.EscapeString(strings.Join(parts, ", "))))
+		}
+		if item.Archive != nil && len(item.Archive.Files) > 0 {
+			const showMax = 200
+			sb.WriteString(`<h4>Contents (from archive index, payloads not extracted)</h4><ul>`)
+			for i, f := range item.Archive.Files {
+				if i >= showMax {
+					sb.WriteString(fmt.Sprintf(`<li>… and %d more (see JSON export)</li>`, len(item.Archive.Files)-showMax))
+					break
+				}
+				sb.WriteString(fmt.Sprintf(`<li>%s — %s</li>`, html.EscapeString(f.Path), html.EscapeString(humanSize(f.Size))))
+			}
+			sb.WriteString(`</ul>`)
+		}
+	}
+	if g.Format == "icns" && len(g.ICNSEntries) > 0 {
+		sb.WriteString(`<h4>Icon images inside</h4><ul>`)
+		for _, e := range g.ICNSEntries {
+			sb.WriteString(fmt.Sprintf(`<li><code>%s</code> — %s</li>`, html.EscapeString(e.Type), html.EscapeString(humanSize(int64(e.Size)))))
+		}
+		sb.WriteString(`</ul>`)
+	}
+	sb.WriteString(`</div></details>`)
 }
 
 func artifactTypeIcon(t string) string {

@@ -70,6 +70,48 @@ func TestV2V3SignVerify(t *testing.T) {
 	}
 }
 
+// The streaming verifier (used by VerifyV2V3Offline and the signing
+// inspector) must agree with the in-memory layout verifier, and a
+// tampered archive must fail under both.
+func TestV2StreamVerifyMatchesLayout(t *testing.T) {
+	dir := testutil.TempDir(t)
+	apk := filepath.Join(dir, "test.apk")
+	writeTestV2APK(t, apk)
+	key, cert, err := generateDebugCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SignV2V3(apk, key, cert, 28); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(apk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamed, err := verifyV2V3Stream(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatalf("stream verify: %v", err)
+	}
+	if !streamed.V2 || !streamed.V3 {
+		t.Fatalf("stream schemes missing: %+v", streamed)
+	}
+	layout, err := parseAPKLayoutBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inMemory, err := verifyV2V3Layout(layout)
+	if err != nil {
+		t.Fatalf("layout verify: %v", err)
+	}
+	if streamed.SignerSHA256 != inMemory.SignerSHA256 || streamed.MinSDK != inMemory.MinSDK {
+		t.Fatalf("stream/layout disagree: %+v vs %+v", streamed, inMemory)
+	}
+	raw[100] ^= 0xFF
+	if _, err := verifyV2V3Stream(bytes.NewReader(raw), int64(len(raw))); err == nil {
+		t.Fatal("tampered archive verified via stream")
+	}
+}
+
 func TestV2TamperDetected(t *testing.T) {
 	dir := testutil.TempDir(t)
 	apk := filepath.Join(dir, "test.apk")

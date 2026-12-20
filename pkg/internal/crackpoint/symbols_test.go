@@ -80,6 +80,33 @@ func TestFindCrackPointsInSymbols_Native(t *testing.T) {
 	}
 }
 
+func TestCrashHandlerPtracePrimitivesAreNotAntiDebugGates(t *testing.T) {
+	for _, module := range []string{"libcrashlytics-common.so", "libapminsighta.so", "libapminsightb.so", "libxcrash.so"} {
+		t.Run(module, func(t *testing.T) {
+			symbols := []SymbolRef{
+				{Name: "ptrace", Kind: SymbolImport, Class: module, Raw: "ptrace"},
+				{Name: "PR_SET_PTRACER", Kind: SymbolString, Class: module, Raw: "PR_SET_PTRACER"},
+				{Name: "IsDebuggerPresent", Kind: SymbolImport, Class: module, Raw: "IsDebuggerPresent"},
+			}
+			res := NewFinder().FindCrackPointsInSymbols(symbols, module, PlatformNative)
+			if _, ok := findCategory(res, "tamper"); ok {
+				t.Fatalf("standard crash-handler ptrace primitive became a tamper gate: %+v", res.CrackPoints)
+			}
+			if _, ok := findCategory(res, "debug"); !ok {
+				t.Fatalf("independent debug evidence was suppressed with crash-handler ptrace: %+v", res.CrackPoints)
+			}
+		})
+	}
+}
+
+func TestApplicationPtraceRemainsAntiDebugEvidence(t *testing.T) {
+	symbols := []SymbolRef{{Name: "ptrace", Kind: SymbolImport, Class: "libapp.so", Raw: "ptrace"}}
+	res := NewFinder().FindCrackPointsInSymbols(symbols, "libapp.so", PlatformNative)
+	if _, ok := findCategory(res, "tamper"); !ok {
+		t.Fatalf("app-owned ptrace evidence was suppressed: %+v", res.CrackPoints)
+	}
+}
+
 func TestFindCrackPointsInSymbols_IOS(t *testing.T) {
 	f := NewFinder()
 	symbols := []SymbolRef{

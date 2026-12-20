@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,7 @@ func nativeDialerFixture(source, class, codes string) finding.Finding {
 func TestManifestDialerSidecarCoverageRequiresReceiverCodesAndOuterManifest(t *testing.T) {
 	const first = "*#*#7777#*#*"
 	issue := manifestaudit.Issue{ID: "manifest.secret_dialer_code", Component: ".Secret", Payload: first}
-	root := t.TempDir()
+	root := testutil.TempDir(t)
 	for _, tc := range []struct {
 		name, source, class, codes string
 		want                       bool
@@ -39,7 +40,7 @@ func TestManifestDialerSidecarCoverageRequiresReceiverCodesAndOuterManifest(t *t
 		{"different receiver", "AndroidManifest.xml", ".Other", first, false},
 		{"different code", "AndroidManifest.xml", ".Secret", "*#*#8888#*#*", false},
 		{"nested manifest", "recovered_code/other.apk!/AndroidManifest.xml", ".Secret", first, false},
-		{"other target", filepath.Join(t.TempDir(), "AndroidManifest.xml"), ".Secret", first, false},
+		{"other target", filepath.Join(testutil.TempDir(t), "AndroidManifest.xml"), ".Secret", first, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := types.NewAnalysisResult(root)
@@ -62,7 +63,7 @@ func TestManifestDialerSidecarCoverageRequiresReceiverCodesAndOuterManifest(t *t
 }
 
 func TestManifestDialerSidecarRetainsDistinctReceiverAndStandaloneAudit(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	const manifest = `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="fixture.app"><application>
 <receiver android:name=".Secret"><intent-filter><action android:name="android.provider.Telephony.SECRET_CODE"/><data android:scheme="android_secret_code" android:host="7777"/></intent-filter></receiver>
 <receiver android:name=".Other"><intent-filter><action android:name="android.provider.Telephony.SECRET_CODE"/><data android:scheme="android_secret_code" android:host="8888"/></intent-filter></receiver>
@@ -119,7 +120,7 @@ func TestManifestDialerSidecarRetainsDistinctReceiverAndStandaloneAudit(t *testi
 }
 
 func TestManifestDialerPipelineAndSidecarKeepOnePreciseMediumFinding(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	content := []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="fixture.app">
 <application>
 ` + strings.Repeat("\n", 1933) + `<receiver android:name=".Secret"><intent-filter><action android:name="android.provider.Telephony.SECRET_CODE"/><data android:scheme="android_secret_code" android:host="7777"/></intent-filter></receiver>

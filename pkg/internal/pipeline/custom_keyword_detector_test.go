@@ -1054,6 +1054,62 @@ func TestCustomKeywordDetector_SmaliFile(t *testing.T) {
 	}
 }
 
+func TestCustomKeywordDetectorSkipsTranslatedPiracyTerms(t *testing.T) {
+	d := newJSONDetector(`[
+		{"pattern":"magisk","tag":"root","suspicious":true},
+		{"pattern":"бесконечные","tag":"mod","suspicious":true}
+	]`)
+	for i := range d.keywords {
+		d.keywords[i].Builtin = true
+	}
+	for _, tc := range []struct{ path, text string }{
+		{"res/values-da/strings.xml", `<string name="eraser">magisk</string>`},
+		{"res/values-sv/strings.xml", `<string name="eraser">magisk</string>`},
+		{"res/values-ru/strings.xml", `<string name="items">бесконечные ресурсы</string>`},
+	} {
+		ctx := makeKwCtx(tc.path, tc.text, types.FileTypeXML)
+		analysis := makeAnalysis(ctx.Path)
+		d.Detect(ctx, analysis)
+		if len(analysis.Matches) != 0 {
+			t.Errorf("localized UI text generated keyword findings for %s: %+v", tc.path, analysis.Matches)
+		}
+	}
+
+	ctx := makeKwCtx("smali/com/example/RootCheck.smali", `const-string v0, "magisk"`, types.FileTypeSmali)
+	analysis := makeAnalysis(ctx.Path)
+	d.Detect(ctx, analysis)
+	if len(analysis.Matches) != 1 {
+		t.Fatalf("code root-check indicator should remain detectable: %+v", analysis.Matches)
+	}
+}
+
+func TestCustomKeywordsInTranslatedAndroidResourcesRemainVisible(t *testing.T) {
+	d := newJSONDetector(`[
+		{"pattern":"magisk","tag":"user-watch","suspicious":true},
+		{"pattern":"leeapk.com","tag":"piracy","suspicious":true},
+		{"pattern":"https://control[.]example/api","tag":"c2","mode":"regex","suspicious":true}
+	]`)
+	ctx := makeKwCtx("res/values-sv/strings.xml", `<resources>
+<string name="tool">magisk</string>
+<string name="banner">https://leeapk.com</string>
+<string name="endpoint">https://control.example/api</string>
+</resources>`, types.FileTypeXML)
+	analysis := makeAnalysis(ctx.Path)
+	d.Detect(ctx, analysis)
+	if len(analysis.Matches) != 3 {
+		t.Fatalf("translated resource path hid explicit user keywords/IOC: %+v", analysis.Matches)
+	}
+
+	// Shipped concrete crack-package markers stay detectable in the same file.
+	d = NewCustomKeywordDetector()
+	ctx = makeKwCtx(ctx.Path, `<string name="tool">uk.lgl.modmenu</string>`, types.FileTypeXML)
+	analysis = makeAnalysis(ctx.Path)
+	d.Detect(ctx, analysis)
+	if len(analysis.Matches) != 1 || analysis.Matches[0].Pattern != "uk.lgl.modmenu" {
+		t.Fatalf("translated resource path hid concrete shipped piracy evidence: %+v", analysis.Matches)
+	}
+}
+
 // ===========================================================================
 // Concurrency safety (detector is read-only during Detect)
 // ===========================================================================

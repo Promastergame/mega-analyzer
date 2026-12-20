@@ -4,13 +4,27 @@
   // operates only on data already embedded in this report.
   var eggBtn = document.getElementById('art-egg-btn');
   if(eggBtn){
+    eggBtn.setAttribute('aria-pressed', 'false');
     eggBtn.addEventListener('click', function(){
+      var panel = document.getElementById('art-egg-results');
+      // Second click hides the panel again (toggle, not one-way trigger).
+      if(panel && !panel.hidden && panel.innerHTML){
+        panel.hidden = true;
+        eggBtn.classList.remove('is-active');
+        eggBtn.setAttribute('aria-pressed', 'false');
+        return;
+      }
       eggBtn.classList.add('is-busy');
       eggBtn.disabled = true;
       // Defer so the busy state paints before the (sync) sweep runs.
       setTimeout(function(){
         try { runEasterEggScan(); }
-        finally { eggBtn.classList.remove('is-busy'); eggBtn.disabled = false; }
+        finally {
+          eggBtn.classList.remove('is-busy');
+          eggBtn.disabled = false;
+          eggBtn.classList.add('is-active');
+          eggBtn.setAttribute('aria-pressed', 'true');
+        }
       }, 16);
     });
   }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,7 +30,7 @@ func TestLocalAdplayerNSCNativeAndSidecarDedup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer archive.Close()
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	var extracted int
 	for _, entry := range archive.File {
 		if !slices.Contains([]string{"AndroidManifest.xml", "resources.arsc", "res/8G.xml"}, entry.Name) {
@@ -112,7 +113,7 @@ func TestLocalAdplayerNSCNativeAndSidecarDedup(t *testing.T) {
 }
 
 func TestNSCBridgeSuppressesNativeDuplicatesButKeepsStandaloneAudit(t *testing.T) {
-	target, output := t.TempDir(), t.TempDir()
+	target, output := testutil.TempDir(t), testutil.TempDir(t)
 	const policy = "res/xml/network_security_config.xml"
 	if err := os.MkdirAll(filepath.Join(target, "res", "xml"), 0700); err != nil {
 		t.Fatal(err)
@@ -164,14 +165,14 @@ func TestNSCBridgeSuppressesNativeDuplicatesButKeepsStandaloneAudit(t *testing.T
 		}
 	}
 	standalone := types.NewAnalysisResult(target)
-	app.runNSCAudit(standalone, target, t.TempDir(), nil)
+	app.runNSCAudit(standalone, target, testutil.TempDir(t), nil)
 	if len(standalone.ArtifactFindings) != len(audit.Issues) {
 		t.Fatalf("sidecar-only run should retain its issues: %+v", standalone.ArtifactFindings)
 	}
 }
 
 func TestNativeNSCDedupRequiresSamePolicyAndCompleteScope(t *testing.T) {
-	target := t.TempDir()
+	target := testutil.TempDir(t)
 	const policy = "res/8G.xml"
 	result := types.NewAnalysisResult(target)
 	result.Files[policy] = &types.FileAnalysis{Path: policy, Matches: []types.Match{

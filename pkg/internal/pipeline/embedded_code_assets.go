@@ -126,6 +126,9 @@ func discoverEmbeddedAssetCode(assets map[string][]byte) ([]embeddedCodePayload,
 	offsetBudget := &embeddedOffsetBudget{}
 	for _, name := range names {
 		data := assets[name]
+		if ordinaryMediaResource(bytes.NewReader(data), int64(len(data)), mediaExtensionOf(name)) {
+			continue
+		}
 		payload, candidate, err := embeddedAssetImage(data)
 		if !candidate && err == nil {
 			body, compression, decompressErr := embeddedCompressedAsset(data, (64<<20)-expanded)

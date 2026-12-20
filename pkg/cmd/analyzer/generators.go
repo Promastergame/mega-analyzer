@@ -24,10 +24,11 @@ type GeneratorRegistry struct {
 	jsonBodies report.JSONBodies
 	// Disabled exporters stay disabled when a later With* call rebuilds the
 	// list; -no-html used to be undone by --artifacts.
-	htmlDisabled bool
-	jsonDisabled bool
-	generators   []generatorEntry
-	sharedView   *report.ReportView
+	markdownDisabled bool
+	htmlDisabled     bool
+	jsonDisabled     bool
+	generators       []generatorEntry
+	sharedView       *report.ReportView
 }
 
 func NewGeneratorRegistry(result *types.AnalysisResult, mdOpts report.MarkdownOptions) *GeneratorRegistry {
@@ -107,11 +108,18 @@ func (r *GeneratorRegistry) rebuildGenerators() {
 	}
 	r.generators = r.generators[:0]
 	for _, g := range all {
-		if g.name == "JSON report" && r.jsonDisabled || g.name == "HTML report" && r.htmlDisabled {
+		if g.name == "Markdown report" && r.markdownDisabled ||
+			g.name == "JSON report" && r.jsonDisabled ||
+			g.name == "HTML report" && r.htmlDisabled {
 			continue
 		}
 		r.generators = append(r.generators, g)
 	}
+}
+
+func (r *GeneratorRegistry) DisableMarkdown() {
+	r.markdownDisabled = true
+	r.rebuildGenerators()
 }
 
 func (r *GeneratorRegistry) DisableHTML() {
@@ -133,6 +141,9 @@ func (r *GeneratorRegistry) generatorNames() []string {
 }
 
 func (r *GeneratorRegistry) GenerateAll(outputDir string, output *Output) error {
+	if len(r.generators) == 0 {
+		return nil
+	}
 	var failures []string
 	if r.result != nil {
 		view := report.NewViewBuilder(r.result, r.mdOpts).Build()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +17,7 @@ import (
 
 func artifactJob(t *testing.T, done bool) *scanJob {
 	t.Helper()
-	job := newScanJob("artifacts-test", "", t.TempDir())
+	job := newScanJob("artifacts-test", "", testutil.TempDir(t))
 	job.done = done
 	job.exitCode = 1
 	jobsMu.Lock()
@@ -109,7 +110,7 @@ func TestArtifactsListDownloadAndArchive(t *testing.T) {
 
 func TestArtifactsSymlinkAndTraversalProtection(t *testing.T) {
 	job := artifactJob(t, true)
-	outside := filepath.Join(t.TempDir(), "secret.txt")
+	outside := filepath.Join(testutil.TempDir(t), "secret.txt")
 	os.WriteFile(outside, []byte("outside-secret"), 0600)
 	if err := os.Symlink(outside, filepath.Join(job.outDir, "link.txt")); err != nil {
 		t.Skip(err)
@@ -143,11 +144,11 @@ func TestArtifactsRunningAndMethods(t *testing.T) {
 }
 
 func TestStaticOutputFlagsSafeAndForwarded(t *testing.T) {
-	allowed := []string{"-bundle-export", "-bundle-patches", "-save-decoded", "-java-view", "-no-resources", "-copy-original", "-standalone"}
+	allowed := []string{"-mem-limit-mb", "2048", "-no-html", "-no-md", "-no-json", "-bundle-export", "-bundle-patches", "-save-decoded", "-java-view", "-no-resources", "-copy-original", "-standalone"}
 	if _, err := validateWorkspaceScanFlags(allowed); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"-output", "/tmp/escape"}, {"-js-deobf-out", "/tmp/escape.js"}, {"-js-patch-apply", "write"}, {"-decode"}, {"-bundle-export", "-bundle-export"}} {
+	for _, args := range [][]string{{"-mem-limit-mb", "-1"}, {"-mem-limit-mb", "1.5"}, {"-mem-limit-mb", "1048577"}, {"-output", "/tmp/escape"}, {"-js-deobf-out", "/tmp/escape.js"}, {"-js-patch-apply", "write"}, {"-decode"}, {"-bundle-export", "-bundle-export"}} {
 		if _, err := validateWorkspaceScanFlags(args); err == nil {
 			t.Fatalf("unsafe options accepted: %v", args)
 		}

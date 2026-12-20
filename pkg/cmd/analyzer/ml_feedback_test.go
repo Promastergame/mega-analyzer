@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,7 +12,7 @@ import (
 
 func TestMLRunner_ImportFeedback(t *testing.T) {
 	// Create temporary directory for test
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	// Create a test feedback file
 	feedbackFile := filepath.Join(tempDir, "feedback.json")
@@ -135,7 +136,7 @@ func TestMLRunner_ImportFeedback(t *testing.T) {
 }
 
 func TestMLRunner_ImportFeedback_InvalidFile(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	opts := &CLIOptions{
 		FeedbackFile: filepath.Join(tempDir, "nonexistent.json"),
@@ -182,7 +183,7 @@ func TestMLRunner_ImportFeedback_InvalidFile(t *testing.T) {
 }
 
 func TestMLRunner_ImportFeedback_InvalidJSON(t *testing.T) {
-	tempDir := t.TempDir()
+	tempDir := testutil.TempDir(t)
 
 	// Create invalid JSON file
 	feedbackFile := filepath.Join(tempDir, "invalid.json")

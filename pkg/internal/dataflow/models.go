@@ -31,7 +31,7 @@ const pathTraversalLabels = LabelIntent | LabelUserInput | LabelNetwork | LabelF
 var sourceModels = []sourceModel{
 	// UI input
 	{"Landroid/widget/EditText;->getText", LabelUserInput},
-	{"Landroid/content/ClipboardManager;->getPrimaryClip", LabelUserInput | LabelPII},
+	{"Landroid/content/ClipboardManager;->getPrimaryClip", LabelUserInput | LabelPII | LabelClipboard},
 
 	// IPC: Intent extras and Uri components (deep links)
 	{"Landroid/content/Intent;->getStringExtra", LabelIntent | LabelUserInput},
@@ -104,6 +104,8 @@ var sinkModels = []sinkModel{
 	{"Landroid/telephony/SmsManager;->sendMultipartTextMessage", 2, LabelSMS | LabelAccessibility | LabelNotification | LabelPushCommand, "malware_sms_relay", "high", SanitizerNone},
 	{"Lokhttp3/OkHttpClient;->newCall", 0, LabelSMS | LabelAccessibility | LabelNotification, "malware_http_exfil", "high", SanitizerNone},
 	{"Lokhttp3/WebSocket;->send", 0, LabelSMS | LabelAccessibility | LabelNotification, "malware_websocket_exfil", "high", SanitizerNone},
+	{"Lokhttp3/OkHttpClient;->newCall", 0, LabelClipboard, "clipboard_network_transfer", "medium", SanitizerNone},
+	{"Lokhttp3/WebSocket;->send", 0, LabelClipboard, "clipboard_network_transfer", "medium", SanitizerNone},
 	{"Landroid/telephony/TelephonyManager;->sendUssdRequest", 0, LabelPushCommand | LabelNetwork, "malware_remote_ussd", "high", SanitizerNone},
 	{"Landroid/content/pm/PackageInstaller$Session;->commit", -1, LabelPushCommand | LabelNetwork, "malware_remote_install", "high", SanitizerNone},
 	// SQL injection
@@ -270,6 +272,8 @@ func isIntentPut(signature string) bool {
 func isValuePropagator(signature string) bool {
 	for _, prefix := range []string{
 		"Ljava/util/Map;->get", "Ljava/util/List;->get",
+		"Landroid/content/ClipData;->getItemAt", "Landroid/content/ClipData$Item;->getText",
+		"Landroid/content/ClipData$Item;->coerceToText",
 		"Landroid/content/pm/PackageInstaller;->createSession", "Landroid/content/pm/PackageInstaller;->openSession",
 		"Lokhttp3/RequestBody;->create", "Lokhttp3/Request$Builder;->post", "Lokhttp3/Request$Builder;->build",
 		"Lokhttp3/Request$Builder;->method", "Lokhttp3/FormBody$Builder;->add", "Lokhttp3/FormBody$Builder;->build",

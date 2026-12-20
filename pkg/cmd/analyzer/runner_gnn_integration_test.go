@@ -41,9 +41,9 @@ func TestGNNIntegrationFixedWeights(t *testing.T) {
 			m.Body = lines[m.LineStart-1 : m.LineEnd]
 		}
 	}
- app := &App{opts: &CLIOptions{Workers: 1}, output: NewOutputWithWriter(DarkTheme(), true, &bytes.Buffer{})}
- model := filepath.Join("..", "..", "..", "testdata", "gnn", "integration-weights.json")
- result := &types.AnalysisResult{Files: map[string]*types.FileAnalysis{"License.smali": {Path:"License.smali", RelPath:"License.smali", SmaliClass:class}}}
+	app := &App{opts: &CLIOptions{Workers: 1}, output: NewOutputWithWriter(DarkTheme(), true, &bytes.Buffer{})}
+	model := filepath.Join("..", "..", "..", "testdata", "gnn", "integration-weights.json")
+	result := &types.AnalysisResult{Files: map[string]*types.FileAnalysis{"License.smali": {Path: "License.smali", RelPath: "License.smali", SmaliClass: class}}}
 	if err := app.runGNNClassification(context.Background(), result, model); err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +58,15 @@ func TestGNNIntegrationFixedWeights(t *testing.T) {
 	if finding.VulnClass != "license-bypass" || finding.Confidence < gnnMinConfidence || finding.Method == "" {
 		t.Fatalf("unexpected prediction: %+v", finding)
 	}
- encoded, err := json.Marshal(result)
- if err != nil { t.Fatal(err) }
- var decoded types.AnalysisResult
- if err := json.Unmarshal(encoded,&decoded); err != nil { t.Fatal(err) }
- if len(decoded.GNNFindings)!=1 || decoded.GNNFindings[0].VulnClass!=finding.VulnClass { t.Fatal("prediction lost in JSON report") }
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded types.AnalysisResult
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.GNNFindings) != 1 || decoded.GNNFindings[0].VulnClass != finding.VulnClass {
+		t.Fatal("prediction lost in JSON report")
+	}
 }

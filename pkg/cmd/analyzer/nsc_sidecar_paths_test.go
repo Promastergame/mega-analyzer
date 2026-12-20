@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ func TestNSCSidecarKeepsAPKRelativeSource(t *testing.T) {
 			name = "cached_old_extraction"
 		}
 		t.Run(name, func(t *testing.T) {
-			target, output := t.TempDir(), t.TempDir()
+			target, output := testutil.TempDir(t), testutil.TempDir(t)
 			policy := filepath.Join(target, "res", "8G.xml")
 			if err := os.MkdirAll(filepath.Dir(policy), 0700); err != nil {
 				t.Fatal(err)
@@ -46,7 +47,7 @@ func TestNSCSidecarKeepsAPKRelativeSource(t *testing.T) {
 			}
 			app := NewApp()
 			app.output = NewOutputWithWriter(Theme{}, true, io.Discard)
-			app.originalAPKPath = filepath.Join(t.TempDir(), "sample.apk")
+			app.originalAPKPath = filepath.Join(testutil.TempDir(t), "sample.apk")
 			result := types.NewAnalysisResult(target)
 			app.runNSCAudit(result, target, output, cache)
 			data, err := os.ReadFile(filepath.Join(output, "nsc_audit.json"))

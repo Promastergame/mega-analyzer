@@ -409,6 +409,12 @@ func (d *VulnNetworkDetector) detectCleartextURLs(ctx *FileDetectContext, analys
 		return
 	}
 	seen := make(map[string]bool)
+	// http:// links inside JavaScript comments (JSDoc/copyrights) are not
+	// cleartext channels — commented code never runs.
+	var jsCommentRanges [][2]int
+	if networkrefs.IsJavaScriptPath(analysis.Path) {
+		jsCommentRanges = networkrefs.JSCommentRanges(ctx.Content)
+	}
 	for offset := 0; offset < len(ctx.ContentLower); {
 		rel := bytes.Index(ctx.ContentLower[offset:], []byte("http://"))
 		if rel < 0 {
@@ -416,6 +422,9 @@ func (d *VulnNetworkDetector) detectCleartextURLs(ctx *FileDetectContext, analys
 		}
 		idx := offset + rel
 		offset = idx + len("http://")
+		if networkrefs.IsJSCommentOffset(jsCommentRanges, idx) {
+			continue
+		}
 		if isXMLNamespaceURL(ctx.Content, idx) || isKnownNonEndpointHTTPReference(ctx.ContentLower[idx:]) {
 			continue
 		}
@@ -426,6 +435,11 @@ func (d *VulnNetworkDetector) detectCleartextURLs(ctx *FileDetectContext, analys
 		host, _, _, _ := parseEndpoint(raw)
 		ip := net.ParseIP(host)
 		if host == "" || host == "localhost" || host == "10.0.2.2" || (ip != nil && ip.IsLoopback()) {
+			continue
+		}
+		if networkrefs.IsPlaceholderHost(host) {
+			// example.com/foo.com/mydomain.com can never be a real
+			// cleartext endpoint (documentation placeholders).
 			continue
 		}
 		// A real reference points at a dotted domain or a non-loopback IP and

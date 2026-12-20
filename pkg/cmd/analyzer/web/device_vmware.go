@@ -71,14 +71,14 @@ func collectVMwareVMs(running string, inventories, dirs []string) []vmEntry {
 		if err != nil {
 			continue
 		}
-	// VMware writes library entries as vmlistN.config (older tooling used
-	// indexN.filename); accept both so a registered VM is not misreported
-	// as a stray config file found on disk.
-	for key, value := range parseVMProperties(string(data)) {
-		if strings.HasSuffix(key, ".filename") || strings.HasSuffix(key, ".config") {
-			add(value, "inventory", false)
+		// VMware writes library entries as vmlistN.config (older tooling used
+		// indexN.filename); accept both so a registered VM is not misreported
+		// as a stray config file found on disk.
+		for key, value := range parseVMProperties(string(data)) {
+			if strings.HasSuffix(key, ".filename") || strings.HasSuffix(key, ".config") {
+				add(value, "inventory", false)
+			}
 		}
-	}
 	}
 	// Deliberately bounded to conventional directories and one directory level.
 	// No full-disk search and no interpretation of directories as VMX files.

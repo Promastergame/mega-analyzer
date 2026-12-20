@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,14 +11,14 @@ import (
 )
 
 func TestSandboxDownloadFileRejectsSymlinkEscape(t *testing.T) {
-	sessionDir := t.TempDir()
+	sessionDir := testutil.TempDir(t)
 	if err := os.WriteFile(filepath.Join(sessionDir, "inner.txt"), []byte("inside"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	// Symlink planted inside the session pointing outside of it.
 	// Windows CI/users often cannot create symlinks; the escape assertion
 	// below only runs where the fixture exists (Linux CI covers it).
-	outside := filepath.Join(t.TempDir(), "secret.txt")
+	outside := filepath.Join(testutil.TempDir(t), "secret.txt")
 	symlinkOK := false
 	if err := os.WriteFile(outside, []byte("outside-secret"), 0644); err != nil {
 		t.Fatal(err)
@@ -52,7 +53,7 @@ func TestSandboxDownloadFileRejectsSymlinkEscape(t *testing.T) {
 }
 
 func TestSandboxDownloadsWithPortableRootPaths(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := os.Mkdir(filepath.Join(dir, "nested"), 0700); err != nil {
 		t.Fatal(err)
 	}

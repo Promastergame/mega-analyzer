@@ -377,7 +377,9 @@ func (d *OverlayDetector) detectViewManipulation(
 	viewPatterns := [...]viewPat{
 		{"setvisibility", "setVisibility"},
 		{"bringtofront", "bringToFront"},
-		{"setbackground", "setBackground"},
+		// "setbackground" убран: обычная установка фона в onCreate
+		// (например, PythonSDLActivity у Ren'Py) к overlay-атакам
+		// отношения не имеет и давала ложные срабатывания.
 		// "margin" убран — слишком generic, даёт false positive
 	}
 

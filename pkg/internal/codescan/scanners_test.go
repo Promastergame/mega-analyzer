@@ -511,16 +511,14 @@ func TestProcessExecParameterFalsePositives(t *testing.T) {
 		}
 	}
 
-	// Test exec without child_process import -> should be SevLow
+	// A bare exec() with no child_process import is not process
+	// execution evidence: in hybrid-app JS it is the framework's own
+	// bridge function (cordova.js calls its internal exec constantly).
 	resNoImport := Scan("test.js", "javascript", []byte("exec('cat /etc/passwd')"))
-	foundLow := false
 	for _, f := range resNoImport.Findings {
-		if f.ID == "js/exec" && f.Severity == SevLow {
-			foundLow = true
+		if f.ID == "js/exec" {
+			t.Errorf("bare exec() without child_process import must not fire js/exec, got %+v", f)
 		}
-	}
-	if !foundLow {
-		t.Error("Expected js/exec without child_process import to have Low severity")
 	}
 }
 
@@ -835,16 +833,13 @@ func TestURLClassificationEdgeCases(t *testing.T) {
 		}
 	}
 
-	// Test URL comment downgrade: developers.google.com inside a comment in a non-license file
+	// URLs that exist only in JS comments are not findings at all
+	// (license/JSDoc provenance); real code URLs below still fire.
 	resComment := Scan("main.js", "javascript", []byte(`// Link: https://developers.google.com/maps`))
-	foundInfo := false
 	for _, f := range resComment.Findings {
-		if f.ID == "net/external-url" && f.Severity == SevInfo {
-			foundInfo = true
+		if f.ID == "net/external-url" {
+			t.Errorf("comment-only URL became a finding: %+v", f)
 		}
-	}
-	if !foundInfo {
-		t.Error("Expected doc link in comment to be Info severity")
 	}
 
 	// Test regular dev endpoint detection -> should be Medium

@@ -77,3 +77,32 @@ func TestAntiFridaDetectionPoolFires(t *testing.T) {
 		t.Fatal("anti-frida detection pool did not fire on runtime markers")
 	}
 }
+
+func TestRootkitSuExecutionRequiresShellCommand(t *testing.T) {
+	e := loadCombosForTest(t)
+	for _, tc := range []struct {
+		name    string
+		strings []string
+		want    bool
+	}{
+		{name: "which_su_probe", strings: []string{"which su", "/data/local/su", "/system/app/Superuser.apk", "/sbin/su"}},
+		{name: "bare_su_probe", strings: []string{"su"}},
+		{name: "root_shell_command", strings: []string{"su -c id"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &ConditionContext{
+				APICalls: []string{"Runtime.getRuntime", "exec"},
+				Strings:  tc.strings,
+			}
+			fired := false
+			for _, result := range e.EvaluateFileScopedRules(ctx) {
+				if result.RuleID == "rootkit_su_execution" {
+					fired = true
+				}
+			}
+			if fired != tc.want {
+				t.Fatalf("rootkit_su_execution fired=%v want=%v for strings %q", fired, tc.want, tc.strings)
+			}
+		})
+	}
+}

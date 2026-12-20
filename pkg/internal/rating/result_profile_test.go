@@ -215,3 +215,20 @@ func TestUnresolvedEmbeddedCodeIsUnknownWithoutRiskEvidence(t *testing.T) {
 		t.Fatal("ordinary recovered code increased risk")
 	}
 }
+
+func TestPartialCoverageSeparatesMalwareAndSecurity(t *testing.T) {
+	r := types.NewAnalysisResult("fixture.apk")
+	r.Coverage.LimitReached = true
+	if p := ComputeResultProfile(r); p.OverallLevel != "UNKNOWN" {
+		t.Fatalf("partial empty scan: %s", p.OverallLevel)
+	}
+	for i := 0; i < 4; i++ {
+		r.Findings = append(r.Findings,
+			profileFinding(finding.KindMalware, "MALWARE", fmt.Sprintf("mal.%d", i), "critical"),
+			profileFinding(finding.KindVulnerability, "SECURITY", fmt.Sprintf("sec.%d", i), "critical"))
+	}
+	p := ComputeResultProfile(r)
+	if p.Scores.Malware != 92 || p.Scores.Vulnerabilities != 84 || p.Categories[CatSecurity].Score100 != 84 || p.OverallScore != 92 {
+		t.Fatalf("unexpected mixed profile: %+v / %+v", p.Scores, p.Categories)
+	}
+}

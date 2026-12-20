@@ -196,6 +196,10 @@ type MetaView struct {
 	ArtifactSHA256 string
 	APKSigning     *types.APKSigningInfo
 	HashReputation []types.HashReputation
+	// BinaryTarget marks standalone machine-code targets (PE/ELF/.so file
+	// scans without an APK package): report chrome must not present them
+	// as APK analyses.
+	BinaryTarget bool
 }
 
 // ── SUMMARY (5 секунд — понять стоит ли читать) ─────────────────────────────

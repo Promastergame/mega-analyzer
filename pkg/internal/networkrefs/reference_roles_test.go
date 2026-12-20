@@ -6,6 +6,26 @@ func TestReferenceOnlyNetworkRoleRecoveredStageContext(t *testing.T) {
 	for _, tt := range []struct{ value, role string }{
 		{"https://issuetracker.google.com/issues/new?component=413107&template=1096568", SDKDocumentationReferenceRole},
 		{"issuetracker.google.com", SDKDocumentationReferenceRole},
+		{"https://retouch.page.link/Best", FirebaseDynamicLinkRole},
+		{"retouch.page.link", FirebaseDynamicLinkRole},
+		{"https://www.w3.org/2001/XMLSchema", SDKDocumentationReferenceRole},
+		{"http://xmlpull.org/v1/doc/features.html", SDKDocumentationReferenceRole},
+		{"http://xmlpull.org/v1/doc/features.html#process-namespaces", SDKDocumentationReferenceRole},
+		{"http://www.w3.org/ns/ttml#parameter", SDKDocumentationReferenceRole},
+		{"xmlpull.org", SDKDocumentationReferenceRole},
+		{"https://ns.adobe.com/xap/1.0/", SDKDocumentationReferenceRole},
+		{"https://developer.android.com/training/articles/direct-boot", SDKDocumentationReferenceRole},
+		{"https://developer.android.com/build/agp-upgrade-assistant", SDKDocumentationReferenceRole},
+		{"https://developer.apple.com/documentation/swift", SDKDocumentationReferenceRole},
+		{"https://developers.google.com/identity", SDKDocumentationReferenceRole},
+		{"https://youtrack.jetbrains.com/issue/KT-55980", SDKDocumentationReferenceRole},
+		{"https://issuetracker.google.com/issues/12345", SDKDocumentationReferenceRole},
+		{"https://support.google.com/accounts/answer/32050", SDKDocumentationReferenceRole},
+		{"https://support.google.com/dfp_premium/answer/7160685#push", SDKDocumentationReferenceRole},
+		{"https://aomedia.org/av1/", SDKDocumentationReferenceRole},
+		{"https://tizen.org/developer", SDKDocumentationReferenceRole},
+		{"http://tizen.org/system/model_name", SDKDocumentationReferenceRole},
+		{"http://tizen.org/feature/platform.version", SDKDocumentationReferenceRole},
 		{"https://www.bing.com/", "Generic web reference"},
 		{"google.com", "Generic web reference"},
 		{"play.google.com", "Generic web reference"},
@@ -62,6 +82,16 @@ func TestReferenceOnlyNetworkRoleDoesNotWhitelistIndependentEndpoints(t *testing
 		"https://google.com/collect?otp=123", "https://www.bing.com/?data=otp",
 		"https://tenant.amazonaws.com/", "https://checkip.amazonaws.com.evil.test/",
 		"https://api.ipify.org/collect", "https://api.ipify.org/?format=json&data=otp",
+		"https://retouch.page.link/Best?link=https://attacker.example/payload",
+		"https://retouch.page.link:8443/Best", "https://retouch.page.link.actor.example/Best",
+		"https://developer.android.com/collect?token=secret",
+		"https://developer.android.com/api/upload", "https://developer.apple.com/api/upload",
+		"https://developers.google.com/collect?data=otp", "https://support.google.com/accounts/api?token=secret",
+		"https://youtrack.jetbrains.com/api/upload", "https://tizen.org/api/upload?data=secret",
+		"https://developer.android.com.actor.example/guide/start",
+		"http://tizen.org/system/controller", "http://tizen.org/feature/upload",
+		"https://www.w3.org/api/upload#parameter", "https://support.google.com/dfp_premium/upload#push",
+		"https://www.w3.org/ns/ttml?otp=secret#parameter", "https://api.ipify.org/#secret",
 		"https://ifconfig.me/ip?token=secret", "https://icanhazip.com:4443/",
 		"https://1.1.1.1/upload", "https://1.1.1.1:8443/", "https://dns.google/dns-query?dns=payload",
 		"203.0.113.42", "172.32.1.1", "1.1.1.1:8443",
@@ -71,6 +101,67 @@ func TestReferenceOnlyNetworkRoleDoesNotWhitelistIndependentEndpoints(t *testing
 		if role := ReferenceOnlyNetworkRole(value); role != "" {
 			t.Errorf("independent endpoint %q downgraded to %q", value, role)
 		}
+	}
+}
+
+func TestReferenceContextRetainsDocsAndFirebaseLinksAsNonIOCContext(t *testing.T) {
+	for _, value := range []string{
+		"https://retouch.page.link/Best",
+		"https://www.w3.org/2001/XMLSchema",
+		"https://ns.adobe.com/xap/1.0/",
+		"https://developer.android.com/training/articles/direct-boot",
+		"https://developer.apple.com/documentation/swift",
+		"https://developers.google.com/identity",
+		"https://youtrack.jetbrains.com/issue/KT-55980",
+		"https://issuetracker.google.com/issues/12345",
+		"https://support.google.com/accounts/answer/32050",
+		"https://aomedia.org/av1/",
+		"https://tizen.org/developer",
+	} {
+		for _, sdk := range []bool{false, true} {
+			if omit, role := ReferenceContext(value, sdk); omit || role == "" {
+				t.Errorf("expected retained context reference for sdk=%v %s, got omit=%v role=%q", sdk, value, omit, role)
+			}
+		}
+	}
+	for _, value := range []string{
+		"https://retouch.page.link/Best?link=https://attacker.example/payload",
+		"https://developer.android.com/collect?token=secret",
+		"https://support.google.com/accounts/api?token=secret",
+	} {
+		if omit, role := ReferenceContext(value, true); omit || role != "" {
+			t.Errorf("query endpoint was hidden as context: %s omit=%v role=%q", value, omit, role)
+		}
+	}
+}
+
+func TestReferenceRolesSlf4jAndAmazonRoot(t *testing.T) {
+	for _, tt := range []struct{ value, role string }{
+		{"www.slf4j.org", SDKDocumentationReferenceRole},
+		{"https://www.slf4j.org/codes.html#StaticLoggerBinder", SDKDocumentationReferenceRole},
+		{"slf4j.org", SDKDocumentationReferenceRole},
+		{"www.amazon.com", SDKDocumentationReferenceRole},
+		{"amazon.com", SDKDocumentationReferenceRole},
+		{"https://www.amazon.com/", SDKDocumentationReferenceRole},
+		{"http://www.amazon.com/gp/mas/get-appstore/android/ref=mas_mx_mba_iap_dl", SDKDocumentationReferenceRole},
+	} {
+		if got := ReferenceOnlyNetworkRole(tt.value); got != tt.role {
+			t.Errorf("ReferenceOnlyNetworkRole(%q) = %q, want %q", tt.value, got, tt.role)
+		}
+	}
+	for _, value := range []string{
+		"https://www.slf4j.org/collect?data=secret",
+		"https://www.slf4j.org/api/upload",
+		"https://www.amazon.com/api/upload?token=secret",
+		"https://www.amazon.com/gp/product/B000000000",
+		"https://www.amazon.com:8443/",
+	} {
+		if role := ReferenceOnlyNetworkRole(value); role != "" {
+			t.Errorf("non-root/query endpoint %q downgraded to %q", value, role)
+		}
+	}
+	if omit, role := ReferenceContext("https://www.slf4j.org/codes.html#StaticLoggerBinder", false); omit || role != SDKDocumentationReferenceRole {
+		t.Errorf("slf4j context = (%v,%q), want retained documentation reference", omit, role)
 	}
 }
 

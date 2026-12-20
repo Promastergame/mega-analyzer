@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,7 @@ import (
 // linked rust/target/release/libomnisec_ncer_reconcile_ffi.so to additionally
 // verify the populated-result path end to end.
 func TestEndToEnd_CollectorThroughReports(t *testing.T) {
-	store, err := ncer.OpenEvidenceStore(filepath.Join(t.TempDir(), "evidence"))
+	store, err := ncer.OpenEvidenceStore(filepath.Join(testutil.TempDir(t), "evidence"))
 	if err != nil {
 		t.Fatalf("OpenEvidenceStore: %v", err)
 	}
@@ -93,7 +94,7 @@ func TestEndToEnd_CollectorThroughReports(t *testing.T) {
 func assertReportsOmitNcer(t *testing.T, analysis *types.AnalysisResult) {
 	t.Helper()
 
-	tmpDir := t.TempDir()
+	tmpDir := testutil.TempDir(t)
 	if err := NewJSONReporter(analysis).Generate(tmpDir); err != nil {
 		t.Fatalf("JSON Generate: %v", err)
 	}
@@ -126,7 +127,7 @@ func assertReportsOmitNcer(t *testing.T, analysis *types.AnalysisResult) {
 func assertReportsIncludeNcer(t *testing.T, analysis *types.AnalysisResult, res *types.NcerCausalResult) {
 	t.Helper()
 
-	tmpDir := t.TempDir()
+	tmpDir := testutil.TempDir(t)
 	if err := NewJSONReporter(analysis).Generate(tmpDir); err != nil {
 		t.Fatalf("JSON Generate: %v", err)
 	}

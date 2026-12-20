@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,7 @@ func TestNativeFallbackReportsLimitedScopeWithoutSafetyVerdict(t *testing.T) {
 		Limitations: []string{"Local constants only."}}
 	report := &types.MachineCodeReport{Target: "renamed-library.so", Notes: notes}
 	applyNativeScan(report, scan)
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := writeMachineCodeReports(report, dir); err != nil {
 		t.Fatal(err)
 	}

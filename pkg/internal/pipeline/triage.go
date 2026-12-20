@@ -15,6 +15,7 @@ func (p *Pipeline) triageFindings() {
 	if p.result == nil {
 		return
 	}
+	p.normalizeValidatedProviderDelegation()
 	targetSDK, targetKnown := pendingIntentTargetSDK(p.result)
 	privateProviders := explicitlyPrivateProviders(p.result)
 
@@ -277,12 +278,29 @@ func (p *Pipeline) triageFindings() {
 			isSU := strings.Contains(textLower, "bin/su") ||
 				strings.Contains(textLower, "sbin/su") ||
 				strings.Contains(textLower, "xbin/su") ||
-				strings.Contains(patternLower, "bin/su")
+				strings.Contains(textLower, "data/local/su") ||
+				strings.Contains(textLower, "superuser.apk") ||
+				strings.Contains(textLower, "which su") ||
+				strings.Contains(textLower, "command -v su") ||
+				strings.Contains(textLower, "type su") ||
+				strings.Contains(patternLower, "bin/su") ||
+				strings.Contains(patternLower, "superuser.apk") ||
+				strings.Contains(patternLower, "which su") ||
+				strings.Contains(contextLower, "bin/su") ||
+				strings.Contains(contextLower, "data/local/su") ||
+				strings.Contains(contextLower, "superuser.apk") ||
+				strings.Contains(contextLower, "which su") ||
+				strings.Contains(contextLower, "command -v su") ||
+				strings.Contains(contextLower, "type su")
 
-			if isSU {
+			// A command that actually asks su to execute a payload is stronger
+			// evidence than a neighbouring root-path or Superuser.apk probe.
+			isSUCommand := strings.Contains(textLower, "su -c") ||
+				strings.Contains(patternLower, "su -c") || strings.Contains(contextLower, "su -c")
+			if isSU && !isSUCommand {
 				severity = types.SeverityMedium
 				isCritical = false
-				reasonForSeverity = "ANTI-TAMPER CHECK: Environment checking for root access (su binary existence)."
+				reasonForSeverity = "ROOT CHECK: Standard su paths or a lookup command indicate root-environment probing; they do not establish su command execution or a rootkit."
 				evidenceType = "API_call"
 				confidence = "high"
 			}

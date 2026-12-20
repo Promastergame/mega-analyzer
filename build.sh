@@ -65,7 +65,7 @@ TARGET
 OUTPUT
   -o, --out <dir>     Output directory            (default: bin)
   --name <file>       Output binary name          (default: analyzer)
-  --version <ver>     Version stamped into binary (default: 1.0.0-beta.1)
+  --version <ver>     Version stamped into binary (default: from VERSION file)
   --no-strip          Keep symbols and DWARF (debug builds).
 
 MISC

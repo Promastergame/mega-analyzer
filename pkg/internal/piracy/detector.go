@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -230,6 +231,24 @@ func newAnalysisContext(
 	return actx
 }
 
+// isStandardWebEngineLib recognizes stock RPG Maker MV/MZ engine files
+// and PixiJS bundles. Their internal state names (WebAudio._unlocked)
+// collide with catch-all mod patterns, so those patterns stay silent
+// there; custom plugins keep full piracy coverage.
+func isStandardWebEngineLib(p string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
+	base := normalized
+	if idx := strings.LastIndex(normalized, "/"); idx >= 0 {
+		base = normalized[idx+1:]
+	}
+	switch base {
+	case "rpg_core.js", "rpg_managers.js", "rpg_objects.js", "rpg_scenes.js",
+		"rpg_sprites.js", "rpg_windows.js", "rpg_main.js":
+		return true
+	}
+	return strings.HasPrefix(base, "pixi") && strings.HasSuffix(base, ".js")
+}
+
 func (c *analysisContext) isSDKCode() bool {
 	if !c.ownershipKnown {
 		c.ownershipKnown = true
@@ -303,6 +322,12 @@ func (c *analysisContext) shouldSkipByFamily(typ, pattern, location string) bool
 
 // trackSite регистрирует обнаруженный сайт и его risk tags.
 func (c *analysisContext) trackSite(name string, tags []string) {
+	// Root/framework references are useful evidence but are not distribution
+	// sites. In particular, a normal Magisk root check must not be rendered in
+	// the report's "Distribution sites" list.
+	if strings.EqualFold(strings.TrimSpace(name), "magisk") {
+		return
+	}
 	c.sitesFound[name] = struct{}{}
 	for _, tag := range tags {
 		c.riskTags[tag] = struct{}{}
@@ -393,12 +418,27 @@ func enforceMaxFindings(actx *analysisContext, result *Result) bool {
 // just to build the key, and the cache then hashed that copy again - two
 // O(file) passes plus one file-sized allocation per Analyze call, on cache
 // hits too. piracy was 80.8% of detector time in the Phase 2 measurement.
-func piracyCacheKey(path string, fileType types.FileType, content []byte) []byte {
+func piracyCacheKey(path string, fileType types.FileType, content []byte, sampled bool) []byte {
 	h := sha256.New()
 	h.Write([]byte(path))
 	h.Write([]byte{0})
 	h.Write([]byte(string(fileType)))
 	h.Write([]byte{0})
+	if sampled {
+		// Binary files: the verdict depends on the path only (text and
+		// resource analyses are skipped), so hashing megabytes of media
+		// per call buys nothing. Length + head/tail samples keep the key
+		// collision-safe for same-path duplicates.
+		var lenBuf [8]byte
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(content)))
+		h.Write(lenBuf[:])
+		head := min(len(content), 4096)
+		h.Write(content[:head])
+		if len(content) > head {
+			h.Write(content[len(content)-min(head, len(content)-head):])
+		}
+		return h.Sum(nil)
+	}
 	h.Write(content)
 	return h.Sum(nil)
 }
@@ -432,7 +472,8 @@ func (d *Detector) Analyze(
 	// Same bytes can score differently depending on where they live (path is
 	// itself a signal, see analyzePathAndName) and how they're interpreted, so
 	// the cache key folds in path and fileType alongside the content.
-	cacheKey := piracyCacheKey(path, fileType, content)
+	sampled := !isTextFileType(fileType) && fileType != types.FileTypeResource
+	cacheKey := piracyCacheKey(path, fileType, content, sampled)
 	if cache != nil {
 		if cached, ok := cache.Get(cacheKey, configGen); ok {
 			return cached, nil
@@ -842,7 +883,7 @@ func (d *Detector) analyzeSitePatterns(
 			result.Findings = append(result.Findings, Finding{
 				Type:        "site",
 				Source:      site.Name,
-				Pattern:     re.String(),
+				Pattern:     displayRegexPattern(site, re.String()),
 				Location:    actx.path,
 				Line:        line,
 				Confidence:  site.Confidence,
@@ -856,7 +897,7 @@ func (d *Detector) analyzeSitePatterns(
 				return nil
 			}
 
-			actx.sitesFound[site.Name] = struct{}{}
+			actx.trackSite(site.Name, site.RiskTags)
 		}
 	}
 	return nil
@@ -937,6 +978,17 @@ func isNonDistributionSiteReference(site *Site, actx *analysisContext, matchOffs
 	return smaliPackageLiteral.Match(literal) && !slices.Contains(site.Domains, string(literal))
 }
 
+// displayRegexPattern keeps implementation regexes out of user-facing
+// reports. The regex remains available in the detector configuration and is
+// still used for matching; only the evidence label is human-readable.
+func displayRegexPattern(site *Site, pattern string) string {
+	if site != nil && strings.EqualFold(site.Name, "MrLee repack markers") &&
+		strings.Contains(strings.ToLower(pattern), "killpm") {
+		return "MrLee signature-killer hooks"
+	}
+	return pattern
+}
+
 // insideAndroidSystemConstant reports whether the byte at idx sits inside an
 // android.intent.action.* / android.permission.* platform constant: a MOD
 // substring like "_unlocked" inside ACTION_USER_UNLOCKED is the platform
@@ -1005,10 +1057,12 @@ func (d *Detector) analyzeModPatterns(
 		if idx < 0 {
 			continue
 		}
-		if isCatchAllPattern(cp.Original) && actx.isSDKCode() {
-			// Coroutine/locking internals contain _unlocked state names.
-			// Keep specific premium flags or patch evidence even when an
-			// application has placed them inside a library namespace.
+		if isCatchAllPattern(cp.Original) && (actx.isSDKCode() || isStandardWebEngineLib(actx.path)) {
+			// Coroutine/locking internals and stock web-engine state
+			// fields contain _unlocked names (e.g. WebAudio._unlocked in
+			// rpg_core.js). Keep specific premium flags or patch evidence
+			// even when an application has placed them inside a library
+			// namespace.
 			continue
 		}
 
@@ -1283,7 +1337,7 @@ func (d *Detector) analyzeResource(
 				return
 			}
 
-			actx.sitesFound[site.Name] = struct{}{}
+			actx.trackSite(site.Name, site.RiskTags)
 		}
 	}
 

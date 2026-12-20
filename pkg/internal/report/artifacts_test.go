@@ -1,6 +1,7 @@
 package report
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"strings"
 	"testing"
 )
@@ -51,7 +52,7 @@ func TestHTMLArtifactsRendered(t *testing.T) {
 // the panel is disabled.
 func TestJSONArtifactsHidden(t *testing.T) {
 	r := makeResultWithData()
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := NewJSONReporter(r).Generate(dir); err != nil {
 		t.Fatal(err)
 	}

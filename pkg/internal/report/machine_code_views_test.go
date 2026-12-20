@@ -93,7 +93,7 @@ func TestBuildMachineCodeReportsWiresPEViews(t *testing.T) {
 	}
 
 	var sb strings.Builder
-	(&HTMLReporter{mdOpts:russianOptions()}).buildMachineCodeSection(&sb, HTMLReportView{Report: view})
+	(&HTMLReporter{mdOpts: russianOptions()}).buildMachineCodeSection(&sb, HTMLReportView{Report: view})
 	html := sb.String()
 	for _, want := range []string{"Структура PE", ".text", "Сборка .NET", "Сборка", "M", "call"} {
 		if !strings.Contains(html, want) {

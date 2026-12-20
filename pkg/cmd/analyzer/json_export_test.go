@@ -74,3 +74,22 @@ func TestGeneratorRegistryDisableSurvivesRebuilds(t *testing.T) {
 		t.Fatalf("want the default set without analysis.json, got %v", names)
 	}
 }
+
+func TestReportFilesCanAllBeDisabled(t *testing.T) {
+	opts, err := NewCLIParser().Parse([]string{"-t", "./app", "-json-compact", "-no-json", "-no-html", "-no-md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.NoMarkdown || !opts.NoHTML || opts.JSONExportMode() != "" {
+		t.Fatal("explicit disables did not override the report defaults")
+	}
+
+	registry := NewGeneratorRegistry(nil, report.MarkdownOptions{})
+	registry.DisableMarkdown()
+	registry.DisableHTML()
+	registry.DisableJSON()
+	registry.WithArtifacts(nil)
+	if names := registry.generatorNames(); len(names) != 0 {
+		t.Fatalf("disabled exporters came back after a rebuild: %v", names)
+	}
+}

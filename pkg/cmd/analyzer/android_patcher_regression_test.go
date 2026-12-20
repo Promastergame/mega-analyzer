@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func TestAndroidPatcherConfidenceFilterPreservesOverload(t *testing.T) {
 }
 
 func TestAndroidPatcherDEXFailedBatchReturnsError(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := os.WriteFile(filepath.Join(dir, "classes.dex"), []byte("invalid dex"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func androidPatcherArtifact(original, patched string) *ml.PatchArtifact {
 func TestAndroidPatcherDEXPreservesReviewedCode(t *testing.T) {
 	original := ".method public static value()Z\n.locals 1\ninvoke-static {}, Laudit/Probe;->record()V\nconst/4 v0, 0x0\nreturn v0\n.end method"
 	patched := strings.Replace(original, "const/4 v0, 0x0", "const/4 v0, 0x1", 1)
-	file := androidPatcherWriteDEX(t, t.TempDir(), original)
+	file := androidPatcherWriteDEX(t, testutil.TempDir(t), original)
 	if err := NewApp().applyPatchToDEX(androidPatcherArtifact(original, patched), file); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestAndroidPatcherDEXRejectsSourceDrift(t *testing.T) {
 	original := ".method public static value()Z\n.locals 1\nconst/4 v0, 0x0\nreturn v0\n.end method"
 	patched := strings.Replace(original, "0x0", "0x1", 1)
 	drifted := strings.Replace(original, "0x0", "0x2", 1)
-	file := androidPatcherWriteDEX(t, t.TempDir(), drifted)
+	file := androidPatcherWriteDEX(t, testutil.TempDir(t), drifted)
 	if err := NewApp().applyPatchToDEX(androidPatcherArtifact(original, patched), file); err == nil {
 		t.Fatal("DEX method changed since artifact creation, but apply ignored OriginalCode/OriginalHash and reported success")
 	}
@@ -106,7 +107,7 @@ func TestAndroidPatcherDEXRejectsSourceDrift(t *testing.T) {
 func TestAndroidPatcherMaterializedDEXApplyAndReport(t *testing.T) {
 	for _, corrupt := range []bool{false, true} {
 		t.Run(fmt.Sprintf("corrupt=%v", corrupt), func(t *testing.T) {
-			input, output := t.TempDir(), t.TempDir()
+			input, output := testutil.TempDir(t), testutil.TempDir(t)
 			method := ".method public isRooted()Z\n.registers 2\nconst/4 v0, 0x1\nreturn v0\n.end method"
 			dexFile := androidPatcherWriteDEX(t, input, method)
 			before, err := os.ReadFile(dexFile)
@@ -189,7 +190,7 @@ func TestAndroidPatcherMaterializedDEXApplyAndReport(t *testing.T) {
 func TestAndroidPatcherBatchPartialFailureAndBackup(t *testing.T) {
 	method := ".method public static value()Z\n.locals 1\nconst/4 v0, 0x0\nreturn v0\n.end method"
 	patched := strings.Replace(method, "0x0", "0x1", 1)
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	file := androidPatcherWriteDEX(t, dir, method)
 	originalDEX, err := os.ReadFile(file)
 	if err != nil {
@@ -218,7 +219,7 @@ func TestAndroidPatcherBatchPartialFailureAndBackup(t *testing.T) {
 
 func TestAndroidPatcherDEXHashFailureDoesNotWrite(t *testing.T) {
 	method := ".method public static value()Z\n.locals 1\nconst/4 v0, 0x0\nreturn v0\n.end method"
-	file := androidPatcherWriteDEX(t, t.TempDir(), method)
+	file := androidPatcherWriteDEX(t, testutil.TempDir(t), method)
 	before, _ := os.ReadFile(file)
 	artifact := androidPatcherArtifact(method, strings.Replace(method, "0x0", "0x1", 1))
 	artifact.PatchedHash = "invalid"

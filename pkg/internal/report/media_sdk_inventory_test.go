@@ -33,12 +33,17 @@ func TestMediaSDKMetadataDoesNotLeakIntoNetworkOrIOCInventory(t *testing.T) {
 	const appPath = "smali/app/Installer.smali"
 	r.Files[appPath] = &types.FileAnalysis{Path: appPath, IsAppCode: true, NetworkReferences: []types.NetworkReference{{URL: "http://api.360mads.com/api/device/getUpdateConfig"}}}
 	items := NewViewBuilder(r, DefaultOptions()).buildNetworkIndicators()
-	if len(items) != 1 || items[0].Value != "api.360mads.com" {
-		t.Fatalf("SDK metadata leaked or update endpoint lost: %+v", items)
+	if len(items) != 7 {
+		t.Fatalf("documentation references or update endpoint lost: %+v", items)
 	}
 	intel := buildStaticIntelligence(r, items)
 	if len(intel.IOCs) != 1 || !hasIOC(intel.IOCs, "domain", "api.360mads.com") {
-		t.Fatalf("IOC summary disagrees with network inventory: %+v", intel.IOCs)
+		t.Fatalf("documentation references leaked into IOC summary: %+v", intel.IOCs)
+	}
+	for _, host := range []string{"aomedia.org", "developer.android.com", "developer.apple.com", "ns.adobe.com", "www.w3.org", "xmlpull.org"} {
+		if hasIOC(intel.IOCs, "domain", host) || !hasIOC(intel.References, "domain", host) {
+			t.Errorf("documentation host did not remain in context references: %s", host)
+		}
 	}
 }
 

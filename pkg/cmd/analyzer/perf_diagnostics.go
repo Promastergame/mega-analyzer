@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/metrics"
 	"strconv"
 	"sync"
 	"time"
@@ -80,13 +79,7 @@ func newPerfDiagnostics() *perfDiagnostics {
 func readPerfSnapshot() perfSnapshot {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
-	cpu := metrics.Sample{Name: "/cpu/classes/total:cpu-seconds"}
-	cpuSamples := []metrics.Sample{cpu}
-	metrics.Read(cpuSamples)
-	cpuSeconds := 0.0
-	if cpuSamples[0].Value.Kind() == metrics.KindFloat64 {
-		cpuSeconds = cpuSamples[0].Value.Float64()
-	}
+	cpuSeconds := pipeline.ProcessCPUSeconds()
 	return perfSnapshot{
 		At:             time.Now(),
 		CPUSecs:        cpuSeconds,

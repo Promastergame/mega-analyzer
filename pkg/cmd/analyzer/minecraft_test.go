@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,8 +14,8 @@ import (
 )
 
 func TestMinecraftCLIAndWebDispatch(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "pack.mcpack")
-	out := filepath.Join(t.TempDir(), "report")
+	target := filepath.Join(testutil.TempDir(t), "pack.mcpack")
+	out := filepath.Join(testutil.TempDir(t), "report")
 	var b bytes.Buffer
 	zw := zip.NewWriter(&b)
 	f, err := zw.Create("pack.mcmeta")

@@ -3,6 +3,7 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +14,25 @@ import (
 
 	"mega-analyzer/pkg/internal/vmware"
 )
+
+// hasZipMagic reports whether the file starts with a ZIP local-file,
+// empty-archive, or spanned-archive signature. The extension is not
+// consulted: renamed archives (.txt, extensionless) are still ZIPs.
+func hasZipMagic(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [4]byte
+	n, err := f.Read(head[:])
+	if err != nil || n < 4 {
+		return false
+	}
+	return bytes.Equal(head[:], []byte{'P', 'K', 0x03, 0x04}) ||
+		bytes.Equal(head[:], []byte{'P', 'K', 0x05, 0x06}) ||
+		bytes.Equal(head[:], []byte{'P', 'K', 0x07, 0x08})
+}
 
 // handleScan serves /api/scan.
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
@@ -112,8 +132,15 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		targets = []string{targetPath}
-		if mode == "build" && !strings.EqualFold(filepath.Ext(targetPath), ".zip") {
+		if mode == "build" && !hasZipMagic(targetPath) {
 			http.Error(w, "APK build requires a project ZIP containing AndroidManifest.xml and smali or DEX; Java/Kotlin/Gradle source builds are not supported", http.StatusBadRequest)
+			return
+		}
+		// Reject content the mode cannot analyze up front, instead of
+		// queueing a job that fails inside the analyzer with an empty
+		// result folder.
+		if msg := validateUploadedTarget(mode, targetPath); msg != "" {
+			http.Error(w, msg, http.StatusBadRequest)
 			return
 		}
 
@@ -122,6 +149,10 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			p2 := upload.files["file2"]
 			if p2 == "" {
 				http.Error(w, "version-diff needs a second file", http.StatusBadRequest)
+				return
+			}
+			if msg := validateUploadedTarget(mode, p2); msg != "" {
+				http.Error(w, msg, http.StatusBadRequest)
 				return
 			}
 			targets = append(targets, p2)

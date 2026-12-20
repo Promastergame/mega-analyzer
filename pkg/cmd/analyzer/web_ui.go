@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"sync"
 
 	"mega-analyzer/pkg/cmd/analyzer/web"
@@ -30,8 +29,9 @@ func runWebUIOptions(opts *CLIOptions) error {
 		DecisionAIURL:         opts.DecisionAIURL,
 		DecisionAIMaxFindings: opts.DecisionAIMaxFindings,
 		DecisionAIBudget:      opts.DecisionAIBudget,
-		// Never elevate the desktop browser; print the paired URL instead.
-		OpenBrowser: !opts.Admin && os.Getenv("MEGA_ANALYZER_NO_BROWSER") == "",
+		// Never open a browser on startup; the paired URL is printed to
+		// the console for the operator to open themselves.
+		OpenBrowser: false,
 		Deps: web.Deps{
 			LiveVideo:       handleLiveVideo,
 			LiveAudio:       handleLiveAudio,

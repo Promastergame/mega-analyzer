@@ -24,6 +24,11 @@ type briefCandidate struct {
 func prioritizeBriefSources(items []TypedFindingView, supporting []briefSource, lang Language) []briefSource {
 	candidates, nativeLoaders := nativeLoaderBriefSources(items, lang)
 	for _, item := range items {
+		// Capabilities/protections observations (incl. crack points)
+		// belong to their own section, not the Overview evidence list.
+		if item.Kind == "hardening" || strings.HasPrefix(strings.TrimSpace(item.Title), "Crack point [") {
+			continue
+		}
 		rank := severityDisplayRank(item.Severity)
 		if rank < severityDisplayRank("medium") || rank == severityDisplayRank("medium") && item.Kind == "inventory" {
 			continue
@@ -134,6 +139,11 @@ func coveredLoaderReference(item TypedFindingView, files map[string]bool) bool {
 	return true
 }
 
+func isEngineRuntimeLibrary(file string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(file, "\\", "/"))
+	return strings.Contains(lower, "libunity.so") || strings.Contains(lower, "libil2cpp.so")
+}
+
 // Only combine retained references from the same file. Entropy or mprotect
 // alone is routine native inventory and does not earn an overview slot.
 func nativeLoaderBriefSources(items []TypedFindingView, lang Language) ([]briefCandidate, map[string]bool) {
@@ -185,6 +195,13 @@ func nativeLoaderBriefSources(items []TypedFindingView, lang Language) ([]briefC
 	for _, file := range files {
 		ref := byFile[file]
 		if ref.api == "" || !(ref.api == "InMemoryDexClassLoader" || ref.protect && ref.entropy) || ref.rank >= severityDisplayRank("high") {
+			continue
+		}
+		// UnityPlayer legitimately references InMemoryDexClassLoader from
+		// libunity.so (plugin/dex loading is part of the engine runtime).
+		// A lone loader-name string in an engine library earns no Overview
+		// slot; corroborated protect+entropy evidence still would.
+		if isEngineRuntimeLibrary(file) && ref.api == "InMemoryDexClassLoader" && !(ref.protect && ref.entropy) {
 			continue
 		}
 		detail := ref.api + lang.pick(" reference; execution unverified", ": ссылка на API; выполнение не подтверждено")

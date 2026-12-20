@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,7 @@ func TestDecisionAIHTMLIsOptionalAndEscaped(t *testing.T) {
 func TestDecisionAIJSONStreamingReport(t *testing.T) {
 	r := types.NewAnalysisResult("fixture")
 	r.DecisionAI = &decisionai.Report{SchemaVersion: 1, AdvisoryOnly: true, Status: "complete", Entries: []decisionai.Entry{}}
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if err := NewJSONReporter(r).Generate(dir); err != nil {
 		t.Fatal(err)
 	}

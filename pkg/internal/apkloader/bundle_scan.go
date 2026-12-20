@@ -90,6 +90,7 @@ func isBundleCandidate(name string) bool {
 // Filesystem errors and cancellation are also returned to the caller.
 func ScanHermesContext(ctx context.Context, appDir string) (*BundleScanResult, error) {
 	result := &BundleScanResult{Status: "complete"}
+	pairIP := hasPairIPLibrary(appDir)
 	var scanErrors []error
 	err := filepath.WalkDir(appDir, func(path string, entry os.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -129,6 +130,14 @@ func ScanHermesContext(ctx context.Context, appDir string) (*BundleScanResult, e
 			result.Findings = append(result.Findings, findings...)
 		} else if isHotUpdaterChunkPath(path, entry.Name()) {
 			if finding, ok := scanHotUpdaterChunk(path, appDir); ok {
+				if pairIP {
+					// Same magic, different owner: Pairip bytecode chunks
+					// next to libpairipcore.so are protection assets, not
+					// an out-of-band JS update channel.
+					finding.Severity = types.SeverityInfo
+					finding.Reason = "[Pairip protection chunk] Extensionless assets/* payload with Pairip bytecode magic (\\x00IAP\\x02) next to libpairipcore.so - Google Play Pairip protection asset, not an OTA update"
+					finding.Stages = []string{"pairip", "protection", "inventory"}
+				}
 				result.Findings = append(result.Findings, finding)
 			}
 		}
@@ -172,6 +181,8 @@ func bundleCoverageFinding(coverage BundleFileAnalysis) types.ArtifactFinding {
 	stage := "hermes"
 	if coverage.Kind == "wsh_jscript" {
 		stage = "jscript"
+	} else if coverage.Kind == "javascript" {
+		stage = "javascript"
 	}
 	return types.ArtifactFinding{
 		Path: coverage.Path, Severity: types.SeverityInfo,

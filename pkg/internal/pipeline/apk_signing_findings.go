@@ -23,9 +23,9 @@ var aospSigningCertificates = map[string]string{
 // brandDNVendorRe and brandDNPlatformRe match subject DN components that
 // name Google/Android platform identity. pkix.Name.String() renders L before
 // O, so the two are matched independently.
-var brandDNVendorRe = regexp.MustCompile(`(?i)O=Google`)
+var brandDNVendorRe = regexp.MustCompile(`(?i)(?:^|,)\s*O=Google`)
 
-var brandDNPlatformRe = regexp.MustCompile(`(?i)L=Mountain View|OU=Android|CN=com_android_`)
+var brandDNPlatformRe = regexp.MustCompile(`(?i)(?:^|,)\s*(?:L=Mountain View|OU=Android|CN=com_android_)`)
 
 func apkSigningFindings(result *types.AnalysisResult) []finding.Finding {
 	out := nestedAPKIdentityFindings(result)
@@ -111,14 +111,93 @@ func apkSigningFindings(result *types.AnalysisResult) []finding.Finding {
 	return out
 }
 
-// brandMasqueradeFindings flags self-signed certificates whose subject DN
-// dresses up as Google/Android platform identity (vendor string plus platform
-// location/OU, or a com_android_* platform-service component name) while the
-// SHA-256 fingerprint matches no public AOSP key. Such an identity is made by
-// the APK author with keytool, not issued by Google — observed in a dropper
-// presenting itself as the system NFC service. Legitimate apps never sign
-// with a platform-impersonating DN; the AOSP-hash gate keeps the real public
-// keys exempt.
+// dnHasComponent reports whether the rendered subject DN carries key=value
+// as a whole RDN component (value compared case-insensitively, exact unless
+// value ends in '*', in which case it is a prefix match).
+func dnHasComponent(subject, key, value string) bool {
+	re := regexp.MustCompile(`(?i)(?:^|,)\s*` + regexp.QuoteMeta(key) + `=([^,]*)`)
+	for _, m := range re.FindAllStringSubmatch(subject, -1) {
+		got := strings.TrimSpace(m[1])
+		if strings.HasSuffix(value, "*") {
+			if len(got) >= len(value)-1 && strings.EqualFold(got[:len(value)-1], value[:len(value)-1]) {
+				return true
+			}
+			continue
+		}
+		if strings.EqualFold(got, value) {
+			return true
+		}
+	}
+	return false
+}
+
+// isStandardPlaySigningDN reports whether the subject is the DN Google Play
+// App Signing generates by default for enrolled apps: CN=Android,
+// OU=Android, O=Google Inc., L=Mountain View, ... with a unique SHA-256 per
+// app. The DN text alone therefore proves nothing about who made the key —
+// a genuine Play signing certificate and a self-signed copy look identical
+// in the subject. ST/C are not required, only the four distinctive RDNs.
+func isStandardPlaySigningDN(subject string) bool {
+	return dnHasComponent(subject, "CN", "Android") &&
+		dnHasComponent(subject, "OU", "Android") &&
+		dnHasComponent(subject, "O", "Google*") &&
+		dnHasComponent(subject, "L", "Mountain View")
+}
+
+func isComAndroidCN(subject string) bool {
+	return dnHasComponent(subject, "CN", "com_android_*")
+}
+
+// isSystemImpersonationPackage reports the package namespaces a third-party
+// app adopts only to pose as a platform/Google component.
+func isSystemImpersonationPackage(appPackage string) bool {
+	for _, prefix := range []string{"com.android.", "com.google.android.", "com.googlecode.android.", "android."} {
+		if strings.HasPrefix(appPackage, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+var manifestSharedUserIDRe = regexp.MustCompile(`(?is)\bandroid:sharedUserId\s*=\s*"([^"]+)"`)
+
+// manifestSharedUserID returns the manifest's android:sharedUserId value, if
+// any, from the retained manifest source or the manifest_info match.
+func manifestSharedUserID(result *types.AnalysisResult) string {
+	for path, file := range result.Files {
+		if file == nil || canonicalArtifactPath(result.TargetDir, path) != "AndroidManifest.xml" {
+			continue
+		}
+		if file.XMLData != nil {
+			if m := manifestSharedUserIDRe.FindStringSubmatch(file.XMLData.ManifestSource); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+				return strings.TrimSpace(m[1])
+			}
+			for key, value := range file.XMLData.MetaData {
+				if strings.EqualFold(key, "Shared user ID") && strings.TrimSpace(value) != "" {
+					return strings.TrimSpace(value)
+				}
+			}
+		}
+		for _, match := range file.Matches {
+			if match.Category == types.CategoryManifestInfo && strings.HasPrefix(strings.ToLower(strings.TrimSpace(match.Pattern)), "android.uid.") {
+				return strings.TrimSpace(match.Pattern)
+			}
+		}
+	}
+	return ""
+}
+
+// brandMasqueradeFindings assesses certificates whose subject DN names
+// Google/Android platform identity while the SHA-256 matches no public AOSP
+// key. The exact default Google Play App Signing DN (CN=Android,
+// OU=Android, O=Google Inc., L=Mountain View) is issued for ordinary Play
+// apps, so by itself it is neutral inventory: raising HIGH/Malware on DN
+// text alone would brand large numbers of legitimate Play releases. It
+// escalates only with real system mimicry in the same APK — a system/Google
+// package namespace, a reserved android.uid.* sharedUserId, or the
+// privileged INSTALL_PACKAGES permission — or when the CN itself is a
+// com_android_* platform-service name (never a legitimate developer DN;
+// observed in a dropper presenting itself as the system NFC service).
 func brandMasqueradeFindings(result *types.AnalysisResult) []finding.Finding {
 	if result.Run == nil || result.Run.APKSigning == nil {
 		return nil
@@ -142,8 +221,57 @@ func brandMasqueradeFindings(result *types.AnalysisResult) []finding.Finding {
 			continue
 		}
 		seen[digest] = true
-		description := "The APK is signed with a certificate whose subject DN impersonates Google/Android platform identity — subject: " +
-			subject + " (SHA-256 " + digest + "). No Google or AOSP signing key matches this fingerprint, so the identity was generated by the APK author to pose as a system service; it carries no actual platform privilege."
+		standardPlay := isStandardPlaySigningDN(subject)
+		comAndroidCN := isComAndroidCN(subject)
+		var mimicry []string
+		systemPackage := result.AppPackage != "" && isSystemImpersonationPackage(result.AppPackage)
+		if systemPackage {
+			mimicry = append(mimicry, "package "+result.AppPackage+" is in a com.android.*/com.google.android.* system namespace")
+		}
+		sharedUserID := manifestSharedUserID(result)
+		if sharedUserID != "" && strings.HasPrefix(strings.ToLower(sharedUserID), "android.uid.") {
+			mimicry = append(mimicry, "manifest declares the reserved sharedUserId=\""+sharedUserID+"\"")
+		}
+		installPackages := declaresInstallPackages(result)
+		if installPackages {
+			mimicry = append(mimicry, "manifest requests the privileged android.permission.INSTALL_PACKAGES permission")
+		}
+		if !comAndroidCN && len(mimicry) == 0 {
+			// DN text alone: the standard Play DN is issued to ordinary
+			// Play apps (unique fingerprint each), and a self-signed copy
+			// is indistinguishable by subject — neutral inventory.
+			rule := "android.signing.brand_dn_masquerading"
+			title := "Google-like certificate subject DN without system impersonation context"
+			confidence := 0.6
+			description := "The signing certificate subject names Google/Android platform identity — subject: " + subject +
+				" (SHA-256 " + digest + "). This APK shows no accompanying system mimicry (no com.android.*/com.google.android.* package, no android.uid.* sharedUserId, no INSTALL_PACKAGES request), so the DN alone is recorded as inventory rather than masquerading: DN text does not by itself prove who generated the key."
+			if standardPlay {
+				rule = "android.signing.play_app_signing_dn"
+				title = "Standard Google Play App Signing subject DN (or self-signed copy)"
+				confidence = 0.85
+				description = "The signing certificate subject matches the default DN generated by Google Play App Signing (CN=Android, OU=Android, O=Google Inc., L=Mountain View) — subject: " + subject +
+					" (SHA-256 " + digest + "). Play enrollment issues this DN with a unique fingerprint per app, and the same subject text can be produced by a self-signed key, so the DN alone cannot distinguish a genuine Play signing certificate from a copy. No system-package namespace, reserved android.uid.* sharedUserId, or INSTALL_PACKAGES request accompanies it in this APK, so it is neutral signing inventory, not impersonation evidence."
+			}
+			item := finding.FromLegacy(finding.LegacyInput{
+				RuleID: rule, Detector: "apk_signing",
+				Kind: finding.KindInventory, Category: string(types.CategoryMalware),
+				Title:       title,
+				Description: description, Severity: "info", Confidence: confidence,
+				EvidenceType: "apk_signer_subject", Evidence: subject,
+				Location: finding.Location{File: "META-INF"},
+			})
+			item.Evidence = append(item.Evidence, finding.NewEvidence("apk_signer_sha256", "Signing certificate fingerprint", digest, finding.Location{File: "META-INF"}))
+			item.Explanation = &finding.Explanation{Status: "observation", Summary: description,
+				Limitations: []string{"The subject DN does not establish who generated the signing key or whether Google Play issued this certificate; the unique SHA-256 fingerprint is the per-app identity, not the DN text."}}
+			out = append(out, item)
+			continue
+		}
+		contextText := strings.Join(mimicry, "; ")
+		if contextText == "" {
+			contextText = "the CN is a com_android_* platform-service name, which is never a legitimate developer identity"
+		}
+		description := "The APK is signed with a certificate whose subject DN names Google/Android platform identity — subject: " +
+			subject + " (SHA-256 " + digest + "). No Google or AOSP signing key matches this fingerprint, and the same APK also poses as a system component (" + contextText + "). That combination — not the DN alone — is treated as masquerading; the identity carries no actual platform privilege."
 		item := finding.FromLegacy(finding.LegacyInput{
 			RuleID: "android.signing.brand_dn_masquerading", Detector: "apk_signing",
 			Kind: finding.KindMalware, Category: string(types.CategoryMalware),
@@ -153,6 +281,16 @@ func brandMasqueradeFindings(result *types.AnalysisResult) []finding.Finding {
 			Location: finding.Location{File: "META-INF"},
 		})
 		item.Evidence = append(item.Evidence, finding.NewEvidence("apk_signer_sha256", "Signing certificate fingerprint", digest, finding.Location{File: "META-INF"}))
+		manifestLoc := finding.Location{File: "AndroidManifest.xml"}
+		if systemPackage {
+			item.Evidence = append(item.Evidence, finding.NewEvidence("manifest_package", "Application ID", result.AppPackage, manifestLoc))
+		}
+		if sharedUserID != "" && strings.HasPrefix(strings.ToLower(sharedUserID), "android.uid.") {
+			item.Evidence = append(item.Evidence, finding.NewEvidence("manifest_shared_user_id", "Manifest sharedUserId", sharedUserID, manifestLoc))
+		}
+		if installPackages {
+			item.Evidence = append(item.Evidence, finding.NewEvidence("manifest_permission", "Requested permission", "android.permission.INSTALL_PACKAGES", manifestLoc))
+		}
 		item.Explanation = &finding.Explanation{Status: "heuristic", Summary: description,
 			Limitations: []string{"The DN text alone does not grant system privileges; the impersonation matters as deception context, not as an exploit."},
 			NextChecks:  []string{"Compare the fingerprint against vendor signing keys for other samples of the same campaign."}}

@@ -12,6 +12,9 @@ const (
 	InputTypeDEXFile               // .dex / .vdex / .odex / .oat / .art
 	InputTypePatchFile             // .patch / .diff
 	InputTypeDirectory             // general directory
+	InputTypeRenPyProject          // game folder with renpy/ and/or game/*.rpa
+	InputTypeRenPyArchive          // single Ren'Py archive (.rpa)
+	InputTypeICNSFile              // single Apple icon (.icns)
 )
 
 func (t InputType) String() string {
@@ -30,6 +33,12 @@ func (t InputType) String() string {
 		return "DEXFile"
 	case InputTypePatchFile:
 		return "PatchFile"
+	case InputTypeRenPyProject:
+		return "RenPyProject"
+	case InputTypeRenPyArchive:
+		return "RenPyArchive"
+	case InputTypeICNSFile:
+		return "ICNSFile"
 	default:
 		return "Unknown"
 	}

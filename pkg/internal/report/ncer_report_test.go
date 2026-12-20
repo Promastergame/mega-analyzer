@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"mega-analyzer/pkg/internal/testutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestJSONReporter_NcerOmitempty(t *testing.T) {
-	tmpDir := t.TempDir()
+	tmpDir := testutil.TempDir(t)
 	res := &types.AnalysisResult{
 		Timestamp: time.Now(),
 		Stats:     types.AnalysisStats{TotalFiles: 1},

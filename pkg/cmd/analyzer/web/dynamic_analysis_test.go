@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mega-analyzer/pkg/internal/testutil"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestDynamicLiveDeviceIsJobBound(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX ADB fixture")
 	}
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	if e := os.WriteFile(filepath.Join(dir, "adb"), []byte("#!/bin/sh\nprintf 'List of devices attached\\nphone-A device model:PhoneA\\nphone-B device model:PhoneB\\n'\n"), 0755); e != nil {
 		t.Fatal(e)
 	}
@@ -55,7 +56,7 @@ func TestDynamicLiveDeviceIsJobBound(t *testing.T) {
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
 
-	j := newScanJob("bound-test", "", t.TempDir())
+	j := newScanJob("bound-test", "", testutil.TempDir(t))
 	j.broadcast(`{"type":"device","details":"phone-B"}`)
 	jobsMu.Lock()
 	jobs[j.id] = j

@@ -1,14 +1,14 @@
 // ── tool config ──
 var MODES={
   "site-check":{t:"Check a website",s:"Domain records, the link route and a remote screenshot in one report.",panel:"sitecheck",report:false,fileless:true},
-  "minecraft":{t:"Minecraft Mods & Packs",s:"Java mods, texture packs and Bedrock add-ons: metadata, dependencies, nested archives and static risk indicators.",panel:"none",report:true,accept:".jar,.zip,.mcpack,.mcaddon",fmts:["JAR","ZIP","MCPACK","MCADDON"],info:"Reads package content without launching Minecraft. Supports Fabric, Forge, NeoForge, Quilt and Bedrock manifests. A complete report does not guarantee safety."},
-  "full":{t:"Full Static Analysis",s:"APK/DEX and JS/Hermes bundles — static findings, readable exports and downloadable files.",panel:"full",report:true,accept:".apk,.dex,.jar,.war,.zip,.aab,.ipa,.xapk,.apks,.apkm,.bundle,.hbc,.jsbundle,.js,.mjs,.cjs",fmts:["APK","DEX","AAB","JAR","IPA","ZIP","XAPK","APKS","JS","Hermes"],ico:"M22 12A10 10 0 1 1 12 2|M12 12L18.5 7.5|c3"},
-  "decode":{t:"Decode APK",s:"Decode APK/DEX into Smali and editable resources using the built-in engine.",panel:"decode",report:false,btn:"Decode APK",accept:".apk,.dex,.jar,.zip,.xapk",fmts:["APK","DEX","JAR","XAPK"],info:"Runs without Java, apktool or baksmali. Download the result ZIP, edit the project, then upload it in Build APK. Keep hidden project files for rebuilding. Java view is pseudocode, not compilable source."},
-  "build":{t:"Build APK",s:"Build an APK from a project ZIP with the built-in assembler, resource compiler and signer.",panel:"build",report:false,btn:"Build APK",accept:".zip",fmts:["PROJECT ZIP"],info:"ZIP must contain AndroidManifest.xml at the root or in one project folder, with Smali or existing DEX and supported resources. No aapt2, android.jar, d8 or Java is required. Java/Kotlin/Gradle source projects are not supported; unsupported resource features produce an error. The APK uses a debug signing key, not the original publisher's key."},
-  "machine-code":{t:"Machine Code Forensics",s:"Raw PE / ELF / .so binary forensics via OmniSec.",panel:"tune",report:true,accept:".exe,.dll,.so,.elf,.bin",fmts:["EXE","DLL","ELF",".so"]},
-  "firmware":{t:"Firmware / IoT",s:"Rootfs, archive and firmware image analysis.",panel:"tune",report:true,accept:".bin,.img,.zip,.tar,.gz",fmts:["BIN","IMG","rootfs","archive"]},
-  "version-diff":{t:"Version Diff",s:"Compare an old build against a new build.",panel:"diff",report:false,accept:".apk,.dex,.zip",fmts:["APK","DEX"],info:"Drop the OLD build in the first zone and the NEW build in the second to compare them."},
-  "sandbox":{t:"Dynamic analysis",s:"Run a sample in a selected VMware Windows guest or Android target and collect observed activity.",panel:"sandbox",report:false,btn:"Start analysis",accept:".apk,.xapk,.apks,.exe,.com,.bat,.cmd,.ps1",fmts:["APK","XAPK","APKS","EXE","COM","BAT","CMD","PS1"],info:"Choose a detected analysis target. VMware sessions use disconnected virtual network adapters and save their reports on this PC."},
+  "minecraft":{t:"Minecraft Mods & Packs",s:"Java mods, texture packs and Bedrock add-ons: metadata, dependencies, nested archives and static risk indicators.",panel:"none",report:true,fmts:["JAR","ZIP","MCPACK","MCADDON"],info:"Reads package content without launching Minecraft. Supports Fabric, Forge, NeoForge, Quilt and Bedrock manifests. A complete report does not guarantee safety."},
+  "full":{t:"Full Static Analysis",s:"Choose a file. The analyzer detects APK / DEX, native binaries (.so, ELF, PE), JS / Hermes and other supported formats.",panel:"full",report:true,fmts:["APK","DEX","AAB","JAR","IPA","ZIP","XAPK","APKS","JS","Hermes","EXE","ELF",".so","MCPACK","MCADDON"],ico:"M22 12A10 10 0 1 1 12 2|M12 12L18.5 7.5|c3"},
+  "decode":{t:"Decode APK",s:"Decode APK/DEX into Smali and editable resources using the built-in engine.",panel:"decode",report:false,btn:"Decode APK",fmts:["APK","DEX","JAR","XAPK"],info:"Runs without Java, apktool or baksmali. Download the result ZIP, edit the project, then upload it in Build APK. Keep hidden project files for rebuilding. Java view is pseudocode, not compilable source."},
+  "build":{t:"Build APK",s:"Build an APK from a project ZIP with the built-in assembler, resource compiler and signer.",panel:"build",report:false,btn:"Build APK",fmts:["PROJECT ZIP"],info:"ZIP must contain AndroidManifest.xml at the root or in one project folder, with Smali or existing DEX and supported resources. No aapt2, android.jar, d8 or Java is required. Java/Kotlin/Gradle source projects are not supported; unsupported resource features produce an error. The APK uses a debug signing key, not the original publisher's key."},
+  "machine-code":{t:"Machine Code Forensics",s:"Raw PE / ELF / .so binary forensics via OmniSec.",panel:"tune",report:true,fmts:["EXE","DLL","ELF",".so"]},
+  "firmware":{t:"Firmware / IoT",s:"Rootfs, archive and firmware image analysis.",panel:"tune",report:true,fmts:["BIN","IMG","rootfs","archive"]},
+  "version-diff":{t:"Version Diff",s:"Compare an old build against a new build.",panel:"diff",report:false,fmts:["APK","DEX"],info:"Drop the OLD build in the first zone and the NEW build in the second to compare them."},
+  "sandbox":{t:"Dynamic analysis",s:"Run a sample in a selected VMware Windows guest or Android target and collect observed activity.",panel:"sandbox",report:false,btn:"Start analysis",fmts:["APK","XAPK","APKS","EXE","COM","BAT","CMD","PS1"],info:"Choose a detected analysis target. VMware sessions use disconnected virtual network adapters and save their reports on this PC."},
   "web-scan":{t:"Server Scan",s:"Active web vulnerability scan against a URL you are authorised to test.",panel:"webscan",report:false,fileless:true,btn:"Scan server",info:"Active scanning — only run it against servers you own or are explicitly authorised to test."},
   "intercept":{t:"MITM Proxy",s:"Intercept and inspect app / game traffic through a local proxy.",panel:"mitm",report:false,fileless:true,longRunning:true,btn:"Start proxy",info:"The proxy listens on the port and forwards to the real server. Point your device/app at this machine on that port, then press Stop when finished — the captured traffic is saved automatically."}
 };
@@ -18,11 +18,11 @@ var TOOL_ICO={
   "full":"<circle cx='12' cy='12' r='3'/><path d='M12 2a10 10 0 1 0 10 10'/><path d='M12 12l6-5'/>",
   "decode":"<path d='M3 7l9-4 9 4-9 4-9-4z'/><path d='M3 7v10l9 4 9-4V7'/><path d='M12 11v10'/>",
   "build":"<path d='M3 7l9-4 9 4-9 4-9-4zM3 7v10l9 4 9-4V7M12 11v10'/><path d='M16 2v6M13 5h6'/>",
-  "machine-code":"<rect x='6' y='6' width='12' height='12' rx='1.5'/><rect x='9.5' y='9.5' width='5' height='5'/><path d='M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'/>",
-  "firmware":"<rect x='2' y='5' width='20' height='14' rx='2'/><line x1='2' y1='12' x2='22' y2='12'/><circle cx='7' cy='15.5' r='1'/><circle cx='7' cy='8.5' r='1'/>",
+  "machine-code":"<path d='M7.5 6h9a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 16.5 18h-9A1.5 1.5 0 0 1 6 16.5v-9A1.5 1.5 0 0 1 7.5 6zM9.5 9.5h5v5h-5z'/><path d='M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'/>",
+  "firmware":"<path d='M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z'/><line x1='2' y1='12' x2='22' y2='12'/><circle cx='7' cy='15.5' r='1'/><circle cx='7' cy='8.5' r='1'/>",
   "version-diff":"<circle cx='6' cy='6' r='2.4'/><circle cx='18' cy='18' r='2.4'/><path d='M6 8.4V14a4 4 0 0 0 4 4h4M18 15.6V10a4 4 0 0 0-4-4h-4'/>",
-  "sandbox":"<rect x='3' y='4' width='18' height='13' rx='2'/><path d='M3 11h4l2-3 3 6 2-3h7M8 21h8M12 17v4'/>",
-  "web-scan":"<rect x='3' y='4' width='18' height='6' rx='1.5'/><rect x='3' y='14' width='12' height='6' rx='1.5'/><path d='M7 7h.01M7 17h.01'/><circle cx='19' cy='18' r='2.4'/><path d='M22 21l-1.4-1.4'/>",
+  "sandbox":"<path d='M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z'/><path d='M3 11h4l2-3 3 6 2-3h7M8 21h8M12 17v4'/>",
+  "web-scan":"<path d='M4.5 4h15a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 1 19.5 10h-15A1.5 1.5 0 0 1 3 8.5v-3A1.5 1.5 0 0 1 4.5 4zM4.5 14h9a1.5 1.5 0 0 1 1.5 1.5v3A1.5 1.5 0 0 1 13.5 20h-9A1.5 1.5 0 0 1 3 18.5v-3A1.5 1.5 0 0 1 4.5 14z'/><path d='M7 7h.01M7 17h.01'/><circle cx='19' cy='18' r='2.4'/><path d='M22 21l-1.4-1.4'/>",
   "intercept":"<path d='M3 7h12'/><path d='M12 4l3 3-3 3'/><path d='M21 17H9'/><path d='M12 14l-3 3 3 3'/>"
 };
 
@@ -69,8 +69,11 @@ function selDepth(b){curDepth=b.dataset.p;document.querySelectorAll("#sbxWinConf
 function selOri(b){curOri=b.dataset.ori;document.querySelectorAll("#sbxOriSeg .pbtn").forEach(function(x){x.classList.toggle("on",x===b);});}
 
 // Navigation groups reflect the workflow rather than repeating long page titles.
+// Minecraft packs, native binaries and firmware archives are handled by
+// content inside Full Static Analysis, so they have no separate menu entry
+// (their modes still resolve from direct URLs / the API).
 var TOOL_GROUPS=[
-  {name:"Analyze",items:["full","minecraft","machine-code","firmware","sandbox"]},
+  {name:"Analyze",items:["full","sandbox"]},
   {name:"Transform",items:["decode","build","version-diff"]},
   {name:"Network",items:["site-check","web-scan","intercept"]}
 ];
@@ -90,7 +93,7 @@ function toolLabel(k){return uiLang==="ru"?(TOOL_LABELS_RU[k]||TOOL_LABELS[k]):T
 function groupLabel(n){return uiLang==="ru"?(GROUP_NAMES_RU[n]||n):n;}
 var MODE_RU={
   minecraft:{t:"Майнкрафт-моды и паки",s:"Java-моды, текстур-паки и дополнения Bedrock: метаданные, зависимости, вложенные архивы и статические индикаторы риска."},
-  full:{t:"Полный статический анализ",s:"APK/DEX и JS/Hermes-бандлы: статический анализ, экспорт кода и файлы."},
+  full:{t:"Полный статический анализ",s:"Выберите файл. Анализатор автоматически распознает APK / DEX, нативные файлы (.so, ELF, PE), JS / Hermes и другие поддерживаемые форматы."},
   decode:{t:"Декодировать APK",s:"Декодирование APK/DEX в Smali и редактируемые ресурсы."},
   build:{t:"Собрать APK",s:"Сборка APK из ZIP проекта встроенным ассемблером и ресурсами."},
   "machine-code":{t:"Форенсика машинного кода",s:"Форенсика PE / ELF / .so бинарей через OmniSec."},
@@ -227,8 +230,19 @@ var PAGE_I18N={
   profDeepD:{en:"Call graph + full pass",ru:"Граф вызовов и полный проход"},
   profPar:{en:"Paranoid",ru:"Paranoid"},
   profParD:{en:"Maximum depth",ru:"Максимальная глубина"},
+  apkMods:{en:"APK / DEX · Package",ru:"APK / DEX · Пакет"},
+  modSbom:{en:"SBOM",ru:"Состав ПО (SBOM)"},
+  modSbomD:{en:"List libraries and versions from .version files",ru:"Библиотеки и версии из файлов .version"},
+  modCert:{en:"Signing certificate",ru:"Сертификат подписи"},
+  modCertD:{en:"Signing scheme and certificate validity",ru:"Схема подписи и срок действия сертификата"},
+  modPerm:{en:"Permission map",ru:"Карта разрешений"},
+  modPermD:{en:"Compare declared permissions with code usage",ru:"Сравнить заявленные разрешения с их использованием в коде"},
+  autoNative:{en:"Auto",ru:"Авто"},
+  nativeMods:{en:"Native · .so / ELF / PE",ru:"Нативный код · .so / ELF / PE"},
+  nativeHint:{en:"Native files are detected automatically. JNI mapping applies to Android packages.",ru:"Формат бинарного файла определяется автоматически. Связи JNI доступны для Android-пакетов."},
+  apkExport:{en:"APK / DEX · Export",ru:"APK / DEX · Экспорт"},
   modulesT:{en:"Modules & output",ru:"Модули и вывод"},
-  modulesS:{en:"Engines, MobSF, insights and export options",ru:"Движки, MobSF, инсайты и экспорт"},
+  modulesS:{en:"APK / DEX, native files, JS / Hermes and reports",ru:"APK / DEX, нативный код, JS / Hermes и отчёты"},
   enginesT:{en:"Analysis Engines",ru:"Движки анализа"},
   mCallgraph:{en:"Call Graph",ru:"Граф вызовов"},
   mCallgraphD:{en:"Method call tree for deeper detection",ru:"Дерево вызовов методов для глубокого детекта"},
@@ -236,8 +250,8 @@ var PAGE_I18N={
   mCorrD:{en:"Patterns spanning multiple files",ru:"Паттерны на несколько файлов"},
   mDeep:{en:"Deep Bytecode Scan",ru:"Глубокое сканирование байткода"},
   mDeepD:{en:"Instruction-level analysis pass",ru:"Проход на уровне инструкций"},
-  mBundle:{en:"Medium Bundle",ru:"Средний набор"},
-  mBundleD:{en:"Play Store, SBOM, certs, perms, NIAP",ru:"Play Store, SBOM, сертификаты, права, NIAP"},
+  mBundle:{en:"Full package checks",ru:"Все проверки пакета"},
+  mBundleD:{en:"Includes a Play Store lookup, domain checks and NIAP",ru:"Включает запрос в Play Store, проверку доменов и NIAP"},
   mobsfT:{en:"MobSF Suite",ru:"Набор MobSF"},
   mAll:{en:"Enable All MobSF",ru:"Включить весь MobSF"},
   mAllD:{en:"SAST + trackers + NSC + manifest audit + APKiD (on by default)",ru:"SAST + трекеры + NSC + аудит манифеста + APKiD (включено по умолчанию)"},
@@ -263,7 +277,7 @@ var PAGE_I18N={
   mPatchD:{en:"Auto patch-point candidates",ru:"Автокандидаты точек патча"},
   outT:{en:"Output Options",ru:"Опции вывода"},
   mSarif:{en:"SARIF Output",ru:"Вывод SARIF"},
-  mSarifD:{en:"For GitHub / GitLab scanning",ru:"Для сканирования GitHub / GitLab"},
+  mSarifD:{en:"Save analysis.sarif alongside the report",ru:"Сохранить analysis.sarif рядом с отчётом"},
   mArt:{en:"Artifacts Panel",ru:"Панель артефактов"},
   mArtD:{en:"Extract images / models / .so",ru:"Извлечение картинок / моделей / .so"},
   mFp:{en:"FP Strict Mode",ru:"Строгий режим FP"},
@@ -274,7 +288,16 @@ var PAGE_I18N={
   mGameD:{en:"XP, threat scoring, ranks",ru:"XP, оценка угроз, ранги"},
   repT:{en:"Report & performance",ru:"Отчёт и производительность"},
   repS:{en:"Format, workers and execution limits",ru:"Формат, воркеры и лимиты выполнения"},
-  repFmt:{en:"Report Format",ru:"Формат отчёта"},
+  repFmt:{en:"Report detail",ru:"Детализация отчёта"},
+  reportFiles:{en:"Report files",ru:"Файлы отчёта"},
+  reportFilesD:{en:"The on-page findings summary uses JSON.",ru:"Сводка находок на странице использует JSON."},
+  memoryLimit:{en:"Memory limit",ru:"Лимит памяти"},
+  memoryDefault:{en:"Analyzer default",ru:"По умолчанию"},
+  memoryLimitD:{en:"Soft limit for Go-managed memory.",ru:"Мягкий лимит памяти, управляемой Go."},
+  noReportFiles:{en:"Report files off",ru:"Файлы отчёта отключены"},
+  analysisComplete:{en:"Analysis complete",ru:"Анализ завершён"},
+  summaryUnavailable:{en:"Findings summary unavailable",ru:"Сводка находок недоступна"},
+  seeLogsAndFiles:{en:"See the logs and output files.",ru:"Подробности в логах и файлах результата."},
   workers:{en:"Workers",ru:"Воркеры"},
   workersD:{en:"0 = auto (CPU cores)",ru:"0 = авто (ядра CPU)"},
   timeout:{en:"Timeout",ru:"Таймаут"},
@@ -398,7 +421,10 @@ function selTool(k){
   document.querySelectorAll(".tool").forEach(function(t){t.classList.toggle("on",t.dataset.mode===k);if(t.dataset.mode===k)t.setAttribute("aria-current","page");else t.removeAttribute("aria-current");});
   document.getElementById("toolTitle").textContent=modeTitle(k);
   document.getElementById("toolSub").textContent=modeSub(k);
-  if(m.accept){document.getElementById("fi").accept=m.accept;document.getElementById("fi2").accept=m.accept;}
+  // No extension filter on the picker: the format is detected from the
+  // file contents server-side, so a ZIP/APK/DEX under any name works.
+  document.getElementById("fi").removeAttribute("accept");
+  document.getElementById("fi2").removeAttribute("accept");
   document.getElementById("dz1lbl").firstChild.textContent=p==="diff"?pageT("dzOriginal")+" ":pageT("dzTarget")+" ";
   var fm=document.getElementById("fmts");fm.innerHTML="";
   (m.fmts||[]).forEach(function(f){var s=document.createElement("span");s.className="dz-fmt";s.textContent=f;fm.appendChild(s);});
@@ -413,7 +439,7 @@ function selTool(k){
   show("profiles",p==="full");
   show("settingsGrid",p==="full");
   show("tuning",p==="full"||p==="tune");
-  show("fpWrap",p==="full");
+  document.getElementById("fpWrap").hidden=p!=="full";
   show("decodeSettings",p==="decode");
   show("buildSettings",p==="build");
   var nameRow=document.getElementById("resultNameRow");
@@ -456,19 +482,13 @@ function resetAll(){if(curMode==="sandbox"){sbxNewAnalysis();return;}selTool("fu
 // ── drag & drop ──
 var MAX_UPLOAD_BYTES=512*1024*1024; // synced from /api/meta
 
-// Validates a candidate file against the current mode's accepted extensions and
-// the server's upload size cap *before* it is ever sent, so drag-and-drop gets
-// the same up-front feedback as the native file picker's accept="" filter
-// instead of failing only after a full upload with a generic error.
+// The file name/extension is user-controlled and proves nothing (a ZIP or
+// APK renamed to .txt is still a ZIP/APK), so the only up-front check is
+// the server's upload size cap. The format is detected from the file
+// contents after upload; the server rejects genuinely unsupported content
+// (e.g. a video dropped on the APK analyzer) before queueing a scan, with
+// a specific error instead of a misleading extension rejection here.
 function fileValidationError(f,which){
-  var m=MODES[curMode];
-  var accept=(m&&m.accept)||"";
-  if(accept){
-    var exts=accept.split(",").map(function(s){return s.trim().toLowerCase();}).filter(Boolean);
-    var name=(f.name||"").toLowerCase();
-    var ok=exts.some(function(ext){return name.slice(-ext.length)===ext;});
-    if(!ok)return "Unsupported file type \""+(f.name||"")+"\". Accepted: "+exts.join(", ")+".";
-  }
   if(f.size>MAX_UPLOAD_BYTES)return "File is "+fb(f.size)+", which exceeds the "+Math.round(MAX_UPLOAD_BYTES/1048576)+" MB upload limit.";
   return null;
 }
@@ -611,18 +631,26 @@ function syncR(id){
   syncWorkspaceUI();
 }
 
-// ── dependency wiring (mobsf-all → 5, top5 → 3) ──
+// Preserve individual choices while a package of modules is active.
 function dep(parent,kids){
   var p=document.querySelector("input.fg[data-f='"+parent+"']");if(!p)return;
   kids.forEach(function(fk){
     var c=document.querySelector("input.fg[data-f='"+fk+"']");if(!c)return;
     var row=c.closest(".tr");
-    if(p.checked){c.checked=true;c.disabled=true;if(row)row.classList.add("implied");}
-    else{c.checked=false;c.disabled=false;if(row)row.classList.remove("implied");}
+    if(p.checked===c.disabled)return;
+    if(p.checked){
+      c.dataset.previous=String(c.checked);
+      c.checked=true;
+    }else{
+      c.checked=c.dataset.previous==="true";
+    }
+    c.disabled=p.checked;
+    if(row)row.classList.toggle("implied",p.checked);
   });
 }
 function applyDeps(){
   dep("-mobsf-all",["-sast-rules","-trackers","-nsc-audit","-manifest-audit","-apkid"]);
+  dep("-medium-all",["-sbom","-cert-audit","-permmap"]);
   dep("-top5",["-jni-bridge","-privacy","-graph-explorer"]);
 }
 
@@ -644,13 +672,18 @@ function bldFlags(){
     document.querySelectorAll("input.fg:checked").forEach(function(el){if(!el.disabled)f.push(el.dataset.f);});
     // Default-on switches need an explicit disable: an unchecked box sends no
     // flag, and the analyzer CLI enables these modules by default.
-    ["-mobsf-all"].forEach(function(flagName){
+    ["-mobsf-all","-sbom","-cert-audit"].forEach(function(flagName){
       var el=document.querySelector("input.fg[data-f='"+flagName+"']");
       if(el&&!el.checked&&!el.disabled)f.push(flagName+"=false");
     });
   }
   if(curMode==="full"||curMode==="machine-code"||curMode==="firmware"){
     var sg=document.querySelector(".sbtn.on");if(sg&&sg.dataset.v)f.push("-report",sg.dataset.v);
+    var memory=document.getElementById("memoryLimit").value;
+    if(memory)f.push("-mem-limit-mb",memory);
+    [["exportHTML","-no-html"],["exportJSON","-no-json"],["exportMarkdown","-no-md"]].forEach(function(option){
+      if(!document.getElementById(option[0]).checked)f.push(option[1]);
+    });
     var w=document.getElementById("w-r").value;if(w!=="0")f.push("-workers",w);
     var t=document.getElementById("t-r").value;if(t!=="300")f.push("-timeout",t);
   }
@@ -850,6 +883,7 @@ function run(){
       if(err&&err.name==="TypeError")_msg+=" — connection lost mid-upload; check that the web server is still running and that antivirus web protection does not intercept 127.0.0.1";
       ll("[error] "+_msg,"le");
       if(curMode==="sandbox"){cleanupSbxDashboard();sbxSetPhase("setup");syncEnvRow();prepareSandboxWorkspace();showDzErr(1,"Could not start the analysis: "+err.message);refreshBtn();}
+      else if(!MODES[curMode].fileless)showDzErr(1,_msg);
     });
 }
 
@@ -2035,7 +2069,8 @@ function loadRes(id,exitCode){
       if(!current())return;
       if(!data){
         chips.innerHTML="";
-        fw.innerHTML="<div class='done-card'><div class='dt'>Summary unavailable — check logs and files below</div><div class='dp'>Result folder: "+e(output)+"</div></div>";
+        var title=pageT(exitCode===0?"analysisComplete":"summaryUnavailable");
+        fw.innerHTML="<div class='done-card'><div class='dt'>"+e(title)+"</div><div class='dp'>"+e(pageT("seeLogsAndFiles"))+"</div></div>";
         return;
       }
       var minecraftResult=Array.isArray(data.packs)&&typeof data.complete==="boolean";
@@ -2895,10 +2930,26 @@ function syncWorkspaceUI(){
   uiText("toolCrumb",toolLabel(curMode)||mode.t);
   var group=TOOL_GROUPS.filter(function(g){return g.items.indexOf(curMode)!==-1;})[0];
   uiText("toolCategory",group?groupLabel(group.name):groupLabel("Analyze"));
-  var modules=document.querySelectorAll("input.fg:checked").length;
+  syncStaticOutputFlags();
+  var modules=0;
+  document.querySelectorAll("#settingsGrid .module-group").forEach(function(group){
+    var total=group.querySelectorAll("input.fg").length;
+    var count=group.querySelectorAll("input.fg:checked:enabled, .implied input.fg:checked").length;
+    var badge=group.querySelector(".module-count");
+    badge.textContent=!count&&badge.hasAttribute("data-auto-native")?pageT("autoNative"):count+" / "+total;
+    group.classList.toggle("has-selection",count>0);
+    modules+=count;
+  });
   uiText("moduleSummary",modules?modules+" "+pageT("selected"):pageT("defaults"));
   var seg=document.querySelector(".sbtn.on"),format=seg?(seg.dataset.v||"auto"):"default";
-  uiText("tuningSummary",format.charAt(0).toUpperCase()+format.slice(1)+" "+pageT("reportWord"));
+  var files=Array.from(document.querySelectorAll(".report-file-options input:checked"))
+    .map(function(input){return input.parentElement.textContent.trim();});
+  var memory=document.getElementById("memoryLimit");
+  var summary=files.length===3?format.charAt(0).toUpperCase()+format.slice(1)+" "+pageT("reportWord"):
+    files.join(" / ")||pageT("noReportFiles");
+  if(memory.value)summary+=" · "+memory.selectedOptions[0].textContent;
+  uiText("tuningSummary",summary);
+  document.getElementById("tuningSummary").title=summary;
   var output=document.getElementById("outdir").value.trim()||document.getElementById("outname").value.trim();
   uiText("outputSummary",output||pageT("wsScans"));
   document.getElementById("outputSummary").title=output||pageT("wsScans");
