@@ -4,7 +4,7 @@ import argparse
 import base64
 import json
 from pathlib import Path
-import secrets
+import random
 import shutil
 import string
 import subprocess
@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def verify(executable):
     executable = shutil.which(str(executable)) or str(Path(executable).resolve())
+    # These are synthetic controls. A fixed sequence keeps detector decisions
+    # reproducible while exercising a different value in each path.
+    rng = random.Random(0)
     with tempfile.TemporaryDirectory(prefix="gitleaks-policy-") as directory:
         root = Path(directory)
         fixture = "demo/vulnerable-app/assets/config.properties"
@@ -35,11 +38,11 @@ def verify(executable):
             target.parent.mkdir(parents=True, exist_ok=True)
             # Sample without replacement so detector entropy thresholds cannot
             # make this positive control fail randomly.
-            token = "ghp_" + "".join(secrets.SystemRandom().sample(string.ascii_letters + string.digits, 36))
-            generic = "".join(secrets.SystemRandom().sample(string.ascii_letters + string.digits, 40))
-            # Random bytes make a detector positive control, not a usable key.
+            token = "ghp_" + "".join(rng.sample(string.ascii_letters + string.digits, 36))
+            generic = "".join(rng.sample(string.ascii_letters + string.digits, 40))
+            # Synthetic bytes exercise the PEM detector without generating a key.
             marker = "-" * 5
-            pem = f"{marker}BEGIN PRIVATE KEY{marker}\n" + base64.b64encode(secrets.token_bytes(96)).decode() + f"\n{marker}END PRIVATE KEY{marker}\n"
+            pem = f"{marker}BEGIN PRIVATE KEY{marker}\n" + base64.b64encode(rng.randbytes(96)).decode() + f"\n{marker}END PRIVATE KEY{marker}\n"
             prefix = original_fixture.rstrip() + "\n" if name == fixture else ""
             target.write_text(prefix + 'token = "' + token + '"\napi_key = "' + generic + '"\n' + pem, encoding="utf-8")
         report = root.parent / (root.name + ".json")

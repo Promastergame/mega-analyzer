@@ -769,7 +769,7 @@ func (p *DEXParser) readMUTF8(offset uint32) (string, error) {
 		if p.mapped {
 			return string(raw), nil
 		}
-		return unsafe.String(&raw[0], len(raw)), nil
+		return unsafe.String(unsafe.SliceData(raw), len(raw)), nil
 	}
 
 	// ── Slow-path: multi-byte ─────────────────────────────────
