@@ -9,7 +9,7 @@
 # full native build on Windows/Linux.
 
 # ── Build stage ──────────────────────────────────────────────────────────────
-FROM --platform=$BUILDPLATFORM golang:1.27.4 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS builder
 
 WORKDIR /build
 

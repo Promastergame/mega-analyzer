@@ -525,3 +525,11 @@ paths = ["\\Apkg/internal/sastrules/secrets_crypto_test\\.go\\z", "\\A\\.gitleak
 regexes = [
   "\\A-----BEGIN RSA PRIVATE KEY-----\"; String end = \"-----END PRIVATE KEY-----\";`,\n\t\t`String pem = \"-----BEGIN PRIVATE KEY-----\\z",
 ]
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Native payload format selector passed as a literal in historical commits"
+condition = "AND"
+regexTarget = "secret"
+paths = ["\\Apkg/internal/pipeline/native_key_extractor\\.go\\z", "\\Apkg/internal/pipeline/native_key_extractor_test\\.go\\z"]
+regexes = ["\\AAES/CBC/PKCS5Padding\\z"]

@@ -21,9 +21,13 @@ const context={document,AbortController,URL,EventSource,FormData:class{append(){
  fetch:(url,opts)=>new Promise((resolve,reject)=>deferred.push({url,opts,resolve,reject}))};
 vm.createContext(context);
 vm.runInContext(source.match(/^function e\(s\).*$/m)[0],context);
-function section(start,end){vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),context);}
+function section(start,end){
+ const from=source.indexOf(start),to=source.indexOf(end,from+start.length);
+ assert.ok(from>=0&&to>from,`Missing app.js section boundary: ${start} → ${end}`);
+ vm.runInContext(source.slice(from,to),context);
+}
 section('function preferredScrollBehavior()','function uiText(');
-section('var MAX_UPLOAD_BYTES=','// Validates a candidate file');
+section('var MAX_UPLOAD_BYTES=','function fileValidationError(');
 section('function scanIsCurrent','var curEnv=');
 section('function run(){','// ── Sandbox Live Detonation Dashboard State');
 section('function bundleResultSummary','// ── live android view');
