@@ -2,6 +2,7 @@
 package testutil
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -49,6 +50,12 @@ func TempDir(t testing.TB) string {
 
 func removeTemporaryTree(path string) error {
 	if runtime.GOOS != "windows" {
+		err := os.RemoveAll(path)
+		if !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		// On Unix, unlinking children requires write access to their directory.
+		makeRemovable(path)
 		return os.RemoveAll(path)
 	}
 	// Windows cleanup races that testing.T.TempDir does not survive:
@@ -77,12 +84,11 @@ func removeTemporaryTree(path string) error {
 	}
 }
 
-// makeRemovable clears read-only attributes anywhere under path on a
-// best-effort basis. Errors are ignored: the following RemoveAll retry
-// decides the outcome.
+// makeRemovable restores owner access to entries before retrying cleanup.
+// Symlinks require no permission changes on their targets.
 func makeRemovable(path string) {
 	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
