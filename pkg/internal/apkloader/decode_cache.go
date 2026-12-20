@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	decodeCacheSchema = 6 // revalidate archives with rooted writes and resource limits
+	decodeCacheSchema = 7 // derive split bundle membership from the current input
 	decodeCacheFile   = ".mega-analyzer-decode-cache.json"
 )
 

@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "cases": [
     {
       "id": "tls-empty-trust-manager",
@@ -163,15 +163,18 @@
         "smali/eval/app/Alarm.smali": ".class public Leval/app/Alarm;\n.super Ljava/lang/Object;\n\n.method public schedule(Landroid/content/Context;Landroid/content/Intent;)V\n  .locals 2\n  const/4 v0, 0x0\n  const/4 v1, 0x0\n  invoke-static {p1, v0, p2, v1}, Landroid/app/PendingIntent;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;\n  return-void\n.end method\n"
       },
       "expected": [
-        "pending_intent_vuln"
+        "pending_intent_review"
       ],
       "locations": [
         {
-          "category": "pending_intent_vuln",
+          "category": "pending_intent_review",
           "file": "smali/eval/app/Alarm.smali",
           "line_min": 7,
           "line_max": 9
         }
+      ],
+      "forbidden": [
+        "pending_intent_vuln"
       ]
     },
     {
@@ -180,6 +183,9 @@
         "smali/eval/app/MutableAlarm.smali": ".class public Leval/app/MutableAlarm;\n.super Ljava/lang/Object;\n\n.method public schedule(Landroid/content/Context;Landroid/content/Intent;)V\n  .locals 2\n  const/4 v0, 0x0\n  const v1, 0x2000000\n  invoke-static {p1, v0, p2, v1}, Landroid/app/PendingIntent;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;\n  return-void\n.end method\n"
       },
       "expected": [
+        "pending_intent_review"
+      ],
+      "forbidden": [
         "pending_intent_vuln"
       ]
     },
@@ -190,7 +196,8 @@
       },
       "expected": [],
       "forbidden": [
-        "pending_intent_vuln"
+        "pending_intent_vuln",
+        "pending_intent_review"
       ]
     },
     {
@@ -199,6 +206,9 @@
         "smali/eval/app/Notifier.smali": ".class public Leval/app/Notifier;\n.super Ljava/lang/Object;\n\n.method public safe(Landroid/content/Context;Landroid/content/Intent;)Landroid/app/PendingIntent;\n  .locals 2\n  const/4 v0, 0x0\n  const v1, 0x4000000\n  invoke-static {p1, v0, p2, v1}, Landroid/app/PendingIntent;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;\n  move-result-object v0\n  return-object v0\n.end method\n\n.method public unsafe(Landroid/content/Context;Landroid/content/Intent;)Landroid/app/PendingIntent;\n  .locals 2\n  const/4 v0, 0x0\n  const/4 v1, 0x0\n  invoke-static {p1, v0, p2, v1}, Landroid/app/PendingIntent;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;\n  move-result-object v0\n  return-object v0\n.end method\n"
       },
       "expected": [
+        "pending_intent_review"
+      ],
+      "forbidden": [
         "pending_intent_vuln"
       ]
     },
@@ -294,12 +304,12 @@
         "AndroidManifest.xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest package=\"eval.app\">\n  <application android:label=\"Eval\">\n    <activity android:name=\".PayLinkActivity\" android:exported=\"true\">\n      <intent-filter>\n        <action android:name=\"android.intent.action.VIEW\" />\n        <category android:name=\"android.intent.category.DEFAULT\" />\n        <data android:scheme=\"evalpay\" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>\n"
       },
       "expected": [
-        "deep_link_vuln",
-        "exported_component"
+        "deep_link_vuln"
       ],
       "forbidden": [
         "strand_hogg",
-        "insecure_backup"
+        "insecure_backup",
+        "exported_component"
       ],
       "locations": [
         {
@@ -307,12 +317,6 @@
           "file": "AndroidManifest.xml",
           "line_min": 7,
           "line_max": 9
-        },
-        {
-          "category": "exported_component",
-          "file": "AndroidManifest.xml",
-          "line_min": 3,
-          "line_max": 5
         }
       ]
     },
@@ -342,11 +346,10 @@
       "files": {
         "AndroidManifest.xml": "<manifest package=\"eval.app\">\n  <application>\n    <activity android:name=\".AdminPanelActivity\" android:exported=\"true\" />\n  </application>\n</manifest>\n"
       },
-      "expected": [
-        "exported_component"
-      ],
+      "expected": [],
       "forbidden": [
-        "deep_link_vuln"
+        "deep_link_vuln",
+        "exported_component"
       ]
     },
     {
@@ -364,7 +367,8 @@
       "files": {
         "AndroidManifest.xml": "<manifest package=\"eval.app\">\n  <uses-sdk android:minSdkVersion=\"21\" android:targetSdkVersion=\"30\" />\n  <application>\n    <activity android:name=\".ShareActivity\">\n      <intent-filter>\n        <action android:name=\"eval.app.action.SHARE\" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>\n"
       },
-      "expected": [
+      "expected": [],
+      "forbidden": [
         "exported_component"
       ]
     },
@@ -459,6 +463,9 @@
         "smali/eval/app/Digest.smali": ".class public Leval/app/Digest;\n.super Ljava/lang/Object;\n\n.method public hash([B)[B\n  .locals 2\n  const-string v0, \"MD5\"\n  invoke-static {v0}, Ljava/security/MessageDigest;->getInstance(Ljava/lang/String;)Ljava/security/MessageDigest;\n  move-result-object v1\n  invoke-virtual {v1, p1}, Ljava/security/MessageDigest;->digest([B)[B\n  move-result-object v0\n  return-object v0\n.end method\n"
       },
       "expected": [
+        "digest_observation"
+      ],
+      "forbidden": [
         "weak_crypto"
       ]
     },
@@ -505,7 +512,8 @@
       "files": {
         "smali/eval/app/EmbeddedKey.smali": ".class public Leval/app/EmbeddedKey;\n.super Ljava/lang/Object;\n\n.field public static final CLIENT_PEM:Ljava/lang/String; = \"-----BEGIN RSA PRIVATE KEY----- MIIEpAIBAAKCAQEA7fake -----END RSA PRIVATE KEY-----\"\n"
       },
-      "expected": [
+      "expected": [],
+      "forbidden": [
         "hardcoded_secret"
       ]
     },
@@ -705,9 +713,7 @@
         "smali/eval/app/Unzip.smali": ".class public Leval/app/Unzip;\n.super Ljava/lang/Object;\n\n.method public extract(Ljava/util/zip/ZipInputStream;)V\n  .locals 5\n  const-string v0, \"/data/data/eval.app/files/out\"\n  new-instance v1, Ljava/io/File;\n  invoke-direct {v1, v0}, Ljava/io/File;-><init>(Ljava/lang/String;)V\n  invoke-virtual {p1}, Ljava/util/zip/ZipInputStream;->getNextEntry()Ljava/util/zip/ZipEntry;\n  move-result-object v2\n  invoke-virtual {v2}, Ljava/util/zip/ZipEntry;->getName()Ljava/lang/String;\n  move-result-object v3\n  new-instance v4, Ljava/io/File;\n  invoke-direct {v4, v1, v3}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V\n  new-instance v0, Ljava/io/FileOutputStream;\n  invoke-direct {v0, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V\n  return-void\n.end method\n"
       },
       "expected": [
-        "zip_slip"
-      ],
-      "forbidden": [
+        "zip_slip",
         "path_traversal"
       ],
       "locations": [
@@ -725,9 +731,7 @@
         "smali/eval/app/SafeUnzip.smali": ".class public Leval/app/SafeUnzip;\n.super Ljava/lang/Object;\n\n.method public extract(Ljava/util/zip/ZipInputStream;)V\n  .locals 5\n  const-string v0, \"/data/data/eval.app/files/out\"\n  new-instance v1, Ljava/io/File;\n  invoke-direct {v1, v0}, Ljava/io/File;-><init>(Ljava/lang/String;)V\n  invoke-virtual {p1}, Ljava/util/zip/ZipInputStream;->getNextEntry()Ljava/util/zip/ZipEntry;\n  move-result-object v2\n  invoke-virtual {v2}, Ljava/util/zip/ZipEntry;->getName()Ljava/lang/String;\n  move-result-object v3\n  new-instance v4, Ljava/io/File;\n  invoke-direct {v4, v1, v3}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V\n  invoke-virtual {v4}, Ljava/io/File;->getCanonicalPath()Ljava/lang/String;\n  new-instance v0, Ljava/io/FileOutputStream;\n  invoke-direct {v0, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V\n  return-void\n.end method\n"
       },
       "expected": [
-        "zip_slip"
-      ],
-      "forbidden": [
+        "zip_slip",
         "path_traversal"
       ]
     },
@@ -767,11 +771,10 @@
       "files": {
         "AndroidManifest.xml": "<manifest package=\"eval.app\">\n  <application>\n    <activity android:name=\".AppLinkActivity\" android:exported=\"true\">\n      <intent-filter android:autoVerify=\"true\">\n        <action android:name=\"android.intent.action.VIEW\" />\n        <category android:name=\"android.intent.category.DEFAULT\" />\n        <category android:name=\"android.intent.category.BROWSABLE\" />\n        <data android:scheme=\"https\" android:host=\"link.example.com\" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>\n"
       },
-      "expected": [
-        "exported_component"
-      ],
+      "expected": [],
       "forbidden": [
-        "deep_link_vuln"
+        "deep_link_vuln",
+        "exported_component"
       ]
     },
     {
@@ -780,8 +783,7 @@
         "AndroidManifest.xml": "<manifest package=\"eval.app\">\n  <application>\n    <activity android:name=\".LinkActivity\" android:exported=\"true\">\n      <intent-filter>\n        <action android:name=\"android.intent.action.VIEW\" />\n        <category android:name=\"android.intent.category.DEFAULT\" />\n        <category android:name=\"android.intent.category.BROWSABLE\" />\n        <data android:scheme=\"https\" android:host=\"link.example.com\" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>\n"
       },
       "expected": [
-        "deep_link_vuln",
-        "exported_component"
+        "deep_link_vuln"
       ],
       "locations": [
         {
@@ -790,6 +792,9 @@
           "line_min": 3,
           "line_max": 4
         }
+      ],
+      "forbidden": [
+        "exported_component"
       ]
     },
     {
@@ -798,8 +803,7 @@
         "AndroidManifest.xml": "<manifest package=\"eval.app\">\n  <application>\n    <activity android:name=\".MultiLinkActivity\" android:exported=\"true\">\n      <intent-filter>\n        <action android:name=\"android.intent.action.VIEW\" />\n        <category android:name=\"android.intent.category.DEFAULT\" />\n        <category android:name=\"android.intent.category.BROWSABLE\" />\n        <data android:scheme=\"https\" android:host=\"pay.example.com\" />\n        <data android:scheme=\"https\" android:host=\"pay.example.net\" />\n        <data android:scheme=\"https\" android:host=\"*.pay.example.org\" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>\n"
       },
       "expected": [
-        "deep_link_vuln",
-        "exported_component"
+        "deep_link_vuln"
       ],
       "locations": [
         {
@@ -808,6 +812,9 @@
           "line_min": 3,
           "line_max": 4
         }
+      ],
+      "forbidden": [
+        "exported_component"
       ]
     },
     {
@@ -815,12 +822,11 @@
       "files": {
         "AndroidManifest.xml": "<manifest package=\"eval.app\">\n  <uses-sdk android:targetSdkVersion=\"16\" />\n  <application>\n    <provider android:name=\".LegacyProvider\" android:authorities=\"eval.app.data\" />\n  </application>\n</manifest>\n"
       },
-      "expected": [
-        "exported_component"
-      ],
+      "expected": [],
       "forbidden": [
         "deep_link_vuln",
-        "strand_hogg"
+        "strand_hogg",
+        "exported_component"
       ]
     },
     {

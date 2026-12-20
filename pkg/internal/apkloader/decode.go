@@ -88,13 +88,14 @@ func (e *Extractor) decodeInput(ctx context.Context, apkPath string, opts Decode
 
 	// 1. Extract raw ZIP contents or preserve the standalone DEX.
 	var extractErr error
+	var inputFiles []string
 	if rawDEX {
 		extractErr = copyDecodeDEX(ctx, apkPath, filepath.Join(outDir, "classes.dex"))
 		if extractErr == nil {
 			e.ensurePlaceholderManifest(outDir)
 		}
 	} else {
-		extractErr = e.extractZipSafe(ctx, apkPath, outDir)
+		extractErr = e.extractZipWithFiles(ctx, apkPath, outDir, false, &inputFiles)
 	}
 	if extractErr != nil {
 		if ownsOutputDir {
@@ -107,9 +108,18 @@ func (e *Extractor) decodeInput(ctx context.Context, apkPath string, opts Decode
 	// 1b. Multi-APK (XAPK / APKS / APKM / AAB) bundle support. An archive
 	// carrying its own AndroidManifest.xml is an outer APK/container; keep its
 	// identity and nested APK members intact instead of merging them away.
-	apkFiles := e.findAPKFiles(outDir)
-	_, rootManifestErr := os.Stat(filepath.Join(outDir, "AndroidManifest.xml"))
-	if len(apkFiles) >= 1 && os.IsNotExist(rootManifestErr) {
+	var apkFiles []string
+	var hasRootManifest bool
+	for _, path := range inputFiles {
+		if path == "AndroidManifest.xml" {
+			hasRootManifest = true
+		}
+		if strings.EqualFold(filepath.Ext(path), ".apk") {
+			apkFiles = append(apkFiles, filepath.Join(outDir, path))
+		}
+	}
+	if len(apkFiles) >= 1 && !hasRootManifest {
+		sort.Strings(apkFiles)
 		e.warn("[merger] detected %d APK file(s) in decode, merging...", len(apkFiles))
 		mergedDir, err := os.MkdirTemp(e.TempDir, "apk_merged_*")
 		if err != nil {

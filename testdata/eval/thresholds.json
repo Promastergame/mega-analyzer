@@ -19,6 +19,10 @@
     "precision": 1,
     "recall": 1
   },
+  "digest_observation": {
+    "precision": 1,
+    "recall": 1
+  },
   "dlopen_obfuscation": {
     "precision": 1,
     "recall": 1
@@ -28,10 +32,6 @@
     "recall": 1
   },
   "dynamic_code_loading": {
-    "precision": 1,
-    "recall": 1
-  },
-  "exported_component": {
     "precision": 1,
     "recall": 1
   },
@@ -63,7 +63,7 @@
     "precision": 1,
     "recall": 1
   },
-  "pending_intent_vuln": {
+  "pending_intent_review": {
     "precision": 1,
     "recall": 1
   },

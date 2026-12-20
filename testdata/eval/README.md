@@ -97,9 +97,12 @@ corpus has grown to 97 cases, all scored with no `known_gap` entries: the
 full corpus passes at micro precision 1.00 / recall 1.00. Historical gap
 list from the v2 baseline (all resolved since):
 
-Version 6 also distinguishes unresolved PendingIntent flags from a mutable
-surface: `pi-unresolved-flags` requires `pending_intent_review` and forbids
-`pending_intent_vuln`. It still contributes to the scored metrics.
+Version 7 scores PendingIntent flag observations as `pending_intent_review`
+and an MD5 digest without security context as `digest_observation`. A manifest
+declaration alone does not establish an `exported_component` vulnerability.
+Code-level provider findings are covered by pipeline tests. A PEM marker
+without key material is a negative secret case. The Zip Slip cases also
+require the independently reported `path_traversal` data flow.
 
 | case | gap class | symptom |
 | --- | --- | --- |

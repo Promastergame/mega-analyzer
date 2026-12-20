@@ -337,7 +337,11 @@ func (e *Extractor) extractZipSafe(ctx context.Context, zipPath, destDir string)
 	return e.extractZip(ctx, zipPath, destDir, false)
 }
 
-func (e *Extractor) extractZip(ctx context.Context, zipPath, destDir string, skipInvalidAPKResources bool) (resultErr error) {
+func (e *Extractor) extractZip(ctx context.Context, zipPath, destDir string, skipInvalidAPKResources bool) error {
+	return e.extractZipWithFiles(ctx, zipPath, destDir, skipInvalidAPKResources, nil)
+}
+
+func (e *Extractor) extractZipWithFiles(ctx context.Context, zipPath, destDir string, skipInvalidAPKResources bool, files *[]string) (resultErr error) {
 	defer func() {
 		switch {
 		case errors.Is(resultErr, errZipBomb):
@@ -385,6 +389,9 @@ func (e *Extractor) extractZip(ctx context.Context, zipPath, destDir string, ski
 		jobsList[i].path, err = filepath.Rel(destDir, jobsList[i].path)
 		if err != nil {
 			return err
+		}
+		if files != nil && !jobsList[i].isDir {
+			*files = append(*files, jobsList[i].path)
 		}
 	}
 
