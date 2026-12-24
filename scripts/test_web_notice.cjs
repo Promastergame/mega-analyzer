@@ -1,0 +1,12 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const {createDOM}=require('./ui-test-dom.cjs');
+const {document,ids}=createDOM(fs.readFileSync('web/wasm/notice.html','utf8'));
+const listeners={},context={document,uiLang:'en',localStorage:{getItem(){return null;},setItem(){}},window:{addEventListener:(name,fn)=>listeners[name]=fn}};
+vm.runInNewContext(fs.readFileSync('web/wasm/notice.js','utf8'),context);
+const event=detail=>listeners['mega:history-pruned']({detail});
+event({removed:[{id:'old'}],oversized:false});assert.equal(ids.browserHistoryNotice.hidden,false);assert.match(ids.browserHistoryText.textContent,/Removed 1 older/);
+context.window.MegaBrowserNotice.setLanguage('ru');assert.match(ids.browserHistoryText.textContent,/удалено старых запусков: 1/);assert.equal(ids.browserHistoryClose.attributes['aria-label'],'Закрыть');
+ids.browserHistoryClose.dispatchEvent({type:'click'});assert.equal(ids.browserHistoryNotice.hidden,true);
+context.uiLang='ru';event({removed:[],oversized:true});assert.equal(ids.browserHistoryNotice.hidden,false);assert.match(ids.browserHistoryText.textContent,/превышает бюджет истории 256 МиБ/);
+context.window.MegaBrowserNotice.setLanguage('en');assert.match(ids.browserHistoryText.textContent,/latest result is kept/);
+console.log('PASS: dismissible cleanup/oversize notification and RU/EN language changes.');
